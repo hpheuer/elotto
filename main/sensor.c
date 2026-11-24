@@ -1146,15 +1146,71 @@ typedef struct {
     double  sync;                       /* window synchrony, raw (Sync); NaN = none */
 } WindowMeas;
 
+/* The product sum c of window_sync() as a N(0,1) z under independent cameras.
+ * With independent N(0,1) slot z, a slot of k nodes gives
+ * ½((Σz)² − Σz²) = ½((k−1)·χ²₁ − χ²_{k−1}): a quadratic form with one weight
+ * (k−1)/2 and k−1 weights −½, so c is right-skewed (skew 0,75 at 10 nodes ×
+ * 10 slots), bounded far less on the − side than on the +. Squared with its
+ * sign in Z* that skew would make + Sync outweigh every other channel; the
+ * other channels are normal. The map is the saddlepoint r* of that exact
+ * null (Barndorff-Nielsen): K(s) = −½ Σ_t [ln(1 − m_t s) + m_t ln(1 + s)],
+ * m_t = k_t − 1, K'(ŝ) = c, ŵ = sign(ŝ)√(2(ŝc − K(ŝ))), û = ŝ√K''(ŝ),
+ * z = ŵ + ln(û/ŵ)/ŵ. Simulated null at 2..10 nodes and mixed slot counts:
+ * skew ≈ 0, σ ≈ 1, P(z > 3) and P(z < −3) ≈ 0,0013 each. Monotone in c, no
+ * clamp: an extreme stays an extreme. At 10 nodes × 10 slots c/√450 = +7,84
+ * is z ≈ +4,72, c/√450 = +3,00 is +2,40, c/√450 = −2,40 is −3,38. */
+static double sync_rstar(double c, const int *m, int nt)
+{
+    int mmax = 0;
+    double k2 = 0.0, k3 = 0.0;   /* cumulants κ₂, κ₃ of c */
+    for (int t = 0; t < nt; t++) {
+        double q = (double)m[t];
+        if (m[t] > mmax) mmax = m[t];
+        k2 += 0.5 * q * (q + 1.0);
+        k3 += q * (q + 1.0) * (q - 1.0);
+    }
+    if (mmax < 1 || !(k2 > 0.0) || !isfinite(c)) return NAN;
+    /* Near the mean r* is 0/0: its limit, c/σ − skew/6. */
+    const double centre = c / sqrt(k2) - k3 / (6.0 * k2 * sqrt(k2));
+    if (fabs(c) < 1e-6 * sqrt(k2)) return centre;
+    /* Solve K'(s) = c on (−1, 1/mmax); K' rises monotonically from −∞ to +∞.
+     * Newton, falling back to bisection when a step leaves the bracket. */
+    double lo = -1.0, hi = 1.0 / (double)mmax, s = 0.0;
+    double K = 0.0, K2 = k2;
+    for (int it = 0; it < 200; it++) {
+        double K1 = 0.0;
+        K = 0.0; K2 = 0.0;
+        for (int t = 0; t < nt; t++) {
+            double q = (double)m[t], a = 1.0 - q * s, b = 1.0 + s;
+            K  += -0.5 * (log(a) + q * log(b));
+            K1 +=  0.5 * (q / a - q / b);
+            K2 +=  0.5 * (q * q / (a * a) + q / (b * b));
+        }
+        double f = K1 - c;
+        if (f > 0.0) hi = s; else lo = s;
+        double sn = s - f / K2;
+        if (!(sn > lo && sn < hi)) sn = 0.5 * (lo + hi);
+        if (fabs(sn - s) < 1e-14 * (1.0 + fabs(s))) break;
+        s = sn;
+    }
+    double w2 = 2.0 * (s * c - K);
+    double w  = copysign(sqrt(w2 > 0.0 ? w2 : 0.0), s);
+    double u  = s * sqrt(K2);
+    if (fabs(w) < 1e-4 || !(u / w > 0.0)) return centre;
+    return w + log(u / w) / w;
+}
+
 /* The cameras' synchrony inside one window: per time slot the products of
- * every two combined nodes' slot z, (Σz)² − Σz² over 2, summed over the slots
- * and divided by √(number of products) — mean 0, about unit variance for
- * independent cameras. Products only, never a node's own square: a camera's
- * own dispersion is Disp and must not read as agreement. NaN without a pair. */
+ * every two combined nodes' slot z, (Σz)² − Σz² over 2, summed over the
+ * slots, then mapped to a N(0,1) z for independent cameras (sync_rstar()).
+ * Products only, never a node's own square: a camera's own dispersion is
+ * Disp and must not read as agreement. NaN without a pair.
+ * ⚠ The null assumes unit-variance slot z; the block centring and σ that
+ * follow (center_block(), sync_scale()) absorb a scale off 1. */
 static double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
 {
     double c = 0.0;
-    int    np = 0;
+    int    m[EL_SLOTS], nt = 0;
     for (int t = 0; t < EL_SLOTS; t++) {
         double s = 0.0, ss = 0.0;
         int    k = 0;
@@ -1163,10 +1219,10 @@ static double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
             s += (double)sl[i][t]; ss += (double)sl[i][t] * (double)sl[i][t]; k++;
         }
         if (k < 2) continue;
-        c  += 0.5 * (s * s - ss);
-        np += k * (k - 1) / 2;
+        c += 0.5 * (s * s - ss);
+        m[nt++] = k - 1;
     }
-    return np > 0 ? c / sqrt((double)np) : NAN;
+    return nt > 0 ? sync_rstar(c, m, nt) : NAN;
 }
 
 static int measure_window(WindowMeas *w, bool scoring)
