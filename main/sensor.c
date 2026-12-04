@@ -1655,7 +1655,7 @@ static double dn_z(double nsd, int dfi)
     return z;
 }
 
-/* Z* = √max(0, (γ·Z/σ_z)² + (β·Mau)² + (ε·Ser)² + (ζ·Disp)² + (η·Byt)²
+/* Z* = √max(0, (γ·Z/σ_z)² + (β·min(0,Mau))² + (ε·Ser)² + (ζ·Disp)² + (η·max(0,Byt))²
  *              ± (α·z_Δ)² ± (κ·Sync)²),   ± = the sign of z_Δ / Sync
  *
  * γ α β ε ζ η κ are g_status.k_z / k_dn / k_mau / k_ser / k_disp / k_byt /
@@ -1666,8 +1666,9 @@ static double dn_z(double nsd, int dfi)
  * and Sync > 0 (they moved together) raise Z*; z_Δ < 0 (they contradicted)
  * and Sync < 0 (they moved against each other) LOWER it, down to 0:
  * Mau 4 with z_Δ −3 is √(16 − 9) = 2,65; a lone camera glitch at z_Δ −5
- * takes Z* to 0 unless the other channels exceed 5. The other five channels
- * count either sign. A missing channel (NaN) adds nothing. Z* ≥ 0 — the sign
+ * takes Z* to 0 unless the other channels exceed 5. Mau counts only − (more
+ * compressible), Byt only + (more uneven bytes): the low-entropy side; Z, Ser
+ * and Disp count either sign. A missing channel (NaN) adds nothing. Z* ≥ 0 — the sign
  * of each channel stays in its own column.
  * ⛔ Nothing here truncates an extreme; only z_Δ stops at DN_Z_CAP.
  * ⚠ In the pass every channel arrives divided by the SAMPLE σ of its block
@@ -1685,6 +1686,8 @@ static double zstar_combine(double zr, double zd, double mau, double ser,
     double s2 = 0.0;
     for (int c = 0; c < 7; c++) {
         if (!(w[c] > 0.0) || !isfinite(v[c])) continue;
+        /* Mau (c = 2) counts only −, Byt (c = 5) only +: the low-entropy side. */
+        if ((c == 2 && v[c] >= 0.0) || (c == 5 && v[c] <= 0.0)) continue;
         double t = w[c] * v[c];
         /* z_Δ (c = 1) and Sync (c = 6): disagreement subtracts. */
         s2 += ((c == 1 || c == 6) && t < 0.0) ? -t * t : t * t;

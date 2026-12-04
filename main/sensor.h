@@ -290,7 +290,7 @@ typedef struct {
      * block, Stouffer over the combined nodes, then divided by the block's own
      * σ of that combine — unit variance within the block, read against 0.
      * − = the bits repeated sooner (more compressible) than in the rest of the
-     * block. Enters Z* through ?kmau=, by its magnitude. Its scoring SUM may still pick the pool on its own.
+     * block. Enters Z* through ?kmau=, only when − (squared). Its scoring SUM may still pick the pool on its own.
      * NaN until the block (scoring: the pass) is centred, or no node reported.
      * Sits here to fill the padding before z_score. */
     float      mau;
@@ -375,7 +375,7 @@ typedef struct {
      * nodes, then divided by the block's own σ of that combine — unit
      * variance, read against 0. + = the cameras' byte values were more
      * uneven on this item than on the rest of the block, together. Enters Z*
-     * through ?kbyt=, by its magnitude. NaN as for Ser; stored as byt_m,
+     * through ?kbyt=, only when + (squared). NaN as for Ser; stored as byt_m,
      * run_byt() / run_byt_set(). */
     int16_t    byt_m;
     /* SYNCHRONY of the cameras INSIDE this item's window (Sync): every node
