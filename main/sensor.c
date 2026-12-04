@@ -1155,8 +1155,7 @@ typedef struct {
  * other channels are normal. The map is the saddlepoint r* of that exact
  * null (Barndorff-Nielsen): K(s) = −½ Σ_t [ln(1 − m_t s) + m_t ln(1 + s)],
  * m_t = k_t − 1, K'(ŝ) = c, ŵ = sign(ŝ)√(2(ŝc − K(ŝ))), û = ŝ√K''(ŝ),
- * z = ŵ + ln(û/ŵ)/ŵ. Simulated null at 2..10 nodes and mixed slot counts:
- * skew ≈ 0, σ ≈ 1, P(z > 3) and P(z < −3) ≈ 0,0013 each. Monotone in c, no
+ * z = ŵ + ln(û/ŵ)/ŵ. Mapped z: skew ≈ 0, σ ≈ 1. Monotone in c, no
  * clamp: an extreme stays an extreme. At 10 nodes × 10 slots c/√450 = +7,84
  * is z ≈ +4,72, c/√450 = +3,00 is +2,40, c/√450 = −2,40 is −3,38. */
 static double sync_rstar(double c, const int *m, int nt)
@@ -1170,13 +1169,13 @@ static double sync_rstar(double c, const int *m, int nt)
         k3 += q * (q + 1.0) * (q - 1.0);
     }
     if (mmax < 1 || !(k2 > 0.0) || !isfinite(c)) return NAN;
-    /* Near the mean r* is 0/0: its limit, c/σ − skew/6. */
-    const double centre = c / sqrt(k2) - k3 / (6.0 * k2 * sqrt(k2));
+    /* Near the mean r* is 0/0: its limit, c/σ + skew/6. */
+    const double centre = c / sqrt(k2) + k3 / (6.0 * k2 * sqrt(k2));
     if (fabs(c) < 1e-6 * sqrt(k2)) return centre;
     /* Solve K'(s) = c on (−1, 1/mmax); K' rises monotonically from −∞ to +∞.
      * Newton, falling back to bisection when a step leaves the bracket. */
     double lo = -1.0, hi = 1.0 / (double)mmax, s = 0.0;
-    double K = 0.0, K2 = k2;
+    double K = 0.0, K2 = 0.0;
     for (int it = 0; it < 200; it++) {
         double K1 = 0.0;
         K = 0.0; K2 = 0.0;
