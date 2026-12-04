@@ -629,11 +629,13 @@ static void score_acc_begin(int ix, int max_val, int pool_size)
 
 /* What a number is ranked on: Z*_Σ = Σ/√n over the n passes that added to it.
  * ⚠ Not the bare sum: a number that lacks a pass has a shorter sum. With the
- * same n for every number this is the order of the sums. NaN = nothing added. */
+ * same n for every number this is the order of the sums. NaN = nothing added,
+ * or no pass carried a Z/σ_z (its key is a forced 0, not a measured one —
+ * the rule ranked_key() applies to a pass row). */
 static double score_rank_val(const ScoreAcc *A, int j)
 {
     double n = (double)A->n[j];
-    if (!(n > 0.0)) return NAN;
+    if (!(n > 0.0) || A->nch[SC_ZS][j] == 0) return NAN;
     return A->key[j] / sqrt(n);
 }
 
