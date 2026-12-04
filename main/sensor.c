@@ -2079,7 +2079,8 @@ static void recompute_pass_ranks(void)
         const RunResult *r = &g_status.results[j];
         if (!result_ranked(r) || !result_centred(r)) continue;
 
-        double mag = fabs(rank_key(r));
+        double mag = fabs(ranked_key(r));   /* σ-free block → NaN, not a 0 row */
+        if (!isfinite(mag)) continue;
         if (ltn < TOP_N || mag > fabs(rank_key(&ltop[ltn - 1]))) {
             if (ltn < TOP_N) ltn++;
             int p = ltn - 1;
