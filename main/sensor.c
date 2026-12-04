@@ -1670,8 +1670,8 @@ static double dn_z(double nsd, int dfi)
  * ⛔ Nothing here truncates an extreme; only z_Δ stops at DN_Z_CAP.
  * ⚠ In the pass every channel arrives divided by the SAMPLE σ of its block
  * (Z/σ_z, node_span_col(), center_block()), so |value| ≤ (n−1)/√n there. In
- * the scoring Z/σ_z, Mau, Ser, Disp and Byt are divided by the MAD span σ and
- * have no such bound; Sync (sync_scale()) keeps the sample σ. */
+ * the scoring every channel — Z/σ_z, Mau, Ser, Disp, Byt and Sync
+ * (sync_scale()) — is divided by the MAD span σ and has no such bound. */
 static double zstar_combine(double zr, double zd, double mau, double ser,
                             double disp, double byt, double sync)
 {
@@ -1700,16 +1700,24 @@ static double zstar_of(double z, double sz, double nsd, int dfdn, double mau,
 }
 
 /* Sync over one scoring pass, in place: centred on the pass mean and divided
- * by the pass's own sample σ (n >= 3 finite values, else NaN) — the rule
- * center_block() applies to a block. */
+ * by the pass's own MAD span σ (robust_sigma(), sample σ below 5 values; NaN
+ * below 3 finite values) — the MAD rule the other scoring channels use
+ * (node_span_col(…, robust)), so a lone extreme does not mask itself. */
 static void sync_scale(double *v, int n)
 {
     double s = 0.0, ss = 0.0;
+    double rv[SPAN_ROBUST_MAX];   /* robust_sigma() sorts in place: a copy */
     int    ns = 0;
     for (int t = 0; t < n; t++)
-        if (isfinite(v[t])) { s += v[t]; ss += v[t] * v[t]; ns++; }
+        if (isfinite(v[t])) {
+            s += v[t]; ss += v[t] * v[t];
+            if (ns < SPAN_ROBUST_MAX) rv[ns] = v[t];
+            ns++;
+        }
     double mu = ns ? s / ns : 0.0;
-    double sd = ns >= 3 ? sample_sigma(ns, s, ss) : 0.0;
+    double sd = ns >= 3 && ns <= SPAN_ROBUST_MAX ? robust_sigma(rv, ns, s, ss)
+              : ns >= 3                          ? sample_sigma(ns, s, ss)
+              :                                    0.0;
     for (int t = 0; t < n; t++)
         v[t] = (sd > 0.0 && isfinite(v[t])) ? (v[t] - mu) / sd : NAN;
 }
