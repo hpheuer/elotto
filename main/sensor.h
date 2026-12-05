@@ -327,8 +327,8 @@ typedef struct {
      * block, Stouffer over the combined nodes, then divided by the block's own
      * σ of that combine — unit variance within the block, read against 0.
      * + = the cameras' ones came in bursts more on this item than on the rest
-     * of the block, together; − = more evenly. Enters Z* through ?kdisp=, by
-     * its magnitude.
+     * of the block, together; − = more evenly. Enters Z* through ?kdisp=, only
+     * when + (squared).
      * NaN until the block (scoring: the pass) is centred, or no node reported. */
     float      disp;
     /* NODE AGREEMENT on this item, POOLED over Z, Mau, Ser, Disp and Byt
