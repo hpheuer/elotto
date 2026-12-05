@@ -267,7 +267,7 @@ static double dn_z(double nsd, int df);
 static void   center_block(int block_idx);  // forward: publish_valid centres the OPEN block
 static void   wsig_collect(float out[MAX_NODES]);
 static void   wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
-                        uint8_t spass);
+                        uint8_t spass, uint8_t spos);
 static void   wsig_refresh(bool freeze, int limit);
 static void   wsig_fill_scoring(bool euro_pool, uint8_t spass);
 static void   archive_lock(void);
@@ -951,7 +951,8 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             for (int n = 0; n < MAX_NODES; n++) sg[k][n] = wsig[n];
             /* The jump board sees every window, scoring included: a camera
              * that moves during the hour of scoring is the same camera that
-             * then measures the pass. Named by number and pass, not item. */
+             * then measures the pass. Named by its place in the pass's order,
+             * the round and the pass, not item. */
             {
                 ScoreItem *row = score_row(euro_pool, k);
                 RunResult id;
@@ -960,7 +961,8 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
                 id.index = k;
                 if (euro_pool) id.euro[0] = (uint8_t)k;
                 else           id.nums[0] = (uint8_t)k;
-                wsig_note(row ? &row->r : &id, wsig, smask[k], (uint8_t)(pass + 1));
+                wsig_note(row ? &row->r : &id, wsig, smask[k], (uint8_t)(pass + 1),
+                          (uint8_t)(idx + 1));
             }
             scored[k] = ok;
             g_status.scoring_done++;
@@ -2237,7 +2239,7 @@ static void wsig_collect(float out[MAX_NODES])
  * ⚠ Only a node that was IN the item's combine enters the board — its jump is
  * the only kind that reached a z. Every node's jump still feeds wsig_sd. */
 static void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
-                      uint8_t spass)
+                      uint8_t spass, uint8_t spos)
 {
     for (int i = 0; i < MAX_NODES; i++) {
         float now = wsig[i];
@@ -2289,6 +2291,7 @@ static void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
         e->index   = r->index;
         e->node    = (uint8_t)i;
         e->spass   = spass;
+        e->spos    = spos;
         memcpy(e->nums, r->nums, sizeof(e->nums));
         memcpy(e->euro, r->euro, sizeof(e->euro));
         e->prev = prev;
@@ -3751,7 +3754,7 @@ void elotto_task(void *pvParam)
             /* After index/round/have_mask and after nums/euro above, because
              * the board copies all of them: it has to name the measurement
              * without results[], which compaction will have taken. */
-            wsig_note(r, wsig, mask, 0);
+            wsig_note(r, wsig, mask, 0, 0);
             run_ser_set(r, NAN);   /* Ser, filled by center_block() */
             run_byt_set(r, NAN);   /* Byt, likewise */
             r->sync_c = RUN_SYNC_NONE;  /* Sync, likewise */

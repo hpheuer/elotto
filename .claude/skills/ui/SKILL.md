@@ -47,7 +47,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
   ⚠ Read the **×σ** column, not the raw jump: it scales against `wsig_sd`, the session's own
   measured jump noise. There is deliberately **no minimum jump** — a quiet session shows ten rows
   at 2..3 σ.
-  ⚠ Scoring windows enter it too, named `scoring <pass>/<round>` — not an item identity.
+  ⚠ Scoring windows enter it too, named `scoring <X>/<round> run <pass>` — X is the window's place in that pass's Fisher–Yates order (1 = the first window after the sweep or pass before it); not an item identity.
 - **Soft-down origins**: when a block trips a node, the three measurements of that block whose z
   sat furthest from the block mean, captured at block close because compaction takes the rows one
   round later. Time is `now − (uptime_ms − t_ms)` — no RTC.

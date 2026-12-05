@@ -690,6 +690,10 @@ typedef struct {
      * `index` is then the scored number (in nums[0], or euro[0] for a bonus
      * number) and (round, index) is NOT an item identity. */
     uint8_t  spass;
+    /* A scoring run's place in its pass's Fisher–Yates order, 1 = the first
+     * window after whatever preceded the pass (a sweep, the previous pass);
+     * 0 = an item of the pass. */
+    uint8_t  spos;
     float    prev;       // that node's window sigma on its previous item
     float    now;        // and on this one
     float    jump;       // now - prev; the board ranks |jump|

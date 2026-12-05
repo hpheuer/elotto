@@ -1827,10 +1827,10 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
    that order changes between sessions (see NODE_NAMES_JS). Within the running
    session the mapping is fixed, so the lookup is valid exactly here. */
 /* Jump-board row labels, shared by the card and Save's jumps CSV. A scoring
-   run has no item: it is named by its pass (and round); the number stands in
-   the Numbers / Bonus column. Time is now − (uptime − t_ms), no RTC. */
+   run has no item: it is named `scoring <place in the pass's order>/<round>
+   run <pass>`; the number stands in the Numbers / Bonus column. Time is now − (uptime − t_ms), no RTC. */
 "function wsigItem(d,e){var itm=(d.unlimited&&e.round)?(e.index+'/'+e.round):e.index;"
-"if(e.spass>0)itm='scoring '+e.spass+(d.unlimited&&e.round?'/'+e.round:'');return itm;}"
+"if(e.spass>0)itm='scoring '+(e.spos||'?')+(d.unlimited&&e.round?'/'+e.round:'')+' run '+e.spass;return itm;}"
 "function wsigWhen(d,e){if(!(e.t_ms>0&&d.uptime_ms>0))return '';"
 "var dt=new Date(Date.now()-(d.uptime_ms-e.t_ms));"
 "var z2=function(n){return (n<10?'0':'')+n;};"
@@ -2401,9 +2401,9 @@ static esp_err_t status_handler(httpd_req_t *req)
     for (int i = 0; i < g_status.wsig_n && i < WSIG_TOP_N; i++) {
         const WsigEvent *e = &g_status.wsig_top[i];
         buf_append(buf, sizeof(buf), &pos,
-            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"node\":%d,"
+            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
             "\"prev\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,",
-            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->node,
+            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             e->prev, e->jump, (long long)e->t_ms);
         /* Z* of the measurement; null until known (see WsigEvent). */
         if (isfinite(e->key)) buf_append(buf, sizeof(buf), &pos, "\"key\":%.4f,\"nums\":[", (double)e->key);
@@ -2637,12 +2637,12 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
             if (e->euro[m]) ep += snprintf(euro + ep, sizeof(euro) - ep, "%s%d",
                                            ep ? "," : "", (int)e->euro[m]);
         sl = snprintf(sb, sizeof(sb),
-            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"node\":%d,"
+            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
             "\"prev\":%.4f,\"now\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,"
             "\"nums\":[%s],\"euro\":[%s],\"k\":%d,"
             "\"key\":%s,\"z_ctr\":%s,\"z\":%s,\"disp\":%s,\"nsd\":%s,"
             "\"ser\":%s,\"mau\":%s,\"byt\":%s}",
-            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->node,
+            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             (double)e->prev, (double)e->now, (double)e->jump, (long long)e->t_ms,
             nums, euro, (int)e->k, key, z, zr, dsp, nsd, ser, mau, byt);
         send_chunk(req, sb, sl, sizeof(sb));
