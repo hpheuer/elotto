@@ -806,7 +806,7 @@ static ScoreSnap     *s_snaps;
 static volatile int   s_snap_n;
 static volatile int   s_snap_drop;
 
-_Static_assert(SCORE_PASSES_MAX <= 255, "ScoreSnap.passes is one byte");
+_Static_assert(SCORE_PASSES_MAX <= 255, "WsigEvent.spass and ScoreItem.passes are one byte");
 _Static_assert(sizeof(ScoreSnap) <= 2048, "ScoreSnap");
 
 static void score_snap_reset(void)
@@ -832,12 +832,12 @@ static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
     int mv = A->max_val;
     if (mv < 1) return;
     if (mv > 50) mv = 50;
-    if (passes > 255) passes = 255;
+    if (passes > UINT16_MAX) passes = UINT16_MAX;
     ScoreSnap *S = &s_snaps[n];
     S->round  = (uint16_t)g_status.round;
     S->euro   = euro ? 1 : 0;
     S->nnum   = (uint8_t)mv;
-    S->passes = (uint8_t)passes;
+    S->passes = (uint16_t)passes;
     for (int k = 1; k <= mv; k++) {
         S->cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
         S->sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
@@ -858,13 +858,13 @@ static void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumu
     int mv = A->max_val;
     if (mv < 1) return;
     if (mv > 50) mv = 50;
-    if (passes > 255) passes = 255;
+    if (passes > UINT16_MAX) passes = UINT16_MAX;
     int slot = euro ? 1 : 0;
     ScoreSnap *S = &s_snaps[slot];
     S->round  = (uint16_t)g_status.round;
     S->euro   = euro ? 1 : 0;
     S->nnum   = (uint8_t)mv;
-    S->passes = (uint8_t)passes;
+    S->passes = (uint16_t)passes;
     for (int k = 1; k <= mv; k++) {
         S->cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
         S->sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
@@ -952,7 +952,9 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             /* The jump board sees every window, scoring included: a camera
              * that moves during the hour of scoring is the same camera that
              * then measures the pass. Named by its place in the pass's order,
-             * the round and the pass, not item. */
+             * the round and the pass within this call, not item — `pass`, not
+             * pass_base + pass: wsig_fill_scoring() matches (spass, round), and
+             * continuous scoring's pass number is its round. */
             {
                 ScoreItem *row = score_row(euro_pool, k);
                 RunResult id;
@@ -3526,12 +3528,15 @@ void elotto_task(void *pvParam)
             if (euro) fake_pick_pool(12, pool_ne, pool_euro, g_status.pool_euro_z);
             evlog("Pool FAKE (random, test)");
         } else {
+            /* The snap's passes are the CLOSED ones: pass_base + this call's.
+             * Accumulate: rounds before this one each closed theirs, so an
+             * abort before round 1's pass closes stores nothing. */
             int cm = score_run(mx, pool_nm, false, eff_passes, score_reset, pass_base);
-            score_snap_put(&s_sacc[0], false, accumulate ? round : cm, accumulate);
+            score_snap_put(&s_sacc[0], false, pass_base + cm, accumulate);
             if (g_status.abort_requested) goto done;
             if (euro) {
                 int ce = score_run(12, pool_ne, true, eff_passes, score_reset, pass_base);
-                score_snap_put(&s_sacc[1], true, accumulate ? round : ce, accumulate);
+                score_snap_put(&s_sacc[1], true, pass_base + ce, accumulate);
                 if (g_status.abort_requested) goto done;
             }
             /* The pick, once the scoring is over — main and bonus pool alike.

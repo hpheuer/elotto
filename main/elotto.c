@@ -915,8 +915,9 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
    that ran, from /status at the click. Fourth: elotto_jumps_….csv, the
    whole camera-jump board from /extremes?jumps=1 (up to WSIG_KEEP_N rows,
    each with the node's camera and its measurement's Z*, Z, Z_raw, Disp, Δn,
-   Ser, Mau, k), same labels as the card (a scoring window is "scoring <pass>/<round>", the node is
-   named from its address). ×σ is empty when wsig_sd is not positive.
+   Ser, Mau, Byt, k), the card's labels with the round in a column of its
+   own (wsigWhat(): a scoring window is "scoring <X> pass <pass>"); the node
+   is named from its address. ×σ is empty when wsig_sd is not positive.
    Chrome/Edge ask for one folder (showDirectoryPicker) and write all of them
    there. ⚠ That call exists only on a secure page. On the master's http
    address it is absent, and the files go to the download folder.
@@ -985,11 +986,10 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
 "var st=pair[0]||{},x=pair[1],s=pair[2],j=pair[3];"
 "var snaps=(s&&s.snaps)?s.snaps:[];"
 "var scoreOnly=(st.runs_cap===0);"
-"var cont=(st.scoring_passes===0);"
 "var files=[];"
 "if(scoreOnly){"
 "var L=['Rank;Kind;Number;Passes;Z*;nZ*'];"
-"snaps.forEach(function(sn){var pc=cont?sn.round:sn.passes;"
+"snaps.forEach(function(sn){var pc=sn.passes;"
 "var rows=(sn.rows||[]).slice();"
 "rows.sort(function(a,b){var av=a.sum,bv=b.sum;"
 "if(av==null&&bv==null)return 0;if(av==null)return 1;if(bv==null)return -1;"
@@ -1003,7 +1003,7 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
 "if(s&&snaps.length){"
 "var L2=['Round;Kind;Number;Passes;Z*;nZ*'];"
 "snaps.forEach(function(sn){(sn.rows||[]).forEach(function(row){"
-"var c=[sn.round,sn.euro?'euro':'main',row.n,(cont?sn.round:sn.passes),"
+"var c=[sn.round,sn.euro?'euro':'main',row.n,sn.passes,"
 "row.k?f(row.sum):'',row.k?String(row.k):''];"
 "L2.push(c.join(';'));});});"
 "files.push({name:'elotto_sums_'+stamp+'.csv',body:textOf(L2)});}"
@@ -1011,14 +1011,14 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
 /* The whole board from /extremes?jumps=1; if that fetch failed, the ten
    /status rows without the measurement columns. */
 "var J=(j&&Array.isArray(j.jumps))?j.jumps:(Array.isArray(st.wsig)?st.wsig:[]);"
-"var Lj=['Rank;Item;Node;Camera;Time;Was;Now;Jump;\\u00d7\\u03c3;Numbers'+(st.mode==='euro'?';Euro':'')"
+"var Lj=['Rank;Round;Item;Node;Camera;Time;Was;Now;Jump;\\u00d7\\u03c3;Numbers'+(st.mode==='euro'?';Euro':'')"
 "+';Z*;Z;Z_raw;Disp;\\u0394n;Ser;Mau;Byt;k'];"
 "function n3(v){return (typeof v==='number')?f(v.toFixed(3)):'';}"
 "J.forEach(function(e,i){"
-"var itm=wsigItem(st,e),when=wsigWhen(st,e);"
+"var itm=wsigWhat(st,e),when=wsigWhen(st,e);"
 "var jmp=e.jump,jtxt=(typeof jmp==='number')?((jmp>0?'+':'')+f(jmp.toFixed(3))):'';"
 "var xs=(st.wsig_sd>0&&typeof jmp==='number')?f((Math.abs(jmp)/st.wsig_sd).toFixed(1)):'';"
-"var row=[i+1,itm,wsigNode(st,e.node),wsigCam(st,e.node),when,n3(e.prev),n3(e.now),"
+"var row=[i+1,e.round||'',itm,wsigNode(st,e.node),wsigCam(st,e.node),when,n3(e.prev),n3(e.now),"
 "jtxt,xs,(e.nums||[]).join(' ')];"
 "if(st.mode==='euro')row.push((e.euro||[]).join(' '));"
 "row.push(f(e.key),f(e.z_ctr),f(e.z),f(e.disp),f(e.nsd),f(e.ser),f(e.mau),f(e.byt),e.k?String(e.k):'');"
@@ -1827,10 +1827,17 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
    that order changes between sessions (see NODE_NAMES_JS). Within the running
    session the mapping is fixed, so the lookup is valid exactly here. */
 /* Jump-board row labels, shared by the card and Save's jumps CSV. A scoring
-   run has no item: it is named `scoring <place in the pass's order>/<round>
-   run <pass>`; the number stands in the Numbers / Bonus column. Time is now − (uptime − t_ms), no RTC. */
-"function wsigItem(d,e){var itm=(d.unlimited&&e.round)?(e.index+'/'+e.round):e.index;"
-"if(e.spass>0)itm='scoring '+(e.spos||'?')+(d.unlimited&&e.round?'/'+e.round:'')+' run '+e.spass;return itm;}"
+   window has no item: it is named `scoring <X>/<round> pass <pass>`, X its
+   place in that pass's order; the number stands in the Numbers / Bonus column.
+   Continuous scoring (Runs 0, passes 0) scores one pass per round, so the round
+   IS the pass: `scoring <X> pass <round>` (spass is 1 there). The CSV has the
+   round in its own column, so wsigWhat() is the label without it: German
+   Excel reads an `index/round` cell such as 5/3 as a date. Time is
+   now − (uptime − t_ms), no RTC. */
+"function wsigCont(d){return d.runs_cap===0&&d.scoring_passes===0;}"
+"function wsigWhat(d,e){return e.spass>0?'scoring '+(e.spos||'?')+' pass '+(wsigCont(d)?e.round:e.spass):e.index;}"
+"function wsigItem(d,e){if(!(d.unlimited&&e.round)||(e.spass>0&&wsigCont(d)))return wsigWhat(d,e);"
+"return e.spass>0?'scoring '+(e.spos||'?')+'/'+e.round+' pass '+e.spass:e.index+'/'+e.round;}"
 "function wsigWhen(d,e){if(!(e.t_ms>0&&d.uptime_ms>0))return '';"
 "var dt=new Date(Date.now()-(d.uptime_ms-e.t_ms));"
 "var z2=function(n){return (n<10?'0':'')+n;};"
@@ -2068,6 +2075,39 @@ static int buf_append(char *buf, size_t cap, int *pos, const char *fmt, ...)
     return buf_advance(cap, pos, n);
 }
 
+/* snprintf returns the length it WOULD have written, not the length it did.
+ * Feeding that straight to httpd_resp_send_chunk() sends whatever follows the
+ * buffer in memory — a streamed header once overran its buffer and shipped a
+ * slice of adjacent memory with it. Clamp once, here, rather than at every
+ * call site. ⚠ A zero-length chunk is the END of the response, so it is never
+ * sent from here: only httpd_resp_send_chunk(req, NULL, 0) ends one. */
+static esp_err_t send_chunk(httpd_req_t *req, const char *buf, int len, size_t cap)
+{
+    if (len <= 0) return ESP_OK;
+    if ((size_t)len >= cap) len = (int)cap - 1;
+    return httpd_resp_send_chunk(req, buf, len);
+}
+
+/* /status goes out in chunks, so its buffer bounds one part, never the whole
+ * document: before every part (a pool entry, a node, a pair, a row, a trip, …)
+ * the buffer is sent and restarted once less than STATUS_PART_MAX is left.
+ * Every part except the head is below that; the head is first and has the
+ * whole buffer. `pos` at cap−1 means a part was cut — that JSON is broken.
+ * After a failed send *err holds the error and nothing more is sent: every
+ * further chunk would block send_wait_timeout on its own, holding the httpd
+ * task (and /abort with it) for minutes. */
+#define STATUS_PART_MAX 1024
+static void status_spill(httpd_req_t *req, char *buf, size_t cap, int *pos,
+                         esp_err_t *err)
+{
+    if (*pos >= (int)cap - 1)
+        ESP_LOGE(TAG, "/status: a part overran the %u-byte buffer, the JSON is cut",
+                 (unsigned)cap);
+    if ((size_t)*pos + STATUS_PART_MAX < cap) return;
+    if (*err == ESP_OK) *err = send_chunk(req, buf, *pos, cap);
+    *pos = 0;
+}
+
 /* ── /status JSON ─────────────────────────────────────────────────── */
 /* ⚠ JSON HAS NO NaN. "%.2f" of a NAN emits the bare token `nan`, which is not
  * valid JSON and makes the WHOLE document unparseable — and /status is what the
@@ -2106,12 +2146,15 @@ static esp_err_t status_handler(httpd_req_t *req)
     /* The master's own camera, for the fields nodes[0] cannot get from
      * slaves_diag() — see the note at the node loop below. */
     camera_stats_t st_cam; camera_get_stats(&st_cam);
-    // Fixed head, top[], the jump board (WSIG_TOP_N) and up to
-    // TRIPX_MAX trip records. /extremes is a separate stream: it is pulled
-    // only while the results table is on screen, and Save's 1000 rows would
-    // overflow this one.
-    static char buf[12288];
+    // One part at a time (status_spill()): the head, then nodes, pairs,
+    // top[], trips and the jump board, sent in chunks. /extremes is a separate
+    // stream: it is pulled only while the results table is on screen.
+    static char buf[8192];
     int  pos = 0;
+    esp_err_t err = ESP_OK;   /* the first failed send; see status_spill() */
+    /* Before the first chunk: headers cannot follow the body. */
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     const char *state_str =
         g_status.state == ELOTTO_RUNNING ? "running" :
         g_status.state == ELOTTO_DONE    ? "done"    :
@@ -2269,21 +2312,26 @@ static esp_err_t status_handler(httpd_req_t *req)
      * its last pool. */
     if (g_status.state == ELOTTO_RUNNING && g_status.pool_n_main > 0) {
         buf_append(buf, sizeof(buf), &pos, "\"pool_main\":[");
-        for (int i = 0; i < g_status.pool_n_main; i++)
+        for (int i = 0; i < g_status.pool_n_main; i++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
                        i ? "," : "", g_status.pool_main[i],
                        (double)g_status.pool_main_z[i]);
+        }
         buf_append(buf, sizeof(buf), &pos, "],\"pool_euro\":[");
-        for (int i = 0; i < g_status.pool_n_euro; i++)
+        for (int i = 0; i < g_status.pool_n_euro; i++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
                        i ? "," : "", g_status.pool_euro[i],
                        (double)g_status.pool_euro_z[i]);
+        }
         buf_append(buf, sizeof(buf), &pos, "],");
     }
 
     /* Firmware identity: version, build time, elf sha256, running slot, OTA
      * state. Without it an update that answered "ok" cannot be distinguished
      * from one that silently rolled back. */
+    status_spill(req, buf, sizeof(buf), &pos, &err);
     pos = buf_advance(sizeof(buf), &pos,
                       elotto_ota_status_json(buf + pos, buf_room(pos, sizeof(buf))));
     buf_append(buf, sizeof(buf), &pos, ",");
@@ -2296,6 +2344,7 @@ static esp_err_t status_handler(httpd_req_t *req)
      */
     buf_append(buf, sizeof(buf), &pos, "\"nodes\":[");
     for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
         const NodeStatus *N = &g_status.nodes[i];
         /* ⚠ Row 0 is the master and slaves_diag() cannot fill it — it queries
          * the SLAVES. Its temperature comes from its own camera stats, or the
@@ -2334,6 +2383,7 @@ static esp_err_t status_handler(httpd_req_t *req)
     bool first_pair = true;
     for (int i = 0; i < g_status.node_count; i++)
         for (int j = i + 1; j < g_status.node_count; j++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos,
                 "%s{\"i\":%d,\"j\":%d,\"r\":%.4f}",
                 first_pair ? "" : ",", i, j, g_status.pair_r[i][j]);
@@ -2350,6 +2400,7 @@ static esp_err_t status_handler(httpd_req_t *req)
     if (tshow < 0) tshow = 0;
     if (tshow > TOP_N) tshow = TOP_N;
     for (int i = 0; i < tshow; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
         if (i) buf_append(buf, sizeof(buf), &pos, ",");
         pos = buf_advance(sizeof(buf), &pos,
                           emit_run(buf + pos, buf_room(pos, sizeof(buf)),
@@ -2361,6 +2412,7 @@ static esp_err_t status_handler(httpd_req_t *req)
        says nothing the node table does not already show. */
     buf_append(buf, sizeof(buf), &pos, "\"trips\":[");
     for (int i = 0; i < g_status.trip_n && i < TRIPX_MAX; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
         const TripRec *t = &g_status.trip_hist[i];
         buf_append(buf, sizeof(buf), &pos,
             "%s{\"block\":%d,\"node\":%d,\"sigma\":%.3f,\"mean\":%.3f,"
@@ -2399,6 +2451,7 @@ static esp_err_t status_handler(httpd_req_t *req)
      * they were taken, i.e. the z that deserve the least trust. Only nodes
      * that were in the item's combine are on it; `t_ms` is master uptime. */
     for (int i = 0; i < g_status.wsig_n && i < WSIG_TOP_N; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
         const WsigEvent *e = &g_status.wsig_top[i];
         buf_append(buf, sizeof(buf), &pos,
             "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
@@ -2425,22 +2478,12 @@ static esp_err_t status_handler(httpd_req_t *req)
     }
     buf_append(buf, sizeof(buf), &pos, "]}");
 
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    httpd_resp_sendstr(req, buf);
-    return ESP_OK;
-}
-
-/* snprintf returns the length it WOULD have written, not the length it did.
- * Feeding that straight to httpd_resp_send_chunk() sends whatever follows the
- * buffer in memory — a streamed header once overran its buffer and shipped a
- * slice of adjacent memory with it. Clamp once, here, rather than at every
- * call site. */
-static void send_chunk(httpd_req_t *req, const char *buf, int len, size_t cap)
-{
-    if (len < 0) return;
-    if ((size_t)len >= cap) len = (int)cap - 1;
-    httpd_resp_send_chunk(req, buf, len);
+    status_spill(req, buf, sizeof(buf), &pos, &err);
+    if (err == ESP_OK) err = send_chunk(req, buf, pos, sizeof(buf));
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    /* ESP_FAIL makes httpd close the socket instead of keeping a half-sent
+     * response alive. */
+    return err == ESP_OK ? ESP_OK : ESP_FAIL;
 }
 
 /* ── /loops GET – per-BLOCK health table (endpoint name is historical) ─

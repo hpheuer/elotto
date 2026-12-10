@@ -686,9 +686,12 @@ typedef struct {
     uint8_t  node;       // discovery order, 0 = master
     uint8_t  nums[6];
     uint8_t  euro[2];
-    /* 0 = an item of the pass; 1..scoring_passes = a scoring run in that pass,
-     * `index` is then the scored number (in nums[0], or euro[0] for a bonus
-     * number) and (round, index) is NOT an item identity. */
+    /* 0 = an item of the pass; 1..scoring_passes = a scoring run in that pass
+     * of the round's scoring, `index` is then the scored number (in nums[0],
+     * or euro[0] for a bonus number) and (round, index) is NOT an item
+     * identity. ⚠ Continuous scoring (?maxruns=0&passes=0) scores ONE pass per
+     * round: spass is always 1 there and `round` is the session's pass number
+     * (the UI names it so). */
     uint8_t  spass;
     /* A scoring run's place in its pass's Fisher–Yates order, 1 = the first
      * window after whatever preceded the pass (a sweep, the previous pass);
@@ -761,7 +764,8 @@ typedef struct {
     uint16_t round;
     uint8_t  euro;                       /* 0 = main, 1 = euro */
     uint8_t  nnum;                       /* 50, 49 or 12 */
-    uint8_t  passes;                     /* closed passes in the sum; less if aborted */
+    uint16_t passes;                     /* closed passes in the sum; less if aborted.
+                                          * Continuous scoring: the session's, past 255 */
     float    sum[51];
     uint8_t  cnt[51];
 } ScoreSnap;

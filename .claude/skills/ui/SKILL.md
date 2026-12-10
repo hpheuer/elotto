@@ -36,8 +36,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   the browser's download folder.
   ⚠ In **scoring-only mode** (`maxruns=0`) the first file is built client-side from the sums — the
   numbers ranked by the selected criterion (`elotto_scored_<crit>_<dir>_…`).
-  ⚠ A continuous scoring's true pass count is the snap's `round`, not `passes` (the per-number pass
-  counter saturates at 255).
+  ⚠ `Passes` is the passes closed into the sum, continuous scoring included; after an abort
+  mid-pass `Round` is one more. The per-number count `nZ*` saturates at 255.
 - **Camera-sigma jump board**: the largest changes in a node's own camera noise from its previous
   measurement to this one, session-wide (`WSIG_KEEP_N` 100 rows, PSRAM; `/status` `wsig` carries
   the first ten). Only a node that was in that item's combine enters it; every node's jump still
@@ -47,7 +47,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
   ⚠ Read the **×σ** column, not the raw jump: it scales against `wsig_sd`, the session's own
   measured jump noise. There is deliberately **no minimum jump** — a quiet session shows ten rows
   at 2..3 σ.
-  ⚠ Scoring windows enter it too, named `scoring <X>/<round> run <pass>` — X is the window's place in that pass's Fisher–Yates order (1 = the first window after the sweep or pass before it); not an item identity.
+  ⚠ Scoring windows enter it too, named `scoring <X>/<round> pass <pass>` — X is the window's place in that pass's Fisher–Yates order (1 = the first window after the sweep or pass before it); not an item identity. Continuous scoring (`?maxruns=0&passes=0`) is one pass per round, so it reads `scoring <X> pass <round>`. Save's jumps CSV has `Round` as its own column and the item without it (`5`, `scoring 7 pass 2`): German Excel turns `5/3` into a date.
 - **Soft-down origins**: when a block trips a node, the three measurements of that block whose z
   sat furthest from the block mean, captured at block close because compaction takes the rows one
   round later. Time is `now − (uptime_ms − t_ms)` — no RTC.
