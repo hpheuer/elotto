@@ -30,7 +30,7 @@ das LSB **auf demselben Node, im selben Fenster**.
 1. Dunkel-Modus bestätigt: `/diagjson?all=1` → `cam_sensor` = `IMX219`,
    `exposure` = 1600 (`IMX_DARK_EXPOSURE`), `gain` = 232 (`IMX219_GAIN_MAX`).
    Enclosure lichtdicht, LEDs aus.
-2. `CAM_IMX_DARK` = 1 (`camera.c`), damit der IMX219 auf seiner festen Dunkel-Belichtung
+2. `CAM_IMX_DARK` = 1 (`camera_int.h`), damit der IMX219 auf seiner festen Dunkel-Belichtung
    steht.
 3. **Nicht während einer Session** (Diagnose-Modus ist dann ohnehin 409). Auf einem
    **Slave**; idealerweise auf allen Nodes, weil Bias/`raw_sigma` per Node
@@ -78,7 +78,7 @@ pro Pixel die 10-Bit-Differenz und akkumuliert. Aufruf nur wenn `s_bitscan_on` g
 
 Endpoint: **`GET /camtest?bitscan=<s>`** (s = 1..120, jeder Node, 409 in einer Session)
 → armiert für `s` Sekunden, sammelt, dearmiert, liefert JSON. Implementiert:
-`cam_bitscan_pair()` in `extract.c`, Reduktion in `cam_bitscan_send()` in `camera.c`.
+`cam_bitscan_pair()` in `extract.c`, Reduktion in `cam_bitscan_send()` in `camera_http.c`.
 Pro Bit: `bias`, `sigma` (= raw_sigma), `runs_z`, `ac[4]`/`ac_z[4]` (r und r·√Paare),
 `r0`/`z0` (Korrelation mit Bit 0 am selben Pixel — misst, ob Bit k neue Information
 trägt), `frozen`. Kopf: `d_mean`/`d_sd` (vorzeichenbehaftete Differenz in DN),

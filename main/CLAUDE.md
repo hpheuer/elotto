@@ -2,7 +2,7 @@
 
 ## web*.c, www/ — webserver and pages
 - The pages are `www/index.html` and `www/diag.html`; the build turns them into C strings
-  (`www/gen_page.py`). `{{RUN_S_MAX}}` is the value of that C macro, `{{>nodes.js}}` the node names.
+  (`www/gen_page.py`). `{{RUN_S_MAX}}` is the value of that C macro, `{{>nodes.js}}` the node names, `{{@favicon.svg}}` the tab icon.
   ⚠ Comments must START their line, and JavaScript goes out with its line breaks: no break after
   `return`, none inside a string.
 - ⚠ The URI-handler cap fails silently (404, return value unchecked) — the count lives at

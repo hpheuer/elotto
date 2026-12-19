@@ -1,6 +1,10 @@
 idf_component_register(
     SRCS
         "camera.c"
+        "calibrate.c"
+        "winlog.c"
+        "camera_http.c"
+        "ov5647_boot.c"
         "extract.c"
     INCLUDE_DIRS
         "include"

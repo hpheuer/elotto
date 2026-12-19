@@ -267,7 +267,7 @@ typedef struct {
      * KEY — lowest wins; `raw_bias` is measured and published and
      * gates nothing. ⚠ An absolute |raw_sigma-1| bar would reject
      * rungs the array uses successfully, which is why the dispersion gate
-     * (CAL_RAW_SIGMA_K in camera.c) is one-sided and RELATIVE to the ladder's
+     * (CAL_RAW_SIGMA_K in calibrate.c) is one-sided and RELATIVE to the ladder's
      * own best. */
     double   raw_bias, raw_sigma;
     double   raw_runs_z;        // LSB runs statistic; measured, NOT gated

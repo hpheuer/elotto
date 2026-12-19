@@ -2,6 +2,11 @@
 
 Loaded when working in this component. The project-wide rules are in `/CLAUDE.md`.
 
+`camera.c` driver, capture task, statistics, ring, exposure · `extract.c` the extractors and their self-test ·
+`calibrate.c` the sweep · `winlog.c` `/camlog` · `camera_http.c` `/expose`, `/camtest`, `/linearity` ·
+`ov5647_boot.c` boot registers. ⚠ The capture task's state stays `static` in `camera.c`; the other files
+reach it only through `camera_int.h`.
+
 ## Extraction — where the rate stands
 Idle production is **~7,4 Mbit/s** on an OV5647 at RAW8, **~20,5 Mbit/s** at RAW10 1920×1080, and
 **~30 Mbit/s on an IMX219** (1640×1232, idle and loaded alike) — the sensor's ceiling: every
@@ -46,7 +51,7 @@ frame end. A faster extractor pays only when it crosses a frame boundary (3 → 
 comes from the FOURCC (`BG10`), not from `sizeimage` — esp_video leaves that 0. `GET /camtest?dump=1` shows what the buffer really holds.
 
 ## Sweep — rungs and gates
-**An IMX219 does not ladder: dark operation**  (`CAM_IMX_DARK` 1 in camera.c). Exposure fixed
+**An IMX219 does not ladder: dark operation**  (`CAM_IMX_DARK` 1 in camera_int.h). Exposure fixed
 at `IMX_DARK_EXPOSURE` 1600 lines (the longest the 30 fps frame allows, so leaking light is as
 visible as possible), from boot. The sweep measures the entry setting and that rung — a health check,
 never a choice — so it never moves the rung and the settle pause never fires. Its gates: autocorr,

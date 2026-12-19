@@ -39,7 +39,7 @@ foreach(page index diag)
     set(inc "${CMAKE_CURRENT_BINARY_DIR}/page_${page}.inc")
     add_custom_command(OUTPUT "${inc}"
         COMMAND ${python} "${www}/gen_page.py" "${www}/${page}.html" "${inc}"
-        DEPENDS "${www}/gen_page.py" "${www}/${page}.html" "${www}/nodes.js"
+        DEPENDS "${www}/gen_page.py" "${www}/${page}.html" "${www}/nodes.js" "${www}/favicon.svg"
         VERBATIM)
     list(APPEND page_incs "${inc}")
 endforeach()
