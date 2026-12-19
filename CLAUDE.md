@@ -48,8 +48,7 @@ combined σ **and** the full pairwise matrix, never on `pair_r` alone: **σ, not
 where this array fails** (measured: σ 1,378 with every pairwise |r| ≤ 0,024).
 
 Modes: Eurojackpot (5 of 50 + 2 of 12, 7920 combinations) and 6 of 49 (5005).
-⚠ `?mode=` is `1` for 6-of-49 and **anything else** for Eurojackpot — it tests `val[0]=='1'`, so
-`?mode=649` silently starts a Eurojackpot session.
+`?mode=` is `0` for Eurojackpot (the default) and `1` for 6 of 49; anything else answers **400**.
 
 ---
 

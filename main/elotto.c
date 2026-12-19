@@ -2991,13 +2991,23 @@ static bool parse_int_all(const char *s, int *out)
     return true;
 }
 
+/* strtod() also takes "nan" and "inf"; neither is a parameter value, and a NaN
+ * passes a `v < lo || v > hi` range check. */
 static bool parse_double_all(const char *s, double *out)
 {
     if (!s || !*s) return false;
     char *end = NULL;
     double v = strtod(s, &end);
-    if (end == s || *end != '\0') return false;
+    if (end == s || *end != '\0' || !isfinite(v)) return false;
     *out = v;
+    return true;
+}
+
+/* Exactly "0" or "1". */
+static bool parse_bit_all(const char *s, bool *out)
+{
+    if (!s || (s[0] != '0' && s[0] != '1') || s[1] != '\0') return false;
+    *out = (s[0] == '1');
     return true;
 }
 
@@ -3029,8 +3039,12 @@ typedef struct {
 /* Parse callbacks: false = already refused (400 sent). */
 static bool start_parse_mode(const char *val, StartReq *r, httpd_req_t *req)
 {
-    (void)req;
-    r->mode = (val[0] == '1') ? MODE_LOTTO_649 : MODE_EUROJACKPOT;
+    bool six;
+    if (!parse_bit_all(val, &six)) {
+        start_refuse(req, "mode= must be 0 (Eurojackpot) or 1 (6 of 49)");
+        return false;
+    }
+    r->mode = six ? MODE_LOTTO_649 : MODE_EUROJACKPOT;
     return true;
 }
 static bool start_parse_run(const char *val, StartReq *r, httpd_req_t *req)
@@ -3158,19 +3172,20 @@ static bool start_parse_passes(const char *val, StartReq *r, httpd_req_t *req)
 }
 static bool start_parse_confirm(const char *val, StartReq *r, httpd_req_t *req)
 {
-    (void)req;
-    r->from_form = (val[0] == '1');
+    if (!parse_bit_all(val, &r->from_form)) {
+        start_refuse(req, "confirm= must be 0 or 1");
+        return false;
+    }
     return true;
 }
 /* TEST ONLY: skip the scoring and draw the pool at random, to reach the
  * item pass at once. The pool means nothing in such a session. */
 static bool start_parse_fakepool(const char *val, StartReq *r, httpd_req_t *req)
 {
-    if (val[0] != '0' && val[0] != '1') {
+    if (!parse_bit_all(val, &r->fake_pool)) {
         start_refuse(req, "fakepool= must be 0 or 1");
         return false;
     }
-    r->fake_pool = (val[0] == '1');
     return true;
 }
 static bool start_parse_cal(const char *val, StartReq *r, httpd_req_t *req)
@@ -3187,12 +3202,12 @@ static bool start_parse_cal(const char *val, StartReq *r, httpd_req_t *req)
 static bool start_parse_unlimited(const char *val, StartReq *r, httpd_req_t *req)
 {
     (void)r;
-    if (val[0] == '0') {
+    if (strcmp(val, "0") == 0) {
         start_refuse(req,
             "unlimited=0 no longer exists -- sessions are rounds until Abort");
         return false;
     }
-    if (val[0] != '1') {
+    if (strcmp(val, "1") != 0) {
         start_refuse(req,
             "unlimited= must be 1 (sessions are rounds until Abort); omit it");
         return false;
@@ -3208,8 +3223,10 @@ static int start_hex(char c)
     return -1;
 }
 
-/* Query-string decode into out[cap]. Raw n is already ≤ START_VAL_MAX. */
-static void start_decode(const char *s, size_t n, char *out, size_t cap)
+/* Query-string decode into out[cap]. Raw n is already ≤ START_VAL_MAX.
+ * false = the value holds a %00, which would end the string early and hide
+ * whatever follows it from the parser. */
+static bool start_decode(const char *s, size_t n, char *out, size_t cap)
 {
     size_t o = 0;
     for (size_t i = 0; i < n && o + 1 < cap; i++) {
@@ -3222,9 +3239,11 @@ static void start_decode(const char *s, size_t n, char *out, size_t cap)
                 i += 2;
             }
         }
+        if (c == '\0') return false;
         out[o++] = (char)c;
     }
     out[o] = '\0';
+    return true;
 }
 
 #define START_GONE_V3 \
@@ -3347,8 +3366,10 @@ static bool start_parse_query(httpd_req_t *req, const char *qry, StartReq *r)
         if ((seen & (1u << idx)) == 0) {
             seen |= (1u << idx);
             char val[START_VAL_MAX + 1] = "";
-            if (vs && vn)
-                start_decode(vs, vn, val, sizeof(val));
+            if (vs && vn && !start_decode(vs, vn, val, sizeof(val))) {
+                start_refuse(req, "%00 is not allowed in a start parameter");
+                return true;
+            }
             if (!spec->parse(val, r, req))
                 return true;
         }
