@@ -220,14 +220,8 @@ typedef struct {
     bool     r10l_equal;     // LSB-only path vs reference, zeros/psum not compared
     int      r10l_failed_case;
     int      r10l_what;
-    /* Cache autoload (hardware prefetch) experiment: the autoload
-     * control registers as found, then ns_read and ns10_fast again with
-     * autoload sections over the two bench buffers — [0] L2 cache only,
-     * [1] L1 DCache only, [2] both — registers restored after each. */
+    /* Cache autoload (hardware prefetch) control registers as found. */
     uint32_t al_l1_ctrl, al_l2_ctrl;
-    float    ns_read_al[3];
-    float    ns10_fast_al[3];
-    float    ns10_lsb_al[3];
     /* cam_words_stats() vs its reference: every length 0..200 on random,
      * all-ones and all-zero words. Times are ns per WORD. */
     bool     ws_equal;

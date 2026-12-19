@@ -100,8 +100,8 @@ static uint32_t s_buf_len[CAM_BUF_COUNT];   // mmap length per buffer, for fail-
  * owns until it queues them back. */
 #define CAM_AUTOLOAD        1
 
-/* /camtest writes the same registers for its bench and restores them after;
- * the capture task leaves them alone meanwhile. */
+/* Raised while /camtest benches: the capture task does not arm meanwhile, so
+ * the bench prices its loops without a prefetch running over live buffers. */
 static volatile bool s_al_hold;
 
 static const uint32_t s_al_base[2] = { CACHE_L1_DCACHE_AUTOLOAD_CTRL_REG,
@@ -2429,7 +2429,7 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
     cam_selftest_t t;
     char buf[1600];
     /* THE LIVE FRAME SIZE, not a convenient one. See extract.h. */
-    s_al_hold = true;                    /* the bench owns the autoload registers */
+    s_al_hold = true;                    /* no autoload arming during the bench */
     vTaskDelay(pdMS_TO_TICKS(2));        /* let an arm already under way finish */
     bool ran = cam_extract_selftest(&t, s_frame_size);
     s_al_hold = false;
@@ -2461,14 +2461,11 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
         "\"ns10_ref\":%.3f,\"ns10_fast\":%.3f,\"ns10_stats\":%.3f,"
         "\"ms_pair_r10_ref\":%.1f,\"ms_pair_r10_fast\":%.1f,\"ms_pair_r10_stats\":%.1f,"
         "\"ms_pair_read\":%.1f,"
-        /* Cache autoload experiment: [L2, L1, both]. */
+        /* Cache autoload control registers as found. */
         "\"al_l1_ctrl\":\"%08lx\",\"al_l2_ctrl\":\"%08lx\","
-        "\"ns_read_al\":[%.3f,%.3f,%.3f],\"ns10_fast_al\":[%.3f,%.3f,%.3f],"
-        "\"ms_pair_r10_fast_al\":[%.1f,%.1f,%.1f],"
         /* The LSB-only path, live on an IMX219: no zero count, no pixel sum. */
         "\"r10l_equal\":%s,\"r10l_failed_case\":%d,\"r10l_what\":%d,"
         "\"ns10_lsb\":%.3f,\"ms_pair_r10_lsb\":%.1f,"
-        "\"ns10_lsb_al\":[%.3f,%.3f,%.3f],\"ms_pair_r10_lsb_al\":[%.1f,%.1f,%.1f],"
         /* process_words()' counting kernel, ns per word. */
         "\"ws_equal\":%s,\"ws_bad_n\":%lu,\"ns_ws_ref\":%.2f,\"ns_ws\":%.2f}",
         t.equal ? "true" : "false", t.cases, t.failed_case, (unsigned long)t.words,
@@ -2500,17 +2497,8 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
         /* Both frames of one pair read and nothing else: the memory floor. */
         t.ns_read * (double)s_frame_size / 1e6,
         (unsigned long)t.al_l1_ctrl, (unsigned long)t.al_l2_ctrl,
-        t.ns_read_al[0], t.ns_read_al[1], t.ns_read_al[2],
-        t.ns10_fast_al[0], t.ns10_fast_al[1], t.ns10_fast_al[2],
-        t.ns10_fast_al[0] * (double)s_frame_size / 1e6,
-        t.ns10_fast_al[1] * (double)s_frame_size / 1e6,
-        t.ns10_fast_al[2] * (double)s_frame_size / 1e6,
         t.r10l_equal ? "true" : "false", t.r10l_failed_case, t.r10l_what,
         t.ns10_lsb, t.ns10_lsb * (double)s_frame_size / 1e6,
-        t.ns10_lsb_al[0], t.ns10_lsb_al[1], t.ns10_lsb_al[2],
-        t.ns10_lsb_al[0] * (double)s_frame_size / 1e6,
-        t.ns10_lsb_al[1] * (double)s_frame_size / 1e6,
-        t.ns10_lsb_al[2] * (double)s_frame_size / 1e6,
         t.ws_equal ? "true" : "false", (unsigned long)t.ws_bad_n, t.ns_ws_ref, t.ns_ws);
     httpd_resp_sendstr(req, buf);
     return ESP_OK;
