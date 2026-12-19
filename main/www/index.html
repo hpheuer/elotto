@@ -589,7 +589,8 @@ showResults(d);
 showSlaveBadge(d);
 }).catch(function(){});
 unlimHint();};
-// The badge names the array size and the SNR that follows from it. Nodes are
+// The badge names the array size and the most the SNR can gain from it: the
+// sqrt(n) holds only if the cameras are independent. Nodes are
 // discovered by broadcast, so "connected" alone says neither how many answered
 // nor how many are still contributing after a drop.
 function showSlaveBadge(d){
@@ -597,8 +598,9 @@ var b=document.getElementById('slaveBadge');
 var n=d.nodes_total||1,ok=d.nodes_ok||n;
 if(n<2){b.style.display='none';return;}
 b.style.display='';
+b.title='\u221an gain, reached only if the cameras are independent (see the pairwise matrix on /diag)';
 var gain=Math.sqrt(ok).toFixed(ok===Math.round(Math.sqrt(ok))*Math.round(Math.sqrt(ok))?0:2);
-b.innerHTML='\uD83D\uDD17 '+n+'-node array \u00b7 SNR \u00d7'+gain
+b.innerHTML='\uD83D\uDD17 '+n+'-node array \u00b7 SNR up to \u00d7'+gain
 +(ok<n?' \u26a0 '+(n-ok)+' dropped, running on '+ok:'');
 }
 /* Items measured / whole space, and which block the pass is in. The block

@@ -278,7 +278,7 @@ static void nodes_send(const char *cmd)
 
 /* Gather replies from every node still marked ok. Returns how many answered.
  *
- * The resend is a broadcast, which sounds wasteful at n=4 but is not: a node
+ * The resend is a broadcast, which sounds wasteful but is not: a node
  * that already answered this sequence number replies from its cache without
  * measuring again, so only the node that actually missed it pays anything.
  * An 'M' is resent with EL_RESEND_TAG: a node that missed the original voids its

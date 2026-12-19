@@ -1000,7 +1000,7 @@ esp_err_t focus_handler(httpd_req_t *req)
 
 /* GET /diagjson — this node's own camera statistics, machine-readable.
  *
- * /diag is the human-facing page that renders all four nodes; this is the raw
+ * /diag is the human-facing page that renders all nodes; this is the raw
  * source behind the master's row, and each slave serves the same shape at its
  * own /diag. */
 /* GET /diagjson[?all=1]
@@ -1085,7 +1085,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
 
     if (all) {
         /* The master's own image id, the same 16 characters its /status calls
-         * fw_sha. "All four run the same
+         * fw_sha. "All nodes run the same
          * code" is a policy, not a fact — this view has to make it checkable. */
         char master_sha[17] = {0};
         const esp_app_desc_t *fwd = esp_app_get_description();
@@ -1097,7 +1097,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
          * ⚠ Row 0 is the MASTER and slaves_diag() does not fill it: it queries
          * the slaves over UDP and the master has no one to ask. Its row is
          * filled here from its own live camera, so the array is uniform and the
-         * four nodes are actually comparable — which is the whole point of a
+         * nodes are actually comparable — which is the whole point of a
          * collector. An unfilled row 0 read as a dead master. */
         buf_append(buf, sizeof(buf), &pos, ",\"nodes\":[");
         for (int i = 0; i < g_net.node_count; i++) {

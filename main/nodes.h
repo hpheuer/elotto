@@ -101,7 +101,7 @@ typedef struct {
      * node's 'D' reply.
      * Empty for the master (its own identity comes from esp_app_get_description)
      * and for a node whose firmware predates the field. /diagjson?all=1 shows
-     * it per node because "all four run the same code" is a policy, not a
+     * it per node because "all nodes run the same code" is a policy, not a
      * fact. */
     char     fw_sha[17];
     /* ",cam=" in the node's 'D' reply: "IMX219" / "OV5647". Empty = not

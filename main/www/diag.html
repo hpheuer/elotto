@@ -124,7 +124,7 @@ return "<tr>"+cell(name,ip)+
 function get(u){return fetch(u).then(function(r){return r.json();}).catch(function(){return null;});}
 /* Discovery is a one-shot broadcast at boot, so a slave that was rebooting then
    is missing from the list until the next session starts -- which is exactly
-   what happens after flashing all four together. Re-scan rebuilds it. Clearing
+   what happens after flashing all nodes together. Re-scan rebuilds it. Clearing
    the cache is the point: without it the page would keep the stale list. */
 function rescan(){
 document.getElementById('foot').textContent='re-scanning\u2026';

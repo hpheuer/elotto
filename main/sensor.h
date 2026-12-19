@@ -226,12 +226,11 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
  * mean IS that item and centring zeroes it — so the open block stays out and
  * the tables say so. Above it, the open block is centred live at every publish
  * and ranks alongside the closed ones.
- * ⚠ A block-centred value is deflated by √(1−1/n) per node, which at n = 4 is
+ * ⚠ A block-centred value is deflated by √(1−1/n) per node, which at n = 4 items is
  * 13 %. That is real but it is the SAME bargain every closed block already
  * makes, only noisier, and it shrinks as the block fills. */
 #define PASS_OPEN_MIN_N        4    // items in the open block before it is ranked
 #define NODE_SOFT_TRIP_K       1.5   // trip if block σ > K × peer-median σ
-#define NODE_SIGMA_SOFT        NODE_SOFT_TRIP_K  /* alias: old absolute 1.25 is gone */
 /* ── |block mean| REPORTS, it no longer excludes ──────────────────────────
  *
  * Centring (center_block()) removes each node's own block mean, so a constant
@@ -262,11 +261,9 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
 /* ⚠ There is no |mean| clear bar. A criterion that cannot trip a node must
  * not be able to keep it down either. */
 
-/* ⚠ The σ FLOOR is 1,10 and NOT the old 1,05. */
 #define NODE_SOFT_CLEAR_BLOCKS 4     // consecutive clean blocks required to lift soft-down
-/* Never soft-exclude below this many live nodes. ⚠ 1, not 3: at four nodes a
- * floor of 3 allows exactly one exclusion, so when two nodes misbehave at once
- * the second would stay in the combine. A bad arm in the combine costs more
+/* Never soft-exclude below this many live nodes. ⚠ 1, not 3: a floor
+ * of 3 would keep a loud node in the combine as soon as only three are left. A bad arm in the combine costs more
  * than a small k does. */
 #define NODE_SOFT_MIN_COMBINE  1     // never soft-exclude below this many live nodes
 /* Z* channel weights, each independently 0..1. 0 leaves that channel out.
@@ -671,10 +668,10 @@ typedef struct {
     double           drift_t;             // slope / SE(slope); |t| > 3 = real drift, not noise
     double           off_first, off_last; // master raw per-run z offset, first / latest block
     double           sigma_lo, sigma_hi;  // min / max per-block combined σ across the session
-    // Independence check across ALL node pairs (6 of them at n=4). Only the
+    // Independence check across ALL node pairs (45 of them at ten nodes). Only the
     // worst is published as a scalar: the √n gain fails if ANY pair correlates,
     // so the maximum is the number that decides, not an average that would
-    // dilute one bad pair among five good ones.
+    // dilute one bad pair among the good ones.
     double           pair_r_max;          // largest |r| over the pairs (signed value kept)
     int              pair_r_i, pair_r_j;  // which two nodes produced it
     int              pair_n;              // runs behind that worst pair

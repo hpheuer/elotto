@@ -74,7 +74,7 @@ static esp_err_t abort_handler(httpd_req_t *req)
  *
  * Discovery is otherwise a one-shot broadcast at boot, so a slave that was
  * rebooting at that moment never appears until the next session starts. That
- * is exactly what happens after flashing all four nodes together, and it makes
+ * is exactly what happens after flashing all nodes together, and it makes
  * the health page report a node as absent when it is fine.
  *
  * Refused while a session runs: nodes_discover() rebuilds the whole node table,

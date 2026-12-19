@@ -342,7 +342,7 @@ esp_err_t camera_cal_send_json(void *httpd_req, const camera_cal_t *c);
  *
  * Shared for the same reason as the sweep serialiser: both firmwares serve this
  * path (the master for its own camera, each slave for its own), and the clamps
- * and the read-back semantics must be identical or /diag would show four nodes
+ * and the read-back semantics must be identical or /diag would show nodes
  * answering the same request differently.
  *
  * `busy` is the caller's "a measurement is in flight" predicate — the master
@@ -368,8 +368,8 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy);
  * Deliberately ON THE NODE: it records what never travels on the wire
  * (raw_sigma, mean_px, autocorr, zero_diff) and it records SCORING and sweep
  * windows too, which have no item to be filed under on the master. One
- * implementation for master and slaves — four nodes must not describe their
- * own cameras in four different shapes.
+ * implementation for master and slaves — nodes must not describe their
+ * own cameras in different shapes.
  *
  * ⚠ It is a RING. CAM_WINLOG_N entries, oldest silently overwritten; `dropped`
  * in the reply counts what fell out, so a gap can never be mistaken for a
