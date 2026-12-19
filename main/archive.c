@@ -764,7 +764,8 @@ void recompute_pass_ranks(void)
 {
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    block_sig_refresh_open();
+    /* The block σ is only read here: archive_center_open() and
+     * archive_close_block() write it, under the archive lock. */
 
     /* Seeded with what compaction dropped, so mean/σ/χ² describe every item the
      * session measured and not just the rows still held.
@@ -874,10 +875,15 @@ void recompute_pass_ranks(void)
  * ⚠ results[] stops being a complete prefix here. Nothing may infer "the
  * session measured runs_completed items" afterwards; items_done says that.
  *
+ * ⚠ Without the full table (s_full_cap 0) nothing is compacted: the dropped
+ * rows would be gone. Every row stays in results[], and the session ends when
+ * that is full (NUM_RUNS).
+ *
  * Returns true when the full table has no room for another compaction: the
  * caller ends the session. */
 bool pass_compact(void)
 {
+    if (s_full_cap == 0) return false;
     int n = g_arch.runs_completed;
     if (n > NUM_RUNS) n = NUM_RUNS;
     if (n <= 0) return false;
@@ -959,7 +965,7 @@ bool pass_compact(void)
 
     /* One compaction merges at most UNLIM_RUNS_MAX rows (NUM_RUNS − the
      * survivors), so this much room guarantees the next one fits whole. */
-    return s_full_cap > 0 && s_full_cap - s_full_n < UNLIM_RUNS_MAX;
+    return s_full_cap - s_full_n < UNLIM_RUNS_MAX;
 }
 
 /* Re-derive z_ctr for every item of a block by subtracting each node's own mean
@@ -1239,9 +1245,9 @@ void archive_session_begin(void)
     g_arch.wsig_sd = 0.0; g_arch.wsig_sd_n = 0;
 }
 
-/* The full table. Without it the session still runs and the Top-10 chooses
- * from the held rows after the session as it does during it. Called after the
- * Log's start line, so the operator can see what it says. */
+/* The full table. Without it the session runs on results[] alone: no
+ * compaction, NUM_RUNS measurements at most. Called after the Log's start line,
+ * so the operator can see what it says. */
 void archive_full_begin(void)
 {
     archive_lock();
@@ -1266,7 +1272,7 @@ void archive_full_begin(void)
     archive_unlock();
     /* A short table ends the session early (pass_compact()), so say how short. */
     if (full_cap == 0)
-        evlog("No memory for the full table - Top-10 and Save stay on the held rows");
+        evlog("No memory for the full table - session ends after %d measurements", NUM_RUNS);
     else if (full_cap < FULL_MAX)
         evlog("Full table: room for %d of %d measurements only", full_cap, FULL_MAX);
 }

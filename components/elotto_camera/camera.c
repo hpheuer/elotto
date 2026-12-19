@@ -197,6 +197,7 @@ static float s_die_temp = NAN;
 
 static void tsens_start(void)
 {
+    if (s_tsens) return;    /* kept across a failed camera_init() */
     temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
     if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK) { s_tsens = NULL; return; }
     if (temperature_sensor_enable(s_tsens) != ESP_OK) {
@@ -977,14 +978,15 @@ esp_err_t camera_init(void)
              "idf.py menuconfig -> Elotto Camera (OV5647, Phase 0 entropy bring-up)");
     return ESP_ERR_NOT_SUPPORTED;
 #else
-    tsens_start();          /* covariate for the offset monitor; NAN if unavailable */
-    raw_runs_arm_initial(); /* off at boot; sweep arms it */
     esp_err_t ret;
 
     /* Do-not-double-init: the boot path calls this once, but a defensive guard
      * costs one branch and stops a second call from leaking the ring/mutex and
      * spawning a second capture task over the same fd. */
     if (s_fd >= 0) return ESP_OK;
+
+    tsens_start();          /* covariate for the offset monitor; NAN if unavailable */
+    raw_runs_arm_initial(); /* off at boot; sweep arms it */
 
     s_mutex = xSemaphoreCreateMutex();
     if (!s_mutex) return ESP_ERR_NO_MEM;
@@ -1189,11 +1191,12 @@ fail:
         close(s_fd);
         s_fd = -1;
     }
-    if (s_video_inited) esp_video_deinit();
+    if (s_video_inited) { esp_video_deinit(); s_video_inited = false; }
 #if CONFIG_ELOTTO_CAM_XCLK_PIN > 0
-    if (s_xclk_handle) esp_cam_sensor_xclk_free(s_xclk_handle);
+    if (s_xclk_handle) { esp_cam_sensor_xclk_free(s_xclk_handle); s_xclk_handle = NULL; }
 #endif
     if (s_ring) { heap_caps_free(s_ring); s_ring = NULL; }
+    if (s_ring_raw) { heap_caps_free(s_ring_raw); s_ring_raw = NULL; }
     if (s_mutex) { vSemaphoreDelete(s_mutex); s_mutex = NULL; }
     return ret;
 #endif

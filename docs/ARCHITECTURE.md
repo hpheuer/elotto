@@ -91,7 +91,7 @@ flowchart TD
   web --> ota["elotto_ota"]
 ```
 
-Calls go downwards only. The `elotto_*` components are shared with the slave firmware.
+Calls go downwards only; this is a convention, and lower modules read the published state (`g_cfg`, `g_run`, `g_net`) directly. The `elotto_*` components are shared with the slave firmware.
 
 | component | task |
 |---|---|

@@ -147,7 +147,7 @@ stop survives as backstop for a compaction that cannot allocate.
   session ends, so the table is never incomplete. RAM only, like `results[]`. The selection of a
   finished session is kept, so the page's repeat polls cost no scan. It is allocated at the
   session start in ten pieces; pieces that cannot be had shorten the table (the session then
-  ends earlier) and the Log says by how much, none at all leaves the held rows as the set.
+  ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 1400.
   Save writes the whole table (`elotto_all<n>_….csv`).
   ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
   it would have no Z\*.
@@ -333,9 +333,9 @@ pure functions · `pool.c` the scoring sums and the pick · `archive.c` rows, ce
 full table, jump board · `nodes.c` the slaves · `focus.c` display, clock, pause, Log · `elotto.c` boot and Ethernet · `web.c` server, origin guards,
 small commands · `web_page.c` + `www/*.html` the pages · `web_json.c` every JSON answer · `web_start.c` `/start` and the
 form memory · `start_params.c` the `/start` whitelist, ranges and defaults.
-⚠ Calls go downwards only: web → sensor → archive → pool → stats. Every reader of `results[]` on the HTTP task goes
+⚠ Calls go downwards only: web → sensor → archive → pool → stats (a rule, not enforced; lower modules read `g_cfg`, `g_run` and `g_net` directly). Every reader of `results[]` on the HTTP task goes
 through `archive.h`, which takes the archive lock.
-⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it: `g_cfg` (the
+⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it (except `sensor.c`, which writes the node health fields in `g_net`): `g_cfg` (the
 `/start` parameters), `g_ctl` (state, phase, abort, pause, fault — the only one with several writers), `g_run`,
 `g_blocks` in `sensor.h` · `g_arch` `archive.h` · `g_pool` `pool.h` · `g_net` `nodes.h` · `g_focus` `focus.h` · `g_eth` `eth.h`.
 A per-session field is cleared in its owner's `*_session_begin()`. ⚠ No initialiser on `g_arch`: one would put the
