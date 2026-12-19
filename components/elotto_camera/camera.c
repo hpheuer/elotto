@@ -1489,7 +1489,8 @@ esp_err_t cam_dump_pair(uint32_t *poff, const uint8_t **a, const uint8_t **b)
  * it and still bounds a real stall. */
 static bool bs_wait_idle(void)
 {
-    for (int i = 0; i < 2000 && s_bs_busy; i++) vTaskDelay(pdMS_TO_TICKS(5));
+    /* ⚠ The tick is 10 ms: pdMS_TO_TICKS() of less is 0 and waits for nothing. */
+    for (int i = 0; i < 1000 && s_bs_busy; i++) vTaskDelay(pdMS_TO_TICKS(10));
     return !s_bs_busy;
 }
 

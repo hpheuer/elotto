@@ -295,7 +295,7 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
     /* THE LIVE FRAME SIZE, not a convenient one. See extract.h. */
     const uint32_t frame_size = cam_frame().size;
     cam_autoload_hold(true);             /* no autoload arming during the bench */
-    vTaskDelay(pdMS_TO_TICKS(2));        /* let an arm already under way finish */
+    vTaskDelay(pdMS_TO_TICKS(20));       /* let an arm already under way finish */
     bool ran = cam_extract_selftest(&t, frame_size);
     cam_autoload_hold(false);
     if (!ran) {
