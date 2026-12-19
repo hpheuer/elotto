@@ -28,6 +28,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'elotto_page_')), saved = path
 fs.mkdirSync(saved);
 const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + dir,
   '--no-first-run', '--window-size=1200,1800', 'about:blank'], {stdio: 'ignore'});
+const gone = new Promise(r => chrome.on('exit', r));
+let closeBrowser = async () => {};
 chrome.on('error', e => { console.log('cannot start Chrome:', e.message); process.exit(1); });
 
 async function connect() {
@@ -48,6 +50,7 @@ async function connect() {
   };
   const send = (method, params = {}) =>
     new Promise(r => { waiting[++id] = r; ws.send(JSON.stringify({id, method, params})); });
+  closeBrowser = () => send('Browser.close');
   const run = async expression => {
     const r = await send('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
     if (r.result.exceptionDetails) throw Error(expression);
@@ -130,7 +133,13 @@ async function test() {
   check('no script errors on /diag', !tab.errors.length, tab.errors.slice(0, 4));
 }
 
-test().catch(e => check('run through', false, e.stack)).finally(() => {
+test().catch(e => check('run through', false, e.stack)).finally(async () => {
+  // Killing the started process leaves Chrome's others alive on Windows, and an open /diag
+  // goes on polling every node. Ask the browser itself, and insist that its profile is free.
+  await Promise.race([closeBrowser(), sleep(5000)]);
+  await Promise.race([gone, sleep(5000)]);
   chrome.kill();
+  const left = () => { try { fs.rmSync(dir, {recursive: true, force: true}); return false; } catch { return true; } };
+  check('the browser is closed', await until(() => !left(), 15000), dir);
   process.exit(fails ? 1 : 0);
 });
