@@ -63,7 +63,7 @@ static uint32_t s_fourcc = 0;       // V4L2 pixel format the driver was set to
 static uint8_t          *s_dump_a, *s_dump_b;
 static uint32_t          s_dump_off;
 static volatile bool     s_dump_req, s_dump_done;
-/* GET /camtest?bitscan=<s> (docs/BITSCAN.md). The capture task feeds every
+/* GET /camtest?bitscan=<s>. The capture task feeds every
  * pair to the accumulator while s_bs_on; s_bs_busy brackets its call, so the
  * handler can disarm and then wait until the task is out before reading. */
 static cam_bitscan_t     s_bs;

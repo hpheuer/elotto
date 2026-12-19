@@ -8,6 +8,7 @@ Groups (--only api,camera,session,long,page; default: all but long)
   long     past 1000 items: compaction and the full table (about 12 minutes)
   page     the web page in a headless Chrome (page.js, needs node and Chrome)
 
+--nodes N                      nodes that must answer the discovery, master included (default 10)
 --save FILE / --compare FILE   store the api answers of one firmware, compare them with another's
 --source IP                    local address to send from (a VPN may route the LAN away)
 
@@ -326,6 +327,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--master', required=True)
     ap.add_argument('--source')
+    ap.add_argument('--nodes', type=int, default=10)
     ap.add_argument('--only', default='api,camera,session,page')
     ap.add_argument('--save')
     ap.add_argument('--compare')
@@ -341,7 +343,10 @@ if __name__ == '__main__':
     if d['completed'] and not args.discard:
         sys.exit('the last session still holds %d results; Save them, then use --discard' % d['completed'])
     print(post('/probe')[1].strip(), d['fw_version'])
-    nodes = [args.master] + [n['ip'] for n in status()['nodes'] if n['ip']]
+    nodes = [args.master] + [n['ip'] for n in status()['nodes'][1:]]    # row 0 is the master
+    check('%d of %d nodes answer the discovery' % (len(nodes), args.nodes), len(nodes) == args.nodes)
+    if fails:
+        sys.exit('stopped: reboot the missing nodes first')
     up = d['uptime_ms']
     for g in groups:
         GROUPS[g]()

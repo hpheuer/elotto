@@ -134,7 +134,7 @@ void cam_extract_raw10_lsb (const uint8_t *a, const uint8_t *b, uint32_t n,
 void cam_words_stats_ref(const uint32_t *w, uint32_t n, uint32_t out[5]);
 void cam_words_stats    (const uint32_t *w, uint32_t n, uint32_t out[5]);
 
-/* ── BITSCAN: every bit of the frame-pair diff (docs/BITSCAN.md) ──────────
+/* ── BITSCAN: every bit of the frame-pair diff ─────────────────────────────
  * Diagnostic only: never on the measurement path, never emits a word. Bit k of
  * the NUMERIC diff d = (b − a) mod 2^nbits, per pixel in stream order.
  * ⚠ For k ≥ 1 that is not bit k of a^b (borrows) — the diff is rebuilt.

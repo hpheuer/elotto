@@ -41,7 +41,7 @@ sensor's own readout noise — pixel transistor thermal and trap noise, column/A
 analog gain. ⚠ A dark OV5647 needs RAW10: on RAW8 its readout noise spans too few steps and the LSB
 is biased and over-dispersed. One camera per node, never shared.
 Non-overlapping frame pairs, diff = f[2k+1]−f[2k] per pixel (cancels FPN exactly), LSB packed.
-⛔ LSB bits as measured, the dark IMX219 and the OV5647 included — the higher diff bits are biased or sign-dominated (`GET /camtest?bitscan=<s>`, docs/BITSCAN.md). Fisher–Yates uses an xorshift32 seeded from the camera; it never enters a z.
+⛔ LSB bits as measured, the dark IMX219 and the OV5647 included — the higher diff bits are biased or sign-dominated (`GET /camtest?bitscan=<s>`). Fisher–Yates uses an xorshift32 seeded from the camera; it never enters a z.
 
 **The ×√n gain is NOT established** — it assumes node independence. Judge a session on per-block
 combined σ **and** the full pairwise matrix, never on `pair_r` alone: **σ, not correlation, is

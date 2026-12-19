@@ -22,7 +22,8 @@ flowchart LR
 ```
 
 1. **Bits.** Two consecutive frames are subtracted pixel by pixel, which cancels the fixed pattern
-   of the sensor. The lowest bit of each difference is kept. Frame pairs never overlap.
+   of the sensor. The lowest bit of each difference is kept: on a dark IMX219
+   bit 1 is already slightly biased and the bits above it mostly repeat the sign. Frame pairs never overlap.
 2. **Window.** The master broadcasts one UDP datagram. Every node drops its old bits and measures the
    same number of 224-bit segments. The ones-count gives a binomial z. The same bits also give the
    window statistics below.

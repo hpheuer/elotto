@@ -103,7 +103,7 @@ There is no login: anyone in the network can start sessions and flash firmware. 
 | `components/` | camera, statistics, UDP link and update, shared with the slave |
 | `ota_firmware/` | recovery updater |
 | `tools/` | tests, `tune.html` (exposure and health board), `wintest.py` and `winstat.py` (single windows), LibreOffice macro |
-| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [BITSCAN.md](docs/BITSCAN.md) (why only the lowest bit, German) |
+| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), screenshots |
 | `CLAUDE.md`, `.claude/` | detailed rules for work on the code, written for AI tools |
 
 Slave firmware: [elotto_slave](https://github.com/hpheuer/elotto_slave)
