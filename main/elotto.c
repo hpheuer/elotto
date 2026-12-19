@@ -20,6 +20,8 @@
 #include "esp_app_desc.h"   /* the running image's version/sha for /status and /diagjson */
 #include "gcp.h"           /* GCP_SEGMENT_BITS, for the round-length model */
 #include "sensor.h"
+#include "pool.h"
+#include "archive.h"
 #include "focus.h"
 #include "nodes.h"      // slave_probe(), for the UI's node-discovery button
 #include "camera.h"
@@ -559,7 +561,7 @@ NODE_NAMES_JS
 "if(d.mode!=='euro'||!(d.scoring_pass>0))return '';"
 "return (d.scoring_euro?'euro numbers':'main numbers')+' \\u00b7 ';}"
 /* Unlimited mode: show what a given run budget actually buys, in both modes, as
-   the number is typed. The rule is sensor.c's unlimited_pool_sizes() — maximise
+   the number is typed. The rule is pool.c's unlimited_pool_sizes() — maximise
    the combinations measured, ties to the larger bonus pool. The SEARCH is
    restated here, but every constant in it comes through EL_STR from sensor.h,
    so the pool caps cannot drift apart from the firmware's. A wrong pool size on

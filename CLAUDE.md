@@ -133,7 +133,7 @@ stop survives as backstop for a compaction that cannot allocate.
 - **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
   union of all rounds.
 - **Every round compact at the boundary**: the 1000 items with the **largest Z\*** stay as rows
-  (`rank_order()` in `sensor.c`). ⚠ A row with no Z\* (a block without σ) is never kept.
+  (`rank_order()` in `archive.c`). ⚠ A row with no Z\* (a block without σ) is never kept.
   Quarantined rows are not kept as rows — they go to the full table,
   flagged. The rest merges into moments — pass mean/σ/χ²
   stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
@@ -149,7 +149,7 @@ stop survives as backstop for a compaction that cannot allocate.
   session start in ten pieces; pieces that cannot be had shorten the table (the session then
   ends earlier) and the Log says by how much, none at all leaves the held rows as the set.
   Save writes the whole table (`elotto_all<n>_….csv`).
-  ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`sensor.c`), not `LOOP_HIST` 1024 — a row past
+  ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
   it would have no Z\*.
   ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
   `round_base`/`round_item_base`) are subtle and documented at their definitions in `sensor.h` —
@@ -170,7 +170,7 @@ stop survives as backstop for a compaction that cannot allocate.
 ---
 
 ## The ranking channels
-One ranking key, `zstar_of()` in `sensor.c`, used by the scoring pass and by `rank_key()`:
+One ranking key, `zstar_of()` in `stats.c`, used by the scoring pass and by `rank_key()`:
 
 Z\* = √max(0, (γ·Z/σ_z)² + (ζ·max(0,Disp))² + (ε·Ser)² + (β·min(0,Mau))² + (η·max(0,Byt))² ± (α·z_Δ)² ± (κ·Sync)²),  ± = the sign of z_Δ / Sync
 
@@ -328,6 +328,11 @@ with the exposure.
 ---
 
 ## Project structure
+`main/`: `sensor.c` the session (windows, scoring, pass, block close, soft-down) · `stats.c` the statistics,
+pure functions · `pool.c` the scoring sums and the pick · `archive.c` rows, centring, ranking, compaction,
+full table, jump board · `nodes.c` the slaves · `focus.c` display, clock, pause, Log · `elotto.c` page and HTTP.
+⚠ Calls go downwards only: sensor → archive → pool → stats. Every reader of `results[]` on the HTTP task goes
+through `archive.h`, which takes the archive lock.
 File-local traps live next to the code: `main/CLAUDE.md` (webserver sockets, `/diagjson`,
 `/expose`, PSRAM, task priority and core) and `components/*/CLAUDE.md`.
 ⛔ Polling the master during a measuring pass costs measurement — the HTTP task shares the consumer
@@ -368,7 +373,7 @@ signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 ---
 
 ## Build, Flash, Monitor
-**Host tests** — `python tools/hosttest/run.py` checks the statistics in `sensor.c` on the PC (needs
+**Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the block centring and the pool sizes on the PC (needs
 clang with the MSVC build tools). Run it after touching them.
 
 **Build** — always through `build.ps1`, which sets the environment and forwards its arguments.

@@ -19,7 +19,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define TOP_N            5
 /* ── Round-boundary compaction  ──────────────────────────────────────
  * Unlimited rounds keep the 1000 RANKED items with the largest Z* (the key
- * the pool was picked on, rank_order() in sensor.c). Quarantined rows are not kept: nothing reads them once their
+ * the pool was picked on, rank_order() in archive.c). Quarantined rows are not kept: nothing reads them once their
  * block is closed. Everything else merges into pass moments; the ranked rows among it are
  * first copied to the full table (FULL_MAX). Every session is rounds, so every round
  * boundary calls pass_compact() (no-op while n ≤ 1000). */
@@ -749,7 +749,7 @@ typedef struct {
     float     key;       // Z*: zstar_of() of this pass, NaN while open
     /* Σ Z* over the closed passes — the value the pool is picked on.
      * ⚠ Not a sum of key: it is √n · Z* formed from the signed channel
-     * sums ÷ √n (sensor.c, ScoreAcc). sum_n = passes that added to it. */
+     * sums ÷ √n (pool.c, ScoreAcc). sum_n = passes that added to it. */
     float     sum;
     uint8_t   sum_n;
     uint8_t   passes;    // closed passes of this number
@@ -1088,45 +1088,3 @@ uint32_t fast_rng(void);
  * bias-vs-exposure CURVE, and a single chosen point cannot show whether bias
  * responded to exposure at all. Served by GET /calibrate. */
 const camera_cal_t *elotto_last_calibration(void);
-
-/* Create the archive mutex that serialises pass_compact() against the archive
- * reader on the HTTP task (results_extremes). Called once from app_main before
- * any HTTP reader can run. Eager, not lazy: a heap failure here is a loud
- * startup error instead of a silent return to unlocked behaviour on the first
- * poll. Idempotent. */
-void results_archive_init(void);
-
-/* Z* of one row: z_ctr / block σ with the Δn, Mau, Ser, Disp, Byt and Sync
- * channels at g_status.k_dn / k_mau / k_ser / k_disp / k_byt / k_sync. 0 when
- * that block has no σ.
- * The ONE accessor every table and every survivor choice goes through. */
-double rank_key(const RunResult *r);
-
-/* The up-to `max` ranked & centred rows best on column `ch` (a ScoreSum) in
- * direction `low`, best first, copied into out[0..return) under the archive
- * lock. ch < 0 = largest Z* (the compaction rule, Save).
- * *held, if given, receives how many rows carried a value in that column;
- * *used_ch / *used_low the column and direction actually used. */
-int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
-                     int *used_ch, bool *used_low);
-
-/* Every ranked pass item of a finished session, row by row (Save's full
- * table): the index space is the full table's rows, then those still in
- * results[]. results_full_rows() copies the ranked, centred items of slots
- * [from, to) and the quarantined ones (skip_rank set), at most `max`, with
- * their Z* (rank_key()) under one lock;
- * *next is the slot to go on from. Returns the rows copied. */
-int results_full_span(void);
-int results_full_rows(int from, int to, RunResult *out, double *key, int max, int *next);
-/* The camera-jump board, biggest |jump| first, up to `max` rows. Pass items
- * still in results[] are refreshed from their row first, so an open block
- * shows its provisional values. Takes the archive lock. */
-int wsig_board_copy(WsigEvent *out, int max);
-void wsig_board_refresh_top(void);
-
-/* Scoring-sum archive (ScoreSnap). Written by the sensor task, read by HTTP.
- * count is the number of snaps published; a snap is visible only after it is
- * filled. dropped is scorings past SCORE_SNAP_MAX (or an alloc failure). */
-int score_snap_count(void);
-int score_snap_dropped(void);
-const ScoreSnap *score_snap_at(int i);

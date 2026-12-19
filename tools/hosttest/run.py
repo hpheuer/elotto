@@ -1,4 +1,4 @@
-"""Host tests of the statistics in main/sensor.c: python tools/hosttest/run.py
+"""Host tests of the statistics, the block centring and the pool sizes in main/: python tools/hosttest/run.py
 Needs clang (LLVM) with the MSVC build tools; CLANG= overrides its path. The C code is
 the firmware's own (extract.py), every reference here is computed independently."""
 import ctypes as C, itertools, math, os, random, shutil, subprocess, sys, tempfile
@@ -29,6 +29,25 @@ bad=0 if floor_ok([i in(0,5,6,7) for i in range(8)],[1.07]*8,[True]*8,[i<5 for i
 for q in itertools.product((False,True),repeat=15):
     bad+=sum(not floor_ok(q[:5],sc,q[5:10],q[10:],fl) for fl,sc in ((1,(1.3,1.1,1.5,1.1,1.2)),(2,(1.5,1.4,1.3,1.2,1.1))))
 ck('soft_floor_keep',bad==0,f'{bad} violations')
+# 0b pool: combinations against itertools, pool sizes against the exhaustive best split
+bad=0
+for n in range(2,13):
+    for k in range(1,min(n,6)+1):
+        pool=sorted(R.sample(range(1,51),n)); P=(C.c_uint8*n)(*pool); o=(C.c_uint8*k)()
+        for i,ref in enumerate(itertools.combinations(pool,k)): L.nth_combination(P,n,k,i,o); bad+=tuple(o)!=ref
+        bad+=L.comb(n,k)!=math.comb(n,k)
+ck('nth_combination, comb',bad==0,f'{bad} violations')
+bad=0
+def sizes(eu,fix,cap):
+    a,b=C.c_int(),C.c_int(); L.unlimited_pool_sizes(C.c_bool(eu),5 if eu else 6,fix,cap,C.byref(a),C.byref(b)); return a.value,b.value
+for eu in (False,True):
+    nm=5 if eu else 6
+    for fix in (0,*range(2 if eu else 3,nm+1)):
+        for cap in range(1,401):
+            p,q=sizes(eu,fix,cap); f=lambda p,q: math.comb(p-fix,nm-fix)*(math.comb(q,2) if eu else 1)
+            pm=nm if fix>=nm else (50 if eu else 49) if fix else p+1
+            bad+=f(p,q)>cap or not nm<=p or any(f(u,v)<=cap and f(u,v)>f(p,q) for u in range(nm,pm+1) if fix or u<=p for v in (range(2,q+1) if eu else (0,)))
+ck('unlimited_pool_sizes fits and is maximal',bad==0 and sizes(False,0,100)==(9,0),f'{bad} violations')
 # 1 quantile
 e=max(abs(L.norm_quantile(d(p))-N.inv_cdf(p))/max(1e-3,abs(N.inv_cdf(p))) for p in [10**-k for k in range(1,12)]+[1-10**-k for k in range(1,9)]+[R.random() for _ in range(20000)])
 ck('norm_quantile vs AS241',e<5e-9,f'max rel err {e:.1e}')
@@ -50,7 +69,7 @@ for df in (1,2,3,4,5,8,9,18,27,36,44,45):
     for _ in range(150):
         s=R.uniform(.02,2.6); x=D(df)*D(s)*D(s)
         if x>60+3*df: continue
-        q=Q(df,x); p=1-q; ref=-N.inv_cdf(float(p)) if p<D('.5') else N.inv_cdf(float(q)) if q>0 else -9
+        q=Q(df,x); p=1-q; ref=9 if p<D('1e-300') else -N.inv_cdf(float(p)) if p<D('.5') else N.inv_cdf(float(q)) if q>0 else -9
         ref=max(-5,min(5,ref)); g=L.dn_z(d(s),df); n+=1
         if abs(g-ref)>w: w=abs(g-ref); at=(df,s,g,ref)
 ck('dn_z vs exact chi2',w<1e-6,f'{n} points, max abs err {w:.1e} at {at}')

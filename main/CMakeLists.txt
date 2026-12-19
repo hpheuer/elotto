@@ -2,6 +2,9 @@ idf_component_register(
     SRCS
         "elotto.c"
         "sensor.c"
+        "stats.c"
+        "pool.c"
+        "archive.c"
         "nodes.c"
         "focus.c"
     INCLUDE_DIRS

@@ -103,7 +103,7 @@ of `ota_firmware`), then Ethernet only. Details and recovery: [`CLAUDE.md`](CLAU
 ## Project structure
 
 ```
-main/            elotto.c (UI/HTTP), sensor.c/h, nodes.c/h, focus.c
+main/            elotto.c (UI/HTTP), sensor.c/h, stats.c/h, pool.c/h, archive.c/h, nodes.c/h, focus.c
 components/      elotto_camera, elotto_gcp, elotto_link, elotto_ota  (shared with the slave)
 ota_firmware/    factory recovery updater
 tools/           tune.html (exposure/health board), wintest.py / winstat.py (direct window
