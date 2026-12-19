@@ -53,7 +53,7 @@ Modes: Eurojackpot (5 of 50 + 2 of 12, 7920 combinations) and 6 of 49 (5005).
 ---
 
 ## v3 — rounds until Abort or 72 h
-**This file is the contract, as rounds.** (`docs/PLAN.md` is a stub.) A round scores every number, keeps as many of
+**This file is the contract, as rounds.** A round scores every number, keeps as many of
 the best as fit `?maxruns=` (default 100), measures that space once in a Fisher–Yates order,
 then scores again. Ends on **Abort**, after `SESSION_MAX_MS` 72 h of session time (pauses
 excluded), or when the full table is full — the last two end as `done` with the reason in
@@ -382,6 +382,8 @@ signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 ## Build, Flash, Monitor
 **Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the block centring, the pool sizes and `start_params.c` on the PC (needs
 clang with the MSVC build tools). Run it after touching them.
+**Hardware tests** — `python tools/hwtest/run.py --master 192.168.178.100` tests the running array over HTTP (`--only`, `--save`/`--compare`
+two firmwares, `--source <LAN ip>` when a VPN takes the route). ⚠ It starts sessions and drops the results in RAM; it refuses while one runs.
 
 **Build** — always through `build.ps1`, which sets the environment and forwards its arguments.
 Shell state does not survive between tool calls, and the script must use the **VS Code
@@ -415,8 +417,4 @@ gets pinned to the wrong interpreter and fails with "run 'idf.py fullclean'".
 
 ---
 
-## Where things stand
-Status snapshot (history, not rules): **[docs/STATUS.md](docs/STATUS.md)**.
-Closed §1.x design notes: **[docs/PLAN_HISTORY.md](docs/PLAN_HISTORY.md)** (stub → `git show 1e62bca:…`).
-Former v3 PLAN: **[docs/PLAN.md](docs/PLAN.md)** (stub → `git show 4c58802:…`).
-⚠ STATUS / PLAN / PLAN_HISTORY are history, not rules. Everything above this line is the rule set.
+For people: `README.md` and `docs/ARCHITECTURE.md` (data flow, modules, HTTP API). ⚠ Keep them in step with the code; the rules are here.
