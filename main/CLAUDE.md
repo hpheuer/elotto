@@ -7,7 +7,7 @@
   `return`, none inside a string.
 - ⚠ The URI-handler cap fails silently (404, return value unchecked) — the count lives at
   `start_webserver()`; prefer `?all=1` on an existing endpoint over a new handler.
-- ⚠ **`max_open_sockets` 13 (lwIP 16 minus the 3 httpd reserves) exists so the UI cannot lock an
+- ⚠ **`max_open_sockets` 12 (lwIP 16 minus the 3 httpd reserves minus 1 for the node link) exists so the UI cannot lock an
   external client out**. With a smaller table one open page fills it, and `lru_purge_enable`
   then evicts each newly accepted, still-silent client before its request is read — `curl` sees a
   successful TCP connect followed by an immediate close, every time, while the page keeps updating.

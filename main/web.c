@@ -170,15 +170,16 @@ void start_webserver(void)
     cfg.send_wait_timeout = 20;
     cfg.lru_purge_enable  = true;
     /* ⚠ The UI must not be able to lock an external client out of the master.
-     * httpd reserves 3 lwIP sockets for itself, so this can never exceed
-     * CONFIG_LWIP_MAX_SOCKETS - 3 (16 - 3 = 13). One open page holds several
+     * Of CONFIG_LWIP_MAX_SOCKETS 16, httpd keeps 3 for itself and ONE belongs
+     * to the node link, which opens at the first discovery: without it the
+     * master finds no slave. That leaves 12. One open page holds several
      * keep-alive connections (Chrome allows 6 per origin and two windows share
      * that pool), which would fill a small socket table. `lru_purge_enable`
      * then evicts the least recently used session, and a just-accepted client
      * that has not sent its request yet is always the victim — a successful
      * TCP connect followed by an immediate close. That matters because pulling
      * `/camlog` mid-session is the documented procedure. */
-    cfg.max_open_sockets  = 13;
+    cfg.max_open_sockets  = 12;
     httpd_handle_t srv = NULL;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
     static const httpd_uri_t uris[] = {
