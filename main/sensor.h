@@ -69,11 +69,11 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 /* ── Session parameters: ONE definition each ──────────────────────────────
  *
  * Every value below is defined HERE and nowhere else. The HTML input
- * attribute, the JavaScript clamp and the C validator in the /start handler all
+ * attribute, the JavaScript clamp and the C validator in start_params.c all
  * read from this one place.
  *
- * The page is a C string literal, so the UI copies are made to reference these
- * through EL_STR() rather than being written out again. A limit changed here
+ * The pages in main/www/ name these as {{RUN_S_MAX}}; the build puts the value
+ * in through EL_STR() (main/www/gen_page.py). A limit changed here
  * now changes the form field, the clamp and the validator together.
  *
  * ⚠ Defaults only. Every one is overridable per session on /start, so
@@ -154,6 +154,20 @@ _Static_assert(((long long)RUN_S_MAX * 1000 * RUN_SEGS_REF) / RUN_MS_REF <= EL_S
                "RUN_S_MAX x the segs<->ms calibration exceeds the wire's EL_SEG_MAX: "
                "the longest window the UI offers cannot be delivered. Lower "
                "RUN_S_MAX, or raise EL_SEG_MAX (shared by both firmwares).");
+
+/* Segment count for a requested wall window, from RUN_SEGS_REF / RUN_MS_REF in
+ * elotto_link.h — that header carries the calibration; do not restate the numbers
+ * here. Longer requests may stretch past the target: the camera rate falls
+ * under sustained load, and that stretch IS the limit the operator is probing
+ * with the ?run= field. */
+static inline int segs_from_run_ms(int run_ms)
+{
+    if (run_ms < 100) run_ms = 100;
+    long long n = ((long long)run_ms * RUN_SEGS_REF + RUN_MS_REF / 2) / RUN_MS_REF;
+    if (n < 500) n = 500;
+    if (n > EL_SEG_MAX) n = EL_SEG_MAX;   /* the wire's limit, elotto_link.h */
+    return (int)n;
+}
 
 /* ── Wall time of ONE measured item, for the pre-start estimate ────────
  * The UI has to answer "how long will a round take?" BEFORE anything runs, so

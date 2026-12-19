@@ -1,9 +1,9 @@
-"""Host tests of the statistics, the block centring and the pool sizes in main/: python tools/hosttest/run.py
+"""Host tests of the statistics, the block centring and the pool sizes and the /start parameters in main/: python tools/hosttest/run.py
 Needs clang (LLVM) with the MSVC build tools; CLANG= overrides its path. The C code is
 the firmware's own (extract.py), every reference here is computed independently."""
 import ctypes as C, itertools, math, os, random, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import extract
+import extract, params
 from statistics import NormalDist
 from decimal import Decimal as D, getcontext
 from concurrent.futures import ThreadPoolExecutor
@@ -203,4 +203,5 @@ for a,(k,s) in enumerate(cfg):
     t=[o[4+i]/n/N.cdf(-abs(x)) for i,x in enumerate((-4,-3,-2,-1,1,2,3,4))]
     print(f'  {k:2}x{s:<2} {m:+.3f} {math.sqrt(v):.3f} {sk:+.3f} | {t[1]:.2f} {t[2]:.2f} {t[5]:.2f} {t[6]:.2f}  nan={o[12]:.0f}')
     if (k,s)==(10,10): ck('Sync null 10x10 is N(0,1)',abs(m)<.01 and abs(v-1)<.02 and abs(sk)<.03 and all(abs(t[i]-1)<.15 for i in(1,2,5,6)))
+params.check(ck,_clang,_dir)
 print('FAILED' if fail else 'ALL PASSED',fail); sys.exit(fail>0)

@@ -1,6 +1,10 @@
 # main/ — master firmware
 
-## elotto.c — webserver and page
+## web*.c, www/ — webserver and pages
+- The pages are `www/index.html` and `www/diag.html`; the build turns them into C strings
+  (`www/gen_page.py`). `{{RUN_S_MAX}}` is the value of that C macro, `{{>nodes.js}}` the node names.
+  ⚠ Comments must START their line, and JavaScript goes out with its line breaks: no break after
+  `return`, none inside a string.
 - ⚠ The URI-handler cap fails silently (404, return value unchecked) — the count lives at
   `start_webserver()`; prefer `?all=1` on an existing endpoint over a new handler.
 - ⚠ **`max_open_sockets` 13 (lwIP 16 minus the 3 httpd reserves) exists so the UI cannot lock an

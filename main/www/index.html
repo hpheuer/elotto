@@ -1,0 +1,1741 @@
+<!DOCTYPE html><html><head><meta charset='utf-8'>
+<title>E-Lotto GCP</title>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:sans-serif;
+background:linear-gradient(160deg,#0a2e0a 0%,#1a5c1a 45%,#0a2e0a 100%);
+min-height:100vh;color:#fff;padding:20px}
+.wrap{max-width:1060px;margin:0 auto}
+h1{text-align:center;font-size:2.5em;margin:16px 0 4px;text-shadow:0 2px 8px rgba(0,0,0,.5)}
+#subtitle{text-align:center;color:#90ee90;font-size:1.1em;margin-bottom:28px;min-height:1.4em}
+.card{background:rgba(0,0,0,.38);border-radius:14px;padding:24px;margin-bottom:18px;
+border:1px solid rgba(144,238,144,.2);box-shadow:0 4px 20px rgba(0,0,0,.4)}
+.btns{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{border:none;padding:14px 34px;border-radius:9px;font-size:1.05em;font-weight:700;
+cursor:pointer;transition:.2s;letter-spacing:.3px}
+.btn-euro{background:#4a9e4a;color:#fff}.btn-euro:hover{background:#3d8c3d}
+.btn-649{background:#2e7d9e;color:#fff}.btn-649:hover{background:#256a87}
+.btn-abort{background:#c0392b;color:#fff}.btn-abort:hover{background:#a93226}
+.prog-wrap{background:rgba(255,255,255,.15);border-radius:20px;height:26px;
+margin:18px 0 10px;overflow:hidden}
+.prog-fill{background:linear-gradient(90deg,#4a9e4a,#90ee90);height:100%;
+border-radius:20px;width:0%;transition:width .6s}
+.stats{display:flex;gap:12px;margin-top:8px}
+.stats+.stats{margin-top:6px}
+.stat{flex:1;text-align:center;background:rgba(0,0,0,.25);border-radius:8px;padding:6px}
+.sv{font-size:.9em;font-weight:700;color:#90ee90}
+.sl{font-size:.78em;color:#aaa;margin-top:3px}
+#msg{text-align:center;margin-top:12px;font-size:1.05em;font-weight:700;min-height:22px}
+table{width:100%;border-collapse:collapse;font-size:.92em}
+th{color:#90ee90;padding:9px 6px;border-bottom:2px solid rgba(144,238,144,.3);text-align:left}
+td{padding:7px 6px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:middle}
+.num{display:inline-flex;align-items:center;justify-content:center;
+background:#2e7d32;border-radius:50%;width:30px;height:30px;margin:2px;
+font-weight:700;font-size:.88em;flex-shrink:0}
+// Bonus numbers are stars in the result tables too, not only in the Focus
+// panel — same reason (1-12 overlaps 1-50, so shape carries the distinction),
+// and a draw that reads one way live should read the same way afterwards.
+// Slightly wider than a main circle with smaller type: a star's readable area
+// is its inner pentagon, so a two-digit bonus needs the extra room.
+.num.euro{background:linear-gradient(160deg,#ffdc6a,#dda200);color:#241c00;
+border-radius:0;width:44px;height:42px;font-size:.82em;padding-top:7px;
+clip-path:polygon(50% 0%,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,
+32% 57%,2% 35%,39% 35%)}
+/* Copy button at the right end of every table row: puts the row's numbers
+   (and bonus numbers) on the clipboard, space-separated. */
+.cp{background:none;border:1px solid rgba(144,238,144,.3);border-radius:4px;color:#90ee90;
+cursor:pointer;font-size:.8em;padding:1px 5px;line-height:1.3;opacity:.7}
+.cp:hover{opacity:1}
+td.cpc{width:1%;text-align:right;white-space:nowrap}
+// Focus panel. Salience over legibility: the observer is
+// not meant to decode six numbers in half a second, they are meant to be
+// present while those numbers are on screen and the noise is sampled. So the
+// type is large and high-contrast because it must REGISTER, not because it must
+// be parsed — and no attempt is made to shrink it to fit.
+.numBig{display:inline-flex;align-items:center;justify-content:center;
+background:#2e7d32;border-radius:50%;width:72px;height:72px;margin:4px;
+font-weight:700;font-size:1.9em;flex-shrink:0;
+box-shadow:0 0 18px rgba(144,238,144,.35)}
+// Eurojackpot's 1-12 bonus numbers are STARS, not circles. In a draw the panel
+// shows 5 main + 2 euro side by side, so shape (not just colour) is what tells
+// them apart at a glance — and glancing is the whole interaction here.
+// clip-path rather than a glyph or an image: the page must stay self-contained,
+// and a clipped element still centres its text normally. box-shadow would be
+// clipped away with the corners, so the glow moves to a drop-shadow filter.
+.numBig.euro{background:linear-gradient(160deg,#ffdc6a,#dda200);color:#2b2000;
+// Smaller type than a main circle on purpose: the readable area of a star is
+// its inner pentagon (~36 px across here), not its bounding box, so 1.9em would
+// leave a two-digit number touching the points.
+border-radius:0;box-shadow:none;width:100px;height:95px;padding-top:10px;
+font-size:1.5em;
+clip-path:polygon(50% 0%,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,
+32% 57%,2% 35%,39% 35%);
+filter:drop-shadow(0 0 10px rgba(240,192,64,.5))}
+#focusBox{min-height:104px;display:flex;align-items:center;justify-content:center;
+flex-wrap:wrap;gap:2px}
+.frow{grid-column:span 2;display:grid;grid-template-columns:150px 1fr;
+align-items:center;gap:8px}
+.frow>label,.frow>span:first-child{color:#f0c040;font-size:.9em;text-align:right}
+.fin{width:80px;padding:5px 8px;border-radius:6px;border:1px solid #a08030;
+background:#0a2e0a;color:#fff;font-size:1em;text-align:center}
+/* The six weights stand in ONE line, packed; a narrow page wraps them. */
+.wgrid{grid-column:1 / -1;display:flex;flex-wrap:wrap;justify-content:center;gap:6px 16px}
+.wgrid .frow{grid-column:auto;grid-template-columns:1fr;justify-items:start;gap:2px}
+.wgrid .frow>label{text-align:left;font-size:.82em}
+.wgrid .fin{width:100%;max-width:96px;box-sizing:border-box}
+/* The Z* weights are typed as whole percents. The % sits outside the
+   box; doStart divides by 100 before /start, which still wants 0..1. */
+.wpct{display:flex;align-items:center;gap:4px}
+.wgrid .wpct .fin{width:64px;max-width:none;flex:0 0 auto}
+.wpct .pu{color:#f0c040;font-size:.9em;font-weight:700}
+.wspan{grid-column:1 / -1}
+#btnPause,#btnAbort,#btnSave{min-width:168px}
+.tblwrap{overflow-x:auto}
+@media(max-width:520px){
+body{padding:12px}
+h1{font-size:1.7em;margin:8px 0 4px}
+#subtitle{font-size:.9em;margin-bottom:16px}
+.card{padding:14px;border-radius:11px}
+.btn{padding:11px 16px;font-size:.95em}
+#btnPause,#btnAbort,#btnSave{min-width:126px}
+.frow{grid-template-columns:128px 1fr;gap:6px}
+.frow>label,.frow>span:first-child{font-size:.8em}
+.sv{font-size:.85em}
+.sl{font-size:.62em}
+.stats{gap:6px}
+.stat{padding:5px 3px}
+table{font-size:.8em}
+th,td{padding:6px 3px}
+.num{width:26px;height:26px;font-size:.8em}
+.num.euro{width:38px;height:36px;font-size:.74em;padding-top:6px}
+#msg{font-size:.95em}
+}
+</style></head><body>
+<div class='wrap'>
+<h1>&#9752; E-Lotto <a href='https://grokipedia.com/page/Global_Consciousness_Project'
+target='_blank' style='color:inherit;text-decoration:none;border-bottom:1px dashed #90ee90'>GCP</a></h1>
+<div id='subtitle'>ESP32-P4 &bull; Camera dark-frame entropy &bull; GCP Analysis</div>
+<div id='slaveBadge' style='display:none;text-align:center;color:#a0e8ff;font-size:.88em;margin:-18px 0 12px'></div>
+<div id='formulaBar' style='text-align:center;font-size:.92em;line-height:1.45;color:#e8f5e8;margin:0 auto 14px;max-width:980px;padding:8px 12px;border:1px solid rgba(240,192,64,.35);border-radius:8px;background:rgba(0,0,0,.25)'>Z* = &#8730;[ (1.00&#183;Z/&#963;)&#178; ]<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>channels with weight 0 are left out</div></div>
+<div class='card'>
+<div id='runsRow' style='display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-bottom:10px'>
+<div class='frow'>
+<label for='numRunS'>Measuring Time (s):</label>
+<span style='display:flex;align-items:center;gap:8px'>
+<input id='numRunS' class='fin' type='number'
+value='{{RUN_S_DEFAULT}}' min='{{RUN_S_MIN}}'
+max='{{RUN_S_MAX}}' step='0.1' oninput='unlimHint()'>
+<span style='color:#8fae8f;font-size:.85em;white-space:nowrap'>per item</span>
+</span>
+</div>
+<div class='frow'>
+<label for='numSRunS' title='Measuring time of one number in the number scoring. The combination pass uses Measuring Time.'>Scoring Time (s):</label>
+<span style='display:flex;align-items:center;gap:8px'>
+<input id='numSRunS' class='fin' type='number'
+value='{{RUN_S_DEFAULT}}' min='{{RUN_S_MIN}}'
+max='{{RUN_S_MAX}}' step='0.1' oninput='unlimHint()'>
+<span style='color:#8fae8f;font-size:.85em;white-space:nowrap'>per number</span>
+</span>
+</div>
+<div class='frow'>
+<label for='numGapPct' title='Pause after every window, in percent of that window: Scoring Time for the scoring, Measuring Time for the pass. The item boundary is the flush on every trigger, not this pause, so 0 never mixes two items.'>Gap (%):</label>
+<span style='display:flex;align-items:center;gap:8px'>
+<input id='numGapPct' class='fin' type='number'
+value='{{GAP_PCT_FORM_DEFAULT}}' min='0' max='{{GAP_PCT_MAX}}' step='1'
+oninput='unlimHint()'>
+<span style='color:#8fae8f;font-size:.85em;white-space:nowrap'>of each window</span>
+</span>
+</div>
+<div class='frow'>
+<span>Entropy:</span>
+<span style='font-size:.92em'>&#128247; camera readout noise (OV5647 / IMX219)</span>
+</div>
+<div class='frow'>
+<label for='numUnlimRuns' title='Measurement runs ONE round may spend. The pool is sized so its whole combination space fits inside it. Rounds repeat until Abort or 72 h of session time. 0 = only score numbers, no combination pass.'>Runs per round:</label>
+<span style='display:flex;align-items:center;gap:8px'>
+<input id='numUnlimRuns' class='fin' type='number'
+value='{{UNLIM_RUNS_DEFAULT}}' min='0'
+max='{{UNLIM_RUNS_MAX}}' step='{{UNLIM_RUNS_STEP}}'
+oninput='unlimHint()'>
+<span id='unlimHint' style='color:#8fae8f;font-size:.85em;line-height:1.55'>
+</span>
+</span>
+</div>
+<div class='frow'>
+<label for='numPasses' title='How often every number is measured in each round’s scoring. The pool is picked from the sum over all passes. 0 (only with Runs per round 0) = one continuous scoring whose sums never reset.'>Scoring passes:</label>
+<input id='numPasses' class='fin' type='number'
+value='{{SCORE_PASSES_DEFAULT}}' min='0'
+max='{{SCORE_PASSES_MAX}}' step='1' oninput='unlimHint()'>
+</div>
+<div class='frow'>
+<label for='numFix' title='Numbers fixed in EVERY combination of the pass: the best-scored ones on the sum of Z*. The rest of each combination comes from the next-best numbers, as many as fit Runs per round. 6 of 49: 3 to 6, Euro-Lotto: 2 to 5 main numbers; the bonus pool is sized as always. 0 = off. Needs Runs per round above 0.'>Fixed numbers:</label>
+<input id='numFix' class='fin' type='number' value='0' min='0' max='6' step='1'
+oninput='unlimHint()'>
+</div>
+<div class='wgrid'>
+<div class='frow'>
+<label for='numKz' title='Weight of Z / sigma in Z* in percent, 0 to 100. 100 = Z / sigma counts in full, 0 leaves it out of Z*.'>Z</label>
+<span class='wpct'>
+<input id='numKz' class='fin' type='number' min='0' max='100' step='1' value='100'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKdisp' title='Weight of Disp in Z* in percent, 0 to 100. Disp enters squared, only its + side (ones-rate wandered more) counts. 0 leaves it out of Z*.'>Disp</label>
+<span class='wpct'>
+<input id='numKdisp' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKdn' title='Weight of camera agreement in Z* in percent, 0 to 100. delta-n (pooled over Z, Mau, Ser, Disp, Byt) is turned into a z and enters squared: agreement (delta-n below 1) raises Z*, contradiction (above 1) lowers it. 0 leaves it out of Z*.'>&#916;n</label>
+<span class='wpct'>
+<input id='numKdn' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKser' title='Weight of Ser in Z* in percent, 0 to 100. Ser enters squared, either sign counts. 0 leaves it out of Z*.'>Ser</label>
+<span class='wpct'>
+<input id='numKser' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKmau' title='Weight of Mau in Z* in percent, 0 to 100. Mau enters squared, only its \u2212 side (less entropy) counts. 0 leaves it out of Z*.'>Mau</label>
+<span class='wpct'>
+<input id='numKmau' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKbyt' title='Weight of Byt in Z* in percent, 0 to 100. Byt enters squared, only its + side (more uneven bytes) counts. 0 leaves it out of Z*.'>Byt</label>
+<span class='wpct'>
+<input id='numKbyt' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+<div class='frow'>
+<label for='numKsync' title='Weight of Sync in Z* in percent, 0 to 100. Sync is how much the cameras moved together inside the window; it enters squared: moving together raises Z*, moving against each other lowers it. 0 leaves it out of Z*.'>Sync</label>
+<span class='wpct'>
+<input id='numKsync' class='fin' type='number' min='0' max='100' step='1' value='0'
+oninput='onW(this)' onblur='onW(this,1)'>
+<span class='pu'>%</span></span>
+</div>
+</div>
+<button class='btn btn-euro' style='width:100%' onclick='doStart(0)'>&#127808; Euro-Lotto</button>
+<button class='btn btn-649' style='width:100%' onclick='doStart(1)'>&#127808; 6 of 49</button>
+</div>
+<div style='text-align:center;margin-bottom:6px'>
+<span id='runsErr' style='color:#ff6b6b;font-size:.9em'></span>
+</div>
+<div id='startBtns' style='display:none'></div>
+<!-- margin-bottom, not a margin on what follows: several different things can sit -->
+<!-- under these buttons (loop badge, progress, message) and each would otherwise -->
+<!-- need its own spacing rule. Set here, it applies to whichever one appears. -->
+<!-- JS only ever writes .style.display, so the margin survives show/hide. -->
+<div class='btns' id='runBtns' style='display:none;margin-bottom:16px'>
+<!-- Pause holds BETWEEN runs (never inside one). Paused time is excluded from -->
+<!-- elapsed_ms, so a break does not inflate the session clock. -->
+<button class='btn' id='btnPause' onclick='doPause()'
+style='background:#a08030;color:#fff'>&#9208; Pause</button>
+<button class='btn btn-abort' id='btnAbort' onclick='doAbort()'>&#9632; Abort</button>
+<!-- Save: four files. /extremes?n=1000 is the 1000 items with the largest -->
+<!-- Z*; /extremes?sums=1 is every number's sum of Z*; the third -->
+<!-- file is the parameters that ran; the fourth is the whole camera-jump -->
+<!-- board (/extremes?jumps=1). Chrome/Edge on a secure page ask -->
+<!-- for one folder. ⚠ On the master's http address that dialog does not -->
+<!-- exist, so the four files go to the browser's download folder. Stays on -->
+<!-- screen after Done/Abort, when Pause and Abort are hidden. -->
+<button class='btn' id='btnSave' onclick='doSave()'
+style='background:#2e6b9e;color:#fff'>&#128190; Save</button>
+</div>
+<div id='progArea' style='display:none'>
+<!-- The parameters this session is actually running on. The form is hidden while a
+   session runs, and a session started by curl never showed one — so without this
+   the operator can see the bars move but not what produced them. Read from
+   /status (the DEVICE's
+   numbers), so a curl-started run labels itself correctly too. -->
+<div id='paramBadge' style='display:none;font-size:.8em;line-height:1.9;text-align:center;margin-bottom:12px;padding:8px 10px;border:1px solid rgba(144,238,144,.18);border-radius:8px;background:rgba(144,238,144,.05)'></div>
+<!-- Items measured out of the
+   whole combination space, plus which block the pass is in. Fed from /status
+   (the DEVICE's numbers), so a session started by curl still labels itself. -->
+<div id='calArea'>
+<!-- Camera exposure sweep only. Element ids keep their old cal* names so
+   nothing else has to change. -->
+<div style='color:#f0c040;font-size:.88em;margin-bottom:4px'
+title='Exposure ladder at every block boundary. Parks the pass, re-tunes each node, then continues. Drift reference is block centring, not a separate baseline.'><span id='calTitle'>&#128295; Camera calibration &#8212; exposure sweep</span>
+<span id='calCheck'></span></div>
+<div class='prog-wrap' style='height:18px'>
+<div id='pfCal' style='background:linear-gradient(90deg,#a08030,#f0c040);height:100%;border-radius:20px;width:0%;transition:width .5s'></div></div>
+<div style='color:#f0c040;font-size:.9em;text-align:center;margin-top:4px'>
+<span id='calCount'>-</span></div>
+</div>
+<div id='scoreArea' style='margin-top:14px'>
+<div style='color:#6ab0e8;font-size:.88em;margin-bottom:4px'>&#127919; Number scoring<span id='scoreCheck'></span></div>
+<div class='prog-wrap' style='height:18px'>
+<div id='pfScore' style='background:linear-gradient(90deg,#206090,#6ab0e8);height:100%;border-radius:20px;width:0%;transition:width .5s'></div></div>
+<div style='color:#6ab0e8;font-size:.9em;text-align:center;margin-top:4px'>
+<span id='sScoreDone'>0</span> / <span id='sScoreTotal'>-</span> Runs
+(<span id='sScoreReps'>-</span>&times; per number
+· <span id='sScoreSect'></span>pass <span id='sScorePass'>-</span>/<span id='sScorePasses'>-</span>)</div>
+<!-- The scoring's own row of three, the twin of the measurement's: numbers
+   scored / progress / time and ETA of THIS round's scoring. -->
+<div class='stats' id='scStats' style='display:none'>
+<div class='stat'><div class='sv' id='sScDone'>0</div><div class='sl'>Numbers</div></div>
+<div class='stat'><div class='sv' id='sScPct'>0%</div><div class='sl'>Progress</div></div>
+<div class='stat'><div class='sv' id='sScTime'>0 / -</div><div class='sl'>Time / ETA</div></div>
+</div>
+<!-- The numbers scoring actually picked — directly under the bar that picked
+   them. In unlimited mode this is the one thing that changes from round to
+   round, and without it the Focus panel's draws come from a pool nobody saw
+   being chosen. Blank while a scoring pass is still running. -->
+<div id='poolBadge' style='display:none;color:#90ee90;font-size:.86em;text-align:center;margin-top:8px;line-height:1.6'></div>
+</div>
+<div id='measArea' style='display:none;margin-top:14px'>
+<div style='color:#90ee90;font-size:.88em;margin-bottom:4px'>&#128202; Measurement<span id='measCheck'></span></div>
+<div class='prog-wrap'><div class='prog-fill' id='pf'></div></div>
+<!-- Two rows of three: TOP round-relative (Items, Progress, Time/ETA), BOTTOM
+   session-relative and unlimited-only (Current Round, Total Measured, Total Time). -->
+<div class='stats'>
+<div class='stat'><div class='sv' id='sDone'>0</div><div class='sl'>Items</div></div>
+<div class='stat'><div class='sv' id='sPct'>0%</div><div class='sl'>Progress</div></div>
+<div class='stat'><div class='sv' id='sTime'>0 / -</div><div class='sl'>Time / ETA</div></div>
+</div>
+</div>
+<!-- Session-relative row, outside the measurement block so it stands through
+   the scoring as well. -->
+<div class='stats' id='stats2' style='display:none;margin-top:10px'>
+<div class='stat'><div class='sv' id='sRound'>-</div>
+<div class='sl'>rounds · combos</div></div>
+<div class='stat'><div class='sv' id='sTotal'>-</div>
+<div class='sl'>Total Measured</div></div>
+<div class='stat'><div class='sv' id='sTotTime'>-</div>
+<div class='sl'>Total Time</div></div>
+</div>
+</div>
+<div id='msg'></div>
+</div>
+<div class='card' id='focusCard' style='display:none;text-align:center'>
+<div style='color:#f0c040;font-size:.88em;margin-bottom:8px;text-align:left'>Now:</div>
+<div id='focusBox'></div>
+<div id='focusInfo' style='color:#a0c0a0;font-size:.78em;margin-top:10px'></div>
+</div>
+<!-- The event log: what the array is doing and when -- sweeps, exposure
+   changes, the settle pause after them, soft-down. Newest on top. Kept across
+   sessions on the master (ring of 48), so a reload still shows the history. -->
+<div class='card' id='evCard' style='display:none'>
+<div style='color:#f0c040;font-size:.88em;margin-bottom:6px'>&#128220; Log</div>
+<div id='evBody' style='font-size:.8em;line-height:1.55;max-height:260px;overflow-y:auto;font-family:monospace'></div>
+</div>
+<!-- Nodes and health (health line, node table, link, drift) in their own card,
+   so the results card's title sits directly over its table. -->
+<div class='card' id='nodeCard' style='display:none'>
+<h3 style='color:#6ab0e8;margin-bottom:4px'>&#128421; Nodes</h3>
+<div id='sigLine' style='color:#a0c0a0;font-size:.82em'></div>
+</div>
+<div class='card' id='resCard' style='display:none'>
+<button id='viewBtn' class='btn' style='display:none;float:right;padding:4px 10px;font-size:.8em;background:#2a4a2a;color:#cfe8cf' onclick='toggleView()'></button>
+<h3 id='resTitle' style='color:#6ab0e8;margin-bottom:4px'></h3>
+<div id='resSub' style='font-size:.78em;opacity:.75;margin:-2px 0 6px'></div>
+<table><thead id='resHead'></thead>
+<tbody id='resBody'></tbody></table>
+</div>
+<!-- One sortable Top-10; the low end is a header click away (direction flip). -->
+<!-- The camera-sigma jump board. Deliberately the LAST card and in a
+   different colour from the ranking table: it is a suspicion list, not a ranking.
+   What stands at the top is the item whose bits were least quiet while they
+   were taken -- the z that deserves the least trust, not the most interest. -->
+<div class='card' id='resCardWsig' style='display:none'>
+<h3 id='resTitleWsig' style='color:#e8c07a;margin-bottom:4px'></h3>
+<div id='resSubWsig' style='font-size:.78em;opacity:.7;margin-bottom:6px'></div>
+<table><thead id='resHeadWsig'></thead>
+<tbody id='resBodyWsig'></tbody></table>
+</div>
+<!-- What a soft-down trip was made of. Hidden when nothing tripped: unlike
+   the jump board, an empty trip list says nothing the node table does not
+   already show. -->
+<div class='card' id='resCardTrip' style='display:none'>
+<h3 id='resTitleTrip' style='color:#e8a0a0;margin-bottom:4px'></h3>
+<div id='resSubTrip' style='font-size:.78em;opacity:.7;margin-bottom:6px'></div>
+<div id='resBodyTrip'></div>
+</div>
+</div>
+<script>
+{{>nodes.js}}
+var timer=null,curMode=0,calShown=false,nodeHealthAt=0,nodeHealth={};
+var ftimer=null,lastSeq=-1,winSeen=0,winMissed=0,paused=false,pausePendUntil=0;
+// Set by the /status poll; read by pollFocus at 10 Hz. True while calibrating.
+var preparing=false,settleLeft=0,evSeen=-1;
+/* Event log: fetched only when /status ev_seq moved, so the 1 Hz poll costs
+   nothing extra on the master's HTTP task. */
+function evPoll(d){
+if(d.ev_seq===undefined||d.ev_seq===evSeen)return;
+evSeen=d.ev_seq;var up=d.uptime_ms;
+fetch('/loops?ev=1').then(function(r){return r.json();})
+.then(function(j){showEv(j,up);}).catch(function(){evSeen=-1;});}
+function showEv(j,up){
+var c=document.getElementById('evCard');
+if(!j.ev||!j.ev.length){c.style.display='none';return;}
+c.style.display='block';
+function z(n){return (n<10?'0':'')+n;}
+var h='';
+for(var i=j.ev.length-1;i>=0;i--){
+var e=j.ev[i],t=e.txt;
+for(var ip in NODE_NAMES)t=t.split(ip).join(NODE_NAMES[ip]);
+t=t.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+var dt=new Date(Date.now()-(up-e.t_ms));
+var col=/SOFT-DOWN|aborted|NO certified/.test(t)?'#e8a0a0':/Settl/.test(t)?'#f0c040'
+:/Session/.test(t)?'#6ab0e8':/back in/.test(t)?'#90ee90':'#cfe8cf';
+h+='<div title="'+dt.toLocaleString()+'"><span style="color:#7a9a7a">'
++z(dt.getHours())+':'+z(dt.getMinutes())+':'+z(dt.getSeconds())
++'</span> <span style="color:'+col+'">'+t+'</span></div>';}
+document.getElementById('evBody').innerHTML=h;}
+/* Slowest node rate seen in a /status poll, for the round estimate. 0 until
+   the first poll carries one, which is what the cold-start constant is for. */
+var lastSlowMbit=0;
+function fmt(ms){
+var m=Math.floor(ms/60000),h=Math.floor(m/60);m=m%60;
+return h>0?h+':'+('0'+m).slice(-2)+' h':m+' min';}
+function fmtEta(ms){
+if(ms<90000)return Math.ceil(ms/1000)+' s';
+return fmt(ms);}
+// Passes per number are derived from scoring_total, not hardcoded, so the label
+// cannot drift away from sensor.c. It reads 1 now that
+// scoring is a single random sweep, and would still read true if full extra
+// passes were ever added.
+function setScoreTotal(d){
+document.getElementById('sScoreTotal').textContent=d.scoring_total||0;
+var nn=(d.mode==='euro')?62:49;
+// Continuous scoring (Runs 0, Passes 0) has no finite pass count: show infinity.
+var cont=(d.runs_cap===0&&d.scoring_passes===0);
+var passes=cont?'\u221e':(d.scoring_passes||{{SCORE_PASSES_DEFAULT}});
+document.getElementById('sScoreReps').textContent=passes;
+document.getElementById('sScorePass').textContent=
+(d.scoring_pass>0)?d.scoring_pass:'-';
+document.getElementById('sScorePasses').textContent=passes;
+document.getElementById('sScoreSect').textContent=scoreSect(d);
+}
+// Eurojackpot scores in two sections, main then euro numbers, and the pass
+// counter restarts at 1 for the second; the section says which one it counts.
+function scoreSect(d){
+if(d.mode!=='euro'||!(d.scoring_pass>0))return '';
+return (d.scoring_euro?'euro numbers':'main numbers')+' \u00b7 ';}
+/* Unlimited mode: show what a given run budget actually buys, in both modes, as
+   the number is typed. The rule is pool.c's unlimited_pool_sizes() — maximise
+   the combinations measured, ties to the larger bonus pool. The SEARCH is
+   restated here, but every constant in it comes out of sensor.h at build time,
+   so the pool caps cannot drift apart from the firmware's. A wrong pool size on
+   screen would be read as a wrong parameter. */
+function nCk(n,k){if(k<0||k>n)return 0;if(k>n-k)k=n-k;var r=1;
+for(var i=0;i<k;i++)r=r*(n-i)/(i+1);return Math.round(r);}
+function unlimPool(euro,cap,fix){fix=fix||0;
+var nm=euro?5:6,pmax=fix>0?(euro?50:49):(euro?{{POOL_MAIN_50}}:{{POOL_MAIN_49}});
+if(fix>=nm)pmax=nm;
+var qmin=euro?2:0,qmax=euro?{{POOL_EURO_12}}:0;
+var bp=nm,bq=qmin,bc=0;
+for(var p=nm;p<=pmax;p++){var cm=nCk(p-fix,nm-fix);
+for(var q=qmin;q<=qmax;q++){var t=cm*(euro?nCk(q,2):1);
+if(t>cap)continue;
+if(t>bc||(t===bc&&(q>bq||(q===bq&&p>bp)))){bc=t;bp=p;bq=q;}}}
+return {p:bp,q:bq,c:bc};}
+/* Wall time of ONE round at the parameters currently in the form, split into
+   its parts. The operator sets a run BUDGET, not a duration, and the model in
+   sensor.h (CYCLE_LOAD_MBIT_X100) is all there is before a session is live;
+   after that the ETA comes from the device's measured pace instead.
+
+   A round is: `Scoring passes` passes over every number (49 or 62 runs each), the
+   pool's combinations once, and TWO camera sweeps — the round boundary and the
+   one before the pass.
+
+   ⚠ The split is printed because the parts are wildly unequal: at 20 passes the
+   scoring is 1240 of a Eurojackpot round's ~1340 cycles, so `Runs per round`
+   barely moves the total and `?run=` sets it. */
+/* One measurement cycle, in ms. Model in sensor.h: the bits a run needs over
+   the rate the SLOWEST node produces them at, plus the fixed per-run overhead
+   and the requested gap. `mbit` is the live minimum from /status when there is
+   one and the cold-start constant otherwise. */
+function cycleMs(segs,gapS,mbit){
+if(!(mbit>0))mbit={{CYCLE_LOAD_MBIT_X100}}/100;return {{GCP_SEGMENT_BITS}}*segs/(mbit*1e6)*1000+
+{{CYCLE_FIXED_MS}}+gapS*1000;}
+function segsFor(runS){
+/* The gap the form sends: Gap (%) of the phase's own window, the device's
+   ?gappct= rule mirrored for the preview. */
+return Math.round(runS*1000*{{RUN_SEGS_REF}}/{{RUN_MS_REF}});}function slowMbit(d){var m=0;if(!d||!d.nodes)return 0;for(var i=0;i<d.nodes.length;i++){var r=d.nodes[i].cam_mbit;if(r>0&&(m===0||r<m))m=r;}return m;}function formGapPct(){var v=parseInt(document.getElementById('numGapPct').value);if(isNaN(v)||v<0)v=0;if(v>{{GAP_PCT_MAX}})v={{GAP_PCT_MAX}};return v;}function gapFor(runS){var g=runS*formGapPct()/100;
+if(g<{{GAP_S_MIN}})g={{GAP_S_MIN}};if(g>{{GAP_S_MAX}})g={{GAP_S_MAX}};return g;}
+function formRunS(id){var v=parseFloat(document.getElementById(id).value);
+if(!(v>0))v={{RUN_S_DEFAULT}};else if(v<{{RUN_S_MIN}})v={{RUN_S_MIN}};
+if(v>{{RUN_S_MAX}})v={{RUN_S_MAX}};return v;}
+function roundParts(euro,combos){
+var runS=formRunS('numRunS'),srunS=formRunS('numSRunS');
+var cyc=cycleMs(segsFor(runS),gapFor(runS),lastSlowMbit);
+var scyc=cycleMs(segsFor(srunS),gapFor(srunS),lastSlowMbit);
+/* Sweeps per round: the round boundary, one mid-scoring per scoring run (two
+   of them in Eurojackpot, main numbers and euro numbers), and one before the
+   pass. None is a function of elapsed time; there is still no time trigger. */
+var ins=(euro?4:3)*{{CAL_BUDGET_DEFAULT_MS}};
+return {s:(euro?62:49)*formPasses()*scyc,m:combos*cyc,i:ins};}
+function formPasses(){var n=parseInt(document.getElementById('numPasses').value);
+if(isNaN(n))n={{SCORE_PASSES_DEFAULT}};
+if(n<0)n=0;else if(n>0&&n<{{SCORE_PASSES_MIN}})n={{SCORE_PASSES_MIN}};
+if(n>{{SCORE_PASSES_MAX}})n={{SCORE_PASSES_MAX}};return n;}
+function unlimHint(){
+var c=parseInt(document.getElementById('numUnlimRuns').value);
+var pp=parseInt(document.getElementById('numPasses').value);
+var h=document.getElementById('unlimHint');
+/* Runs 0 is scoring-only: no combination pass. Passes 0 on top of it is one
+   continuous accumulating scoring. Both endless until Abort. */
+if(c===0){h.innerHTML=(pp===0)
+?'Runs 0 \u00b7 Passes 0 \u2192 ein durchgehendes Number-Scoring, Summen akkumulieren, endlos bis Abort'
+:'Runs 0 \u2192 nur Number-Scoring (kein Pass), jede Runde neu, endlos bis Abort';return;}
+if(!(c>=1)){h.innerHTML='';return;}
+if(pp===0){h.innerHTML='\u26a0 Passes 0 geht nur mit Runs per round 0';return;}
+var fx=formFix();
+if(fx>0&&!fixOk(true,fx)&&!fixOk(false,fx)){h.innerHTML='\u26a0 Fixed numbers: 6 of 49 3\u20136, Euro-Lotto 2\u20135';return;}
+var e=unlimPool(true,c,fixOk(true,fx)?fx:0),l=unlimPool(false,c,fixOk(false,fx)?fx:0);
+/* A round IS a block, so this preview is also the block length. No
+   warning: every legal value of THIS field predicts a round dominated by
+   the scoring, so the split is the honest thing to show and the length stays
+   the operator's call. */
+var pe=roundParts(true,e.c),pl=roundParts(false,l.c);
+function rl(lbl,p,q){return lbl+' = '+q+' runs · ≈ '+fmt(p.s+p.m+p.i)
++'/round ('+fmt(p.s)+' scoring + '+fmtEta(p.m)+' pass)';}
+function fl(eu,p){if(!(fx>0))return String(p);
+return fx+' fixed + '+(p-fx);}
+h.innerHTML=(fixOk(true,fx)?rl('Euro '+fl(true,e.p)+'+'+e.q,pe,e.c):'Euro: fixed '+fx+' n/a (2\u20135)')+'<br>'
++(fixOk(false,fx)?rl('6of49 '+fl(false,l.p),pl,l.c):'6of49: fixed '+fx+' n/a (3\u20136)');}
+/* Fixed numbers: 0 = off, 6 of 49 3..6, Euro-Lotto 2..5 (sensor.h FIX_MIN_*). */
+function formFix(){var v=parseInt(document.getElementById('numFix').value);return (v>0)?v:0;}
+function fixOk(euro,f){if(!(f>0))return true;
+return euro?(f>={{FIX_MIN_50}}&&f<=5):(f>={{FIX_MIN_49}}&&f<=6);}
+/* Wall time of a stopped session: elapsed_ms excludes the pauses, so they
+   are added back and named. */
+function ranTxt(d){var p=d.paused_ms>0?d.paused_ms:0;
+return ' \u00b7 ran '+fmt((d.elapsed_ms||0)+p)+(p?' incl. '+fmt(p)+' paused':'');}
+function setMode(mode){
+document.getElementById('subtitle').textContent=
+mode===0?'Eurojackpot • 5 of 50 + 2 bonus numbers':'6 of 49 Lotto';}
+var formulaDirty=false;
+/* The four weight fields are whole percents 0..100. The formula and /start
+   use the fraction (80 -> 0.80). Empty while typing reads as 0; blur commits it. */
+function wShow(id){var e=document.getElementById(id);if(!e)return 0;
+var v=parseFloat(e.value);if(!(v>=0))return 0;if(v>100)v=100;return v/100;}
+function onW(el,commit){
+var raw=el.value;
+if(raw===''){if(commit)el.value='0';}
+else{var v=parseFloat(raw);
+if(!(v>=0)||!isFinite(v))v=0;else if(v>100)v=100;else v=Math.round(v);
+var s=String(v);if(s!==raw)el.value=s;}
+formulaDirty=true;paintFormula();}
+function fmtW(x){return (Math.round(x*100)/100).toFixed(2);}
+function paintFormula(d){
+var live=d&&(d.state==='running'||((d.state==='done'||d.state==='aborted')&&!formulaDirty));
+var a,b,e,g,h,y,kz;
+if(live){a=+d.k_dn||0;b=+d.k_mau||0;e=+d.k_ser||0;g=+d.k_disp||0;h=+d.k_byt||0;y=+d.k_sync||0;kz=kzOf(d);}
+else{a=wShow('numKdn');b=wShow('numKmau');e=wShow('numKser');g=wShow('numKdisp');h=wShow('numKbyt');y=wShow('numKsync');kz=wShow('numKz');}
+var el=document.getElementById('formulaBar');if(!el)return;
+/* A channel whose weight prints as 0.00 is left out. Save's params file
+   keeps all of them. */
+function on(w){return fmtW(w)!=='0.00';}
+var t=[];
+if(on(kz))t.push('('+fmtW(kz)+'\u00b7Z/\u03c3)\u00b2');
+if(on(g))t.push('('+fmtW(g)+'\u00b7max(0,Disp))\u00b2');
+if(on(e))t.push('('+fmtW(e)+'\u00b7Ser)\u00b2');
+if(on(b))t.push('('+fmtW(b)+'\u00b7min(0,Mau))\u00b2');
+if(on(h))t.push('('+fmtW(h)+'\u00b7max(0,Byt))\u00b2');
+var u=t.length?t.join(' + '):'0';
+if(on(a))u+=' \u00b1 ('+fmtW(a)+'\u00b7z\u0394)\u00b2';
+if(on(y))u+=' \u00b1 ('+fmtW(y)+'\u00b7Sync)\u00b2';
+var s='Z* = \u221a max(0, '+u+' )';
+el.innerHTML=s+"<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>channels with weight 0 are left out \u00b7 z\u0394 = \u0394n as z over its node count \u00b7 \u00b1 = the sign of z\u0394 / Sync: cameras agreeing or moving together raise Z*, contradicting lowers it</div>";
+}
+function zW(d){return {a:+d.k_dn||0,b:+d.k_mau||0,e:+d.k_ser||0,g:+d.k_disp||0,h:+d.k_byt||0,y:+d.k_sync||0,z:kzOf(d)};}
+/* k_z missing (older firmware) reads as weight 1. */
+function kzOf(d){return (d&&d.k_z!=null)?+d.k_z:1;}
+window.onload=function(){
+fetch('/status').then(function(r){return r.json();}).then(function(d){
+evPoll(d);paintFormula(d);
+if(d.state==='running'){
+curMode=d.mode==='euro'?0:1;setMode(curMode);
+document.getElementById('runsRow').style.display='none';
+document.getElementById('startBtns').style.display='none';
+showRunBtns(true);
+document.getElementById('progArea').style.display='block';
+startFocus();
+applyPaused(d.paused);
+lastSlowMbit=slowMbit(d)||lastSlowMbit;
+updatePoolBadge(d);updateParamBadge(d);
+setScoreTotal(d);
+if(d.scoring_total>0){
+var sp=Math.round(d.scoring_done*100/d.scoring_total);
+document.getElementById('pfScore').style.width=sp+'%';
+document.getElementById('sScoreDone').textContent=d.scoring_done||0;
+if(d.scoring_done>=d.scoring_total)
+document.getElementById('scoreCheck').innerHTML=" <span style='color:#90ee90;font-size:1.1em'>&#10004;</span>";
+if(d.phase==='measuring')document.getElementById('measArea').style.display='';
+updateScoreStats(d);updateStats2(d);
+showResults(d);
+if(timer)clearInterval(timer);timer=setInterval(poll,1000);
+}}else if(d.state==='done'||d.state==='aborted'){
+curMode=d.mode==='euro'?0:1;setMode(curMode);showRunBtns(false);
+document.getElementById('msg').textContent=
+d.state==='done'?'✅ Done! ('+fmt(d.elapsed_ms)+')'
+:(d.runs_cap===0?'\u23f9 Scoring stopped'+ranTxt(d)+' \u2014 number ranking:'
+:'⚠️ Aborted after '+d.completed+' items'+ranTxt(d)+' — partial results:');
+showResults(d);
+}
+showSlaveBadge(d);
+}).catch(function(){});
+unlimHint();};
+// The badge names the array size and the SNR that follows from it. Nodes are
+// discovered by broadcast, so "connected" alone says neither how many answered
+// nor how many are still contributing after a drop.
+function showSlaveBadge(d){
+var b=document.getElementById('slaveBadge');
+var n=d.nodes_total||1,ok=d.nodes_ok||n;
+if(n<2){b.style.display='none';return;}
+b.style.display='';
+var gain=Math.sqrt(ok).toFixed(ok===Math.round(Math.sqrt(ok))*Math.round(Math.sqrt(ok))?0:2);
+b.innerHTML='\uD83D\uDD17 '+n+'-node array \u00b7 SNR \u00d7'+gain
++(ok<n?' \u26a0 '+(n-ok)+' dropped, running on '+ok:'');
+}
+/* Items measured / whole space, and which block the pass is in. The block
+   number matters to the operator for one reason: it says how many /loops rows
+   (drift points) exist so far. */
+/* Round-relative, because in unlimited mode `completed` counts the whole
+   session while `total` is only the current round's space — dividing one by the
+   other would move the denominator under a growing numerator. Falls back to the
+   session pair for a device on older firmware. */
+function roundDone(d){
+return (d.round_done!==undefined)?d.round_done:(d.completed||0);}
+function roundTotal(d){
+return (d.round_total>0)?d.round_total:(d.total||0);}
+/* Every session parameter, from /status rather than from the form: a curl-started
+   run has no form, and after a reload the form is gone anyway. "per run" is the
+   MEASURED pace once enough runs exist (elapsed / every run of every phase) and
+   falls back to the rate model before that — marked, because the two
+   are not the same claim. The measured value runs high early: elapsed_ms also
+   contains the opening sweep, which is not a run. */
+function pItem(k,v){return "<span style='color:#7a9a7a'>"+k
++"</span> <span style='color:#cfe8cf;font-weight:600'>"+v+"</span>";}
+function updateParamBadge(d){
+var b=document.getElementById('paramBadge');
+if(d.state!=='running'&&d.state!=='done'&&d.state!=='aborted'){
+b.style.display='none';return;}
+b.style.display='';
+var p=[];
+p.push(pItem('Mode',d.mode==='euro'?'Eurojackpot 5+2':'6 of 49'));
+if(d.runs_cap===0)p.push(pItem('Scoring',(d.scoring_passes===0)?'continuous':'only'));
+function gs(g){g=g||0;return g.toFixed(g<1?2:1)+' s';}
+p.push(pItem('Scoring',(d.srun_s||0).toFixed(1)+' s \u00b7 gap '+gs(d.sgap_s)+' \u00b7 '+(d.srun_segs||0)+' seg'));
+if(d.runs_cap!==0)p.push(pItem('Measuring',(d.run_s||0).toFixed(1)+' s \u00b7 gap '+gs(d.gap_s)+' \u00b7 '+(d.run_segs||0)+' seg'));
+/* The current phase's window: scoring's pair while numbers are scored. */
+var sc=(d.phase==='scoring');
+var n=(d.scoring_done||0)+(d.completed||0);
+if(n>=5&&d.elapsed_ms>0)
+p.push(pItem('per run',(d.elapsed_ms/n/1000).toFixed(1)+' s measured'));
+else p.push(pItem('per run','≈ '+(cycleMs(sc?(d.srun_segs||segsFor(d.srun_s||0)):(d.run_segs||segsFor(d.run_s||0)),
+sc?(d.sgap_s||0):(d.gap_s||0),slowMbit(d))/1000).toFixed(1)+' s est.'));
+if(d.focus_win_ms>0)p.push(pItem('window/gap',Math.round(d.focus_win_ms)
++' / '+Math.round(d.focus_gap_ms||0)+' ms'));
+/* Dynamic interval: 15 min, doubling on every ok sweep up to 2 h. */
+p.push(pItem('Sweep',d.cal_budget_ms>0
+?((d.cal_budget_ms/1000)+' s, every '+fmt(d.cal_interval_ms||0)
++((d.cal_due_ms>0)?' (next ≤ '+fmt(d.cal_due_ms)+')':''))
+:'off'));
+/* How many /loops rows -- i.e. drift points -- exist so far. Counts the OPEN
+   block too while the session is live, because that is the one being filled. */
+if(d.loops_done>0||d.state==='running')
+p.push(pItem('Blocks',(d.loops_done||0)+((d.state==='running')?1:0)));
+if(d.paused_ms>0)p.push(pItem('Paused',fmt(d.paused_ms)+' (excluded)'));
+var sep=" <span style='opacity:.3'>·</span> ";
+/* Second line: every value the session was started with, from /status. */
+var q=[];
+q.push(pItem('Runs/round',d.runs_cap===0?'0 (scoring only)':d.runs_cap));
+q.push(pItem('Passes',d.scoring_passes===0?'0 (continuous)':d.scoring_passes));
+q.push(pItem('Fixed',d.pool_fix>0?d.pool_fix:'off'));
+q.push(pItem('Z',fmtW(kzOf(d))));
+q.push(pItem('\u0394n',fmtW(+d.k_dn||0)));
+q.push(pItem('Disp',fmtW(+d.k_disp||0)));
+q.push(pItem('Ser',fmtW(+d.k_ser||0)));
+q.push(pItem('Mau',fmtW(+d.k_mau||0)));
+q.push(pItem('Byt',fmtW(+d.k_byt||0)));
+q.push(pItem('Sync',fmtW(+d.k_sync||0)));
+b.innerHTML=p.join(sep)+'<br>'+q.join(sep);
+}
+/* The numbers scoring picked, under the bar that picked them. Same chips as the
+   result tables and the Focus panel, so a bonus number reads as a star here too.
+   The device withholds the pool while a scoring pass is choosing the next one,
+   which is what makes this line honest rather than one poll behind. */
+function updatePoolBadge(d){
+var pb=document.getElementById('poolBadge');
+if(d.state!=='running'||!d.pool_main||!d.pool_main.length){
+pb.style.display='none';return;}
+pb.style.display='';
+var nn=d.pool_main.length+(d.pool_euro&&d.pool_euro.length?d.pool_euro.length:0);
+var cc=d.round_total||0;
+/* While numbers are scored the pool is marked in the scoring table,
+   so the badge carries only its size. */
+if(d.scoring_pass>0){pb.innerHTML="<span style='color:#6ab0e8'>"+nn+' numbers</span>';return;}
+var h="<span style='color:#6ab0e8'>"
++nn+' numbers'+(cc?(', '+cc+' combos'):'')+":</span> ";
+var pf=d.pool_fix>0?d.pool_fix:0;
+d.pool_main.forEach(function(x,i){
+if(pf&&i===pf)h+="<span style='color:#6ab0e8;margin:0 6px'>|</span>";
+h+="<span class='num'"+(i<pf?" style='outline:2px solid #f0c040' title='fixed in every combination'":'')+">"+x.n+"</span>";
+if(x.z!=null)h+="<span style='font-size:.72em;margin:0 6px 0 2px;opacity:.85'>"+
+x.z.toFixed(2)+"</span>";});
+if(d.pool_euro)d.pool_euro.forEach(function(x){
+h+="<span class='num euro'>"+x.n+"</span>";
+if(x.z!=null)h+="<span style='font-size:.72em;margin:0 6px 0 2px;opacity:.85'>"+
+x.z.toFixed(2)+"</span>";});
+pb.innerHTML=h;
+}
+function doStart(mode){
+curMode=mode;
+var runS=formRunS('numRunS'),srunS=formRunS('numSRunS');
+document.getElementById('numRunS').value=runS;
+document.getElementById('numSRunS').value=srunS;
+var mxr=parseInt(document.getElementById('numUnlimRuns').value);
+if(isNaN(mxr))mxr={{UNLIM_RUNS_DEFAULT}};
+if(mxr<0)mxr=0;
+else if(mxr>0&&mxr<{{UNLIM_RUNS_MIN}})mxr={{UNLIM_RUNS_MIN}};
+if(mxr>{{UNLIM_RUNS_MAX}})mxr={{UNLIM_RUNS_MAX}};
+document.getElementById('numUnlimRuns').value=mxr;
+var passes=formPasses();
+// passes=0 (continuous) is only legal with scoring-only; otherwise the device
+// answers 400, so never let the form send it.
+if(mxr!==0&&passes===0)passes={{SCORE_PASSES_DEFAULT}};
+document.getElementById('numPasses').value=passes;
+var gpct=formGapPct();document.getElementById('numGapPct').value=gpct;
+// Fields hold whole percents 0..100. /start answers 400 outside 0..1, so
+// this returns the fraction (80 -> "0.80"). Empty or out of range -> 0.
+function clampW(id){var e=document.getElementById(id);var v=parseFloat(e.value);
+if(!(v>=0)||!isFinite(v))v=0;if(v>100)v=100;v=Math.round(v);e.value=String(v);
+return (v/100).toFixed(2);}
+var kdn=clampW('numKdn'),kmau=clampW('numKmau'),kser=clampW('numKser'),kdisp=clampW('numKdisp'),kbyt=clampW('numKbyt'),ksync=clampW('numKsync'),kz=clampW('numKz');
+var fix=formFix();document.getElementById('numFix').value=fix;
+if(fix>0&&mxr===0){document.getElementById('runsErr').textContent='\u26a0 Fixed numbers need Runs per round above 0';return;}
+if(!fixOk(mode===0,fix)){document.getElementById('runsErr').textContent=
+'\u26a0 Fixed numbers: '+(mode===0?'Euro-Lotto 2\u20135':'6 of 49 3\u20136')+' (0 = off)';return;}
+paintFormula();
+document.getElementById('runsErr').textContent='';
+document.getElementById('pfScore').style.width='0%';
+document.getElementById('sScoreDone').textContent='0';
+document.getElementById('measArea').style.display='none';
+document.getElementById('stats2').style.display='none';
+fetch('/start?mode='+mode
++'&run='+runS+'&srun='+srunS
++'&kdn='+kdn+'&kmau='+kmau+'&kser='+kser+'&kdisp='+kdisp+'&kbyt='+kbyt+'&ksync='+ksync+'&kz='+kz+'&fix='+fix
++'&maxruns='+mxr+'&passes='+passes+'&gappct='+gpct+'&confirm=1',{method:'POST'})
+.then(function(r){if(!r.ok){
+document.getElementById('runsErr').textContent=
+'\u26a0 a session is already running \u2014 abort it first';
+document.getElementById('runsRow').style.display='grid';
+document.getElementById('runBtns').style.display='none';
+document.getElementById('progArea').style.display='none';
+if(timer)clearInterval(timer);stopFocus();}}).catch(function(){});
+document.getElementById('runsRow').style.display='none';
+document.getElementById('startBtns').style.display='none';
+showRunBtns(true);
+document.getElementById('progArea').style.display='block';
+// NOT `paused=false` first — setPauseBtn is idempotent now, so pre-assigning the
+// state would make it skip the DOM update and a session started right after a
+// paused one would show "Continue" while running. Clear the latch, let the
+// setter see the real transition.
+pausePendUntil=0;setPauseBtn(false);
+startFocus();
+document.getElementById('resCard').style.display='none';
+document.getElementById('nodeCard').style.display='none';
+document.getElementById('resCardWsig').style.display='none';
+document.getElementById('resCardTrip').style.display='none';
+document.getElementById('msg').textContent='';
+setMode(mode);
+if(timer)clearInterval(timer);
+timer=setInterval(poll,1000);
+}
+function showRunBtns(run){
+document.getElementById('runBtns').style.display='flex';
+document.getElementById('btnPause').style.display=run?'':'none';
+document.getElementById('btnAbort').style.display=run?'':'none';}
+/* Four files. The CSVs are for a German Excel: ';' separator, decimal
+   comma, UTF-8 BOM. First, the pass items: once the session is over
+   elotto_all<n>_….csv, every ranked pass item (the full table,
+   /extremes?full=1 in pages, by round and combination); while it runs
+   elotto_top, the held items with the largest Z* — the full table is
+   not served then.
+   ⚠ In scoring-only mode (Runs 0) there is no pass; the first file is
+   instead the scoring numbers ranked by the selected criterion
+   (elotto_scored), ranked on Σ Z*. Second: every number's Σ Z*
+   (elotto_sums). Third: elotto_params_….txt, the parameters
+   that ran, from /status at the click. Fourth: elotto_jumps_….csv, the
+   whole camera-jump board from /extremes?jumps=1 (up to WSIG_KEEP_N rows,
+   each with the node's camera and its measurement's Z*, Z, Z_raw, Disp, Δn,
+   Ser, Mau, Byt, k), the card's labels with the round in a column of its
+   own (wsigWhat(): a scoring window is "scoring <X> pass <pass>"); the node
+   is named from its address. ×σ is empty when wsig_sd is not positive.
+   Chrome/Edge ask for one folder (showDirectoryPicker) and write all of them
+   there. ⚠ That call exists only on a secure page. On the master's http
+   address it is absent, and the files go to the download folder.
+   Cancelling the dialog writes nothing. The picker must run in the click,
+   before the fetches, or the browser drops the user gesture. */
+function doSave(){
+function f(v){return v===null||v===undefined?'':String(v).replace('.',',');}
+function textOf(lines){return '\ufeff'+lines.join('\r\n')+'\r\n';}
+function dl(name,text){
+var type=name.slice(-4)==='.txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8';
+var b=new Blob([text],{type:type});
+var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;
+document.body.appendChild(a);a.click();a.remove();
+setTimeout(function(){URL.revokeObjectURL(a.href);},1500);}
+function w3(x){return (Math.round((+x||0)*1000)/1000).toFixed(3);}
+function paramsOf(st){
+var a=+st.k_dn||0,b=+st.k_mau||0,e=+st.k_ser||0,g=+st.k_disp||0,h=+st.k_byt||0,y=+st.k_sync||0,kz=kzOf(st);
+var runs=st.runs_cap,passes=st.scoring_passes;
+var L=[];
+L.push('Mode: '+(st.mode==='euro'?'Eurojackpot 5+2':(st.mode?'6 of 49':'')));
+L.push('Scoring time: '+(+st.srun_s||0).toFixed(2)+' s');
+L.push('Scoring gap: '+(+st.sgap_s||0).toFixed(2)+' s');
+L.push('Measuring time: '+(+st.run_s||0).toFixed(2)+' s');
+L.push('Gap: '+(+st.gap_s||0).toFixed(2)+' s');
+L.push('Runs per round: '+(runs===0?'0 (scoring only)':(runs==null?'':String(runs))));
+L.push('Scoring passes: '+(passes===0?'0 (continuous)':(passes==null?'':String(passes))));
+L.push('Fixed numbers: '+(st.pool_fix>0?st.pool_fix:'0 (off)'));
+L.push('Sweep: '+(st.cal_budget_ms>0?(st.cal_budget_ms/1000)+' s':'off'));
+L.push('Pool: the numbers with the largest sum of Z*');
+L.push('Z: '+w3(kz));
+L.push('Disp: '+w3(g));
+L.push('\u0394n: '+w3(a));
+L.push('Ser: '+w3(e));
+L.push('Mau: '+w3(b));
+L.push('Byt: '+w3(h));
+L.push('Sync: '+w3(y));
+L.push('Z* = sqrt(max(0, ('+w3(kz)+'\u00b7Z/\u03c3)^2'
++' + ('+w3(g)+'\u00b7max(0,Disp))^2'
++' + ('+w3(e)+'\u00b7Ser)^2'
++' + ('+w3(b)+'\u00b7min(0,Mau))^2'
++' + ('+w3(h)+'\u00b7max(0,Byt))^2'
++' +- ('+w3(a)+'\u00b7z\u0394)^2'
++' +- ('+w3(y)+'\u00b7Sync)^2 ))');
+L.push('+- = the sign of z\u0394 / Sync: agreement and moving together add, contradiction and moving against each other subtract');
+L.push('\u0394n pooled over Z, Mau, Ser, Disp, Byt; z\u0394 = Phi^-1(1 - P_chi2(df)(df\u00b7\u0394n^2)), df = sum over channels of (nodes - 1), clamped to +-5');
+L.push('0 leaves that channel out');
+return L;}
+var d=new Date(),p=function(n){return (n<10?'0':'')+n;};
+var stamp=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes());
+/* The held items with the largest Z* (a running session), and every
+   ranked pass item by round and combination (a finished one). */
+function topFile(x){
+var R=x.extremes||[];
+var cr=x.crit?x.crit+'_'+x.dir:'';
+var L=['Rank;Round;Comb;Numbers;Euro;Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
+R.forEach(function(r,i){L.push([i+1,r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
+f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync)].join(';'));});
+return {name:'elotto_top'+R.length+(cr?'_'+cr:'')+'_'+stamp+'.csv',body:textOf(L)};}
+function allFile(all){
+all.sort(function(a,b){return (a.round-b.round)||(a.run-b.run);});
+var La=['Round;Comb;Numbers;Euro;Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync'];
+all.forEach(function(r){La.push([r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
+f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync)].join(';'));});
+return {name:'elotto_all'+all.length+'_'+stamp+'.csv',body:textOf(La)};}
+function filesOf(pair){
+var st=pair[0]||{},x=pair[1],s=pair[2],j=pair[3];
+var snaps=(s&&s.snaps)?s.snaps:[];
+var scoreOnly=(st.runs_cap===0);
+var files=[];
+if(scoreOnly){
+var L=['Rank;Kind;Number;Passes;Z*;nZ*'];
+snaps.forEach(function(sn){var pc=sn.passes;
+var rows=(sn.rows||[]).slice();
+rows.sort(function(a,b){var av=a.sum,bv=b.sum;
+if(av==null&&bv==null)return 0;if(av==null)return 1;if(bv==null)return -1;
+return Math.abs(bv)-Math.abs(av);});
+rows.forEach(function(row,i){
+L.push([i+1,sn.euro?'euro':'main',row.n,pc,row.k?f(row.sum):'',row.k?String(row.k):''].join(';'));});});
+files.push({name:'elotto_scored_'+stamp+'.csv',body:textOf(L)});
+}else if(x){
+files.push(topFile(x));
+}
+if(s&&snaps.length){
+var L2=['Round;Kind;Number;Passes;Z*;nZ*'];
+snaps.forEach(function(sn){(sn.rows||[]).forEach(function(row){
+var c=[sn.round,sn.euro?'euro':'main',row.n,sn.passes,
+row.k?f(row.sum):'',row.k?String(row.k):''];
+L2.push(c.join(';'));});});
+files.push({name:'elotto_sums_'+stamp+'.csv',body:textOf(L2)});}
+files.push({name:'elotto_params_'+stamp+'.txt',body:textOf(paramsOf(st))});
+/* The whole board from /extremes?jumps=1; if that fetch failed, the ten
+   /status rows without the measurement columns. */
+var J=(j&&Array.isArray(j.jumps))?j.jumps:(Array.isArray(st.wsig)?st.wsig:[]);
+var Lj=['Rank;Round;Item;Node;Camera;Time;Was;Now;Jump;\u00d7\u03c3;Numbers'+(st.mode==='euro'?';Euro':'')
++';Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k'];
+function n3(v){return (typeof v==='number')?f(v.toFixed(3)):'';}
+J.forEach(function(e,i){
+var itm=wsigWhat(st,e),when=wsigWhen(st,e);
+var jmp=e.jump,jtxt=(typeof jmp==='number')?((jmp>0?'+':'')+f(jmp.toFixed(3))):'';
+var xs=(st.wsig_sd>0&&typeof jmp==='number')?f((Math.abs(jmp)/st.wsig_sd).toFixed(1)):'';
+var row=[i+1,e.round||'',itm,wsigNode(st,e.node),wsigCam(st,e.node),when,n3(e.prev),n3(e.now),
+jtxt,xs,(e.nums||[]).join(' ')];
+if(st.mode==='euro')row.push((e.euro||[]).join(' '));
+row.push(f(e.key),f(e.z_ctr),f(e.z),f(e.disp),f(e.nsd),f(e.ser),f(e.mau),f(e.byt),e.k?String(e.k):'');
+Lj.push(row.join(';'));});
+files.push({name:'elotto_jumps_'+stamp+'.csv',body:textOf(Lj)});
+return {files:files,sumsOk:!!s};}
+/* The full table, page by page (/extremes?full=1&from=), with a bar in the
+   message line while it loads; the line gets its earlier text back after.
+   null on a refusal (409, a session started meanwhile) or any failure. */
+function fetchFull(){
+var R=[],m=document.getElementById('msg'),keep=m.textContent;
+function page(from){
+return fetch('/extremes?full=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
+if(!x){m.textContent=keep;return null;}
+(x.rows||[]).forEach(function(r){R.push(r);});
+m.innerHTML='Full table <progress value="'+x.next+'" max="'+(x.span||1)+'"></progress> '+x.next+' / '+x.span;
+if(x.next<x.span)return page(x.next);
+m.textContent=keep;return R;});}
+return page(0).catch(function(){m.textContent='\u26a0 Full table save failed';return null;});}
+/* /status first: its state says whether the pass items are the held
+   extremes (running: fetched here) or the full table (over: fetched after
+   the small files are written, see save()). */
+function fetchAll(){
+return fetch('/status').then(function(r){return r.json();}).catch(function(){return LD||{};}).then(function(st){
+return Promise.all([st,
+st.state==='running'?fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}):null,
+fetch('/extremes?sums=1').then(function(r){return r.json();}).catch(function(){return null;}),
+fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;})
+]);});}
+function put(dir,built){
+if(!built.sumsOk)document.getElementById('msg').textContent='\u26a0 Sums save failed';
+if(dir){var chain=Promise.resolve();
+built.files.forEach(function(file){chain=chain.then(function(){
+return dir.getFileHandle(file.name,{create:true}).then(function(h){
+return h.createWritable().then(function(w){
+return w.write(file.body).then(function(){return w.close();});});})
+.catch(function(){dl(file.name,file.body);});});});
+return chain;}
+built.files.forEach(function(file,i){setTimeout(function(){dl(file.name,file.body);},i*400);});}
+var pick=(typeof showDirectoryPicker==='function')
+?showDirectoryPicker({id:'elotto-save',mode:'readwrite',startIn:'downloads'})
+:Promise.resolve(null);
+/* The small files are written at once, close to the click. The full table
+   of a finished session follows as its own file when it has loaded — it can
+   take a while. If it cannot be had, the held extremes are written instead. */
+function save(dir){return fetchAll().then(function(pair){
+var st=pair[0]||{};
+var first=Promise.resolve(put(dir,filesOf(pair)));
+if(st.state==='running'||st.runs_cap===0)return first;
+return first.then(fetchFull).then(function(all){
+if(all)return all.length?put(dir,{files:[allFile(all)],sumsOk:true}):null;
+return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();})
+.then(function(x){return put(dir,{files:[topFile(x)],sumsOk:true});});});});}
+pick.then(save,function(err){if(err&&err.name==='AbortError')return;return save(null);})
+.catch(function(){document.getElementById('msg').textContent='\u26a0 Save failed';});}
+function doAbort(){
+fetch('/abort',{method:'POST'});
+document.getElementById('msg').textContent='Aborting...';
+}
+function setPauseBtn(p){
+p=!!p;
+if(p===paused)return;
+paused=p;
+var b=document.getElementById('btnPause');
+b.innerHTML=paused?'\u25b6 Continue':'\u23f8 Pause';
+b.style.background=paused?'#4a9e4a':'#a08030';
+}
+/* /pause only takes effect BETWEEN runs. Device state is ignored while a
+   request is outstanding, until it agrees with what was asked; the deadline is
+   a self-heal: if the POST is lost, the UI re-syncs to the device rather than
+   lying forever. */
+function applyPaused(p){
+p=!!p;
+if(Date.now()<pausePendUntil){if(p!==paused)return;pausePendUntil=0;}
+setPauseBtn(p);
+}
+// Pause is device-side, so this only asks; /status and /focus report the truth.
+function doPause(){
+var want=paused?0:1;
+pausePendUntil=Date.now()+6000;
+fetch('/pause?on='+want,{method:'POST'});
+setPauseBtn(want);
+}
+/* Current-item polling at 10 Hz. `seq` is monotonic, so a jump of more than 1
+   is a window the page missed — the card would then name the wrong numbers. */
+function startFocus(){
+lastSeq=-1;winSeen=0;winMissed=0;
+document.getElementById('focusCard').style.display='block';
+if(ftimer)clearInterval(ftimer);
+ftimer=setInterval(pollFocus,100);
+}
+/* Hides the whole card, not just its contents. Clearing focusBox alone left an
+   empty card on screen after Abort/Done, which reads as "a window is still
+   coming" — exactly the wrong signal from a panel whose only job is to say what
+   is being measured RIGHT NOW. Nothing is being measured, so nothing is shown. */
+function stopFocus(){
+if(ftimer)clearInterval(ftimer);ftimer=null;
+document.getElementById('focusBox').innerHTML='';
+document.getElementById('focusCard').style.display='none';
+}
+function pollFocus(){
+fetch('/focus').then(function(r){return r.json();}).then(function(f){
+var box=document.getElementById('focusBox');
+if(f.p){
+// Unmistakable, so "no numbers on screen" never has to be read as "maybe I
+// missed one".
+box.innerHTML="<span style='color:#f0c040;font-size:1.6em;font-weight:700'>\u23f8 PAUSED</span>";
+lastSeq=f.seq;applyPaused(true);return;}
+applyPaused(false);
+/* Empty panel during a sweep reads as a crash. Say what is happening.
+   `preparing` is set by the 1 Hz /status poll — /focus does not know the phase. */
+if(!f.on){box.innerHTML=(preparing&&settleLeft>0)
+?"<span style='color:#f0c040;font-size:1.15em'>Cameras settling after exposure change<br><span style='color:#8fae8f;font-size:.85em'>"+Math.ceil(settleLeft/1000)
++" s \u2014 nothing is measured</span></span>"
+:preparing
+?"<span style='color:#90ee90;font-size:1.15em'>Preparing the system<br><span style='color:#8fae8f;font-size:.85em'>please wait\u2026</span></span>"
+:'';return;}
+if(f.seq===lastSeq)return;
+if(lastSeq>=0&&f.seq>lastSeq+1)winMissed+=f.seq-lastSeq-1;
+lastSeq=f.seq;winSeen++;
+var h='';
+for(var i=0;i<f.n.length;i++)h+='<span class="numBig">'+f.n[i]+'</span>';
+for(var i=0;i<f.e.length;i++)h+='<span class="numBig euro">'+f.e[i]+'</span>';
+box.innerHTML=h;
+}).catch(function(){});
+}
+/* Session-relative row: shown through scoring and pass alike. */
+function updateStats2(d){
+var s2=document.getElementById('stats2');
+if(d.unlimited&&(d.state==='running'||d.completed>0)){s2.style.display='';
+document.getElementById('sRound').textContent=(d.round||1)+(d.round_total>0?' \u00b7 '+d.round_total:'');
+document.getElementById('sTotal').textContent=(d.completed||0);
+document.getElementById('sTotTime').textContent=fmt(d.elapsed_ms);
+}else s2.style.display='none';}
+/* The scoring's Numbers / Progress / Time-ETA, round-relative like the
+   measurement's. Pace is this scoring's own (elapsed since scoring_start_ms
+   over the runs done), so the mid-scoring sweep is in it, as a sweep is in
+   the pass's pace. */
+function updateScoreStats(d){
+var el=document.getElementById('scStats');
+if(!(d.scoring_total>0)){el.style.display='none';return;}
+el.style.display='';
+var dn=d.scoring_done||0,tt=d.scoring_total;
+document.getElementById('sScDone').textContent=dn+'/'+tt;
+document.getElementById('sScPct').textContent=Math.round(dn*100/tt)+'%';
+var ms=(d.elapsed_ms>(d.scoring_start_ms||0))?(d.elapsed_ms-(d.scoring_start_ms||0)):0;
+var eta='-';
+if(dn>0&&tt>dn)eta=fmtEta(Math.round(ms/dn*(tt-dn)));
+else if(dn>=tt)eta='\u2714';
+document.getElementById('sScTime').textContent=fmt(ms)+' / '+eta;}
+function poll(){
+fetch('/status').then(function(r){return r.json();}).then(function(d){
+lastSlowMbit=slowMbit(d)||lastSlowMbit;
+updatePoolBadge(d);updateParamBadge(d);paintFormula(d);
+updateFocusInfo(d);
+evPoll(d);
+preparing=(d.state==='running'&&d.phase==='calibrating');
+settleLeft=d.settle_left_ms||0;
+// Calibration is the first thing a loop does and nothing is on screen for it.
+// Say so, or a 30 s pause at the top of every loop looks like a stall.
+// Only on the transition, so it cannot wipe 'Aborting...'.
+var calNow=(d.phase==='calibrating')?(settleLeft>0?'s':'c'):'';
+if(calNow!==calShown){calShown=calNow;
+document.getElementById('msg').textContent=calNow==='s'
+?'\u23f3 Cameras settling after an exposure change \u2014 '
++Math.round({{CAL_SETTLE_AFTER_MS}}/1000)+' s, nothing is measured':calNow==='c'?'\uD83D\uDD27 Calibrating cameras \u2014 exposure sweep, '+Math.round((d.cal_budget_ms||0)/1000)+' s':'';}
+var stDone=d.state==='done'||d.state==='aborted';
+var scorePct=d.scoring_total>0?Math.round(d.scoring_done*100/d.scoring_total):0;
+document.getElementById('pfScore').style.width=scorePct+'%';
+document.getElementById('sScoreDone').textContent=d.scoring_done||0;
+setScoreTotal(d);
+if(d.scoring_total>0&&d.scoring_done>=d.scoring_total)
+document.getElementById('scoreCheck').innerHTML=" <span style='color:#90ee90;font-size:1.1em'>&#10004;</span>";
+else document.getElementById('scoreCheck').innerHTML='';
+updateScoreStats(d);
+/* Camera-sweep progress. Estimated against the LAST sweep's measured duration,
+   not the budget: the budget is a cap while a sweep actually finishes sooner,
+   so a budget-based bar would visibly stall. Falls back to the budget on the
+   first loop. Idle between sweeps: bar at 100% once a sweep has completed. */
+var ca=document.getElementById('calArea'),pc=document.getElementById('pfCal');
+if(d.phase==='calibrating'){ca.style.opacity='1';
+pc.style.background='linear-gradient(90deg,#a08030,#f0c040)';}
+if(d.phase==='calibrating'&&settleLeft>0){
+var tot={{CAL_SETTLE_AFTER_MS}};
+document.getElementById('calTitle').innerHTML='\u23f3 Settling after exposure change \u2014 whole array waits';
+document.getElementById('pfCal').style.width=
+Math.max(0,Math.min(100,Math.round((tot-settleLeft)*100/tot)))+'%';
+document.getElementById('calCount').textContent=Math.ceil(settleLeft/1000)+' s left';
+document.getElementById('calCheck').innerHTML='';
+}else if(d.phase==='calibrating'){
+var est=(d.cal_ms>0?d.cal_ms:(d.cal_budget_ms||{{CAL_BUDGET_DEFAULT_MS}}));
+var el=d.cal_elapsed_ms||0;
+var left=Math.max(0,Math.round((est-el)/1000));
+document.getElementById('calTitle').innerHTML='\uD83D\uDD27 Camera calibration \u2014 exposure sweep';
+document.getElementById('pfCal').style.width=
+Math.max(0,Math.min(100,Math.round(el*100/est)))+'%';
+document.getElementById('calCount').textContent=
+left>0?left+' s left':'finishing\u2026';
+document.getElementById('calCheck').innerHTML='';
+}else if(d.cal_did_sweep||d.cal_ms>0){
+/* Finished sweep: greyed out, so it never reads as running beside the
+   scoring bar. */
+ca.style.opacity='.45';pc.style.background='#6a7a6a';
+document.getElementById('calTitle').innerHTML='\uD83D\uDD27 Camera calibration \u2014 idle';
+pc.style.width='100%';
+document.getElementById('calCount').textContent='last sweep done'
++(d.cal_ms>0?' ('+(d.cal_ms/1000).toFixed(1)+' s)':'');
+document.getElementById('calCheck').innerHTML='';
+}else{
+ca.style.opacity='.45';
+document.getElementById('pfCal').style.width='0%';
+document.getElementById('calCount').textContent='-';
+document.getElementById('calCheck').innerHTML='';
+}
+/* The measurement bar's 100 % is the WHOLE combination space — the v3
+   progress contract. During a mid-pass sweep the phase leaves 'measuring'
+   but the bar and counters keep their values: the pass is parked, not reset. */
+// Scoring-only (Runs 0) never runs a pass, so the measurement bar stays hidden.
+if((d.phase==='measuring'||stDone||(d.completed>0))&&d.runs_cap!==0){
+document.getElementById('measArea').style.display='';
+if(!stDone)document.getElementById('measCheck').innerHTML='';
+var rd=roundDone(d),rt=roundTotal(d);
+var pct=rt>0?Math.round(rd*100/rt):0;
+document.getElementById('pf').style.width=pct+'%';
+document.getElementById('sDone').textContent=rd+'/'+rt;
+document.getElementById('sPct').textContent=pct+'%';
+/* Round-relative, so it belongs beside the round's items, percentage and ETA.
+   round_start_ms rides on the same clock as elapsed_ms, so paused time is
+   already out of the difference. A device on older firmware does not send it
+   and falls back to the session clock rather than showing a wrong small
+   number. */
+var rms=(d.unlimited&&d.round_start_ms>0&&d.elapsed_ms>d.round_start_ms)
+?(d.elapsed_ms-d.round_start_ms):d.elapsed_ms;
+var etaTxt='-';
+if(d.completed>0&&d.elapsed_ms>0&&rt>rd){
+var msPer=d.elapsed_ms/((d.scoring_done||0)+d.completed);
+etaTxt=fmtEta(Math.round(msPer*(rt-rd)));
+}
+document.getElementById('sTime').textContent=fmt(rms)+' / '+etaTxt;
+showSlaveBadge(d);
+}
+updateStats2(d);
+/* Every phase shows the results card: while numbers are scored it carries
+   the scoring table, the node table and the boards, as the pass does. */
+if(d.state==='running')showResults(d);
+if(d.state==='done'||d.state==='aborted'){
+clearInterval(timer);stopFocus();
+showRunBtns(false);
+document.getElementById('measCheck').innerHTML=" <span style='color:#90ee90;font-size:1.1em'>&#10004;</span>";
+document.getElementById('runsRow').style.display='grid';
+var done=d.state==='done';
+document.getElementById('msg').textContent=
+done?'✅ Done! ('+fmt(d.elapsed_ms)+')'
+:(d.runs_cap===0?'\u23f9 Scoring stopped'+ranTxt(d)+' \u2014 number ranking:'
+:'⚠️ Aborted after '+d.completed+' items'+ranTxt(d)+' — partial results:');
+showResults(d);
+}
+}).catch(function(){});
+}
+/* Live window readout: measured lit window (focus_win_ms, set by the slowest
+   node), measured gap, and how many windows the UI missed (must stay 0). */
+function updateFocusInfo(d){
+/* Also hidden whenever nothing is being measured. This runs on every /status
+   poll, so without the state test it re-showed the card immediately after
+   stopFocus() hid it — including on a page load against an already-finished
+   session, where the panel would reappear with no run behind it. */
+if(d.state!=='running'){
+document.getElementById('focusCard').style.display='none';return;}
+document.getElementById('focusCard').style.display='block';
+var s='window '+(d.focus_win_ms||0).toFixed(0)+' ms \u00b7 gap '
++(d.focus_gap_ms||0).toFixed(0)+' ms \u00b7 windows '+winSeen
++' \u00b7 missed '+winMissed+(winMissed?' \u26a0':' \u2713');
+if(d.paused_ms>0)s+=' \u00b7 paused '+fmt(d.paused_ms)+' (excluded)';
+document.getElementById('focusInfo').textContent=s;
+}
+function showResults(d){
+var isEuro=d.mode==='euro';
+var sl=document.getElementById('sigLine');
+/* Pass health is the GCP primary endpoint; ranking is secondary. */
+var ph='';
+/* While numbers are scored the card describes the scoring: its health line is
+   the last closed scoring pass's own channel σ (what that pass's keys divide
+   by), the twin of the pass line below. */
+/* View: by default the running phase decides — scoring shows the
+   numbers, everything else the items. The button over the table overrides it
+   until the phase changes; it is offered only when both views have data. */
+var live=(d.state==='running'&&d.scoring_pass>0);
+if(live!==lastLive){VIEW=null;lastLive=live;}
+var hasNums=(d.scoring_total>0),hasItems=(d.completed>0)||(d.top&&d.top.length>0);
+if(!(hasNums&&hasItems))VIEW=null;
+SCM=(VIEW===null)?live:(VIEW==='num');
+var vb=document.getElementById('viewBtn');
+if(hasNums&&hasItems){vb.style.display='';
+vb.textContent=SCM?'\u21c4 measurement results':'\u21c4 number scoring';}
+else vb.style.display='none';
+if(SCM){
+ph=(d.score_span_n>0)
+?((live?'scoring pass '+(d.scoring_pass>1?d.scoring_pass-1:d.scoring_pass)+' closed':'scoring done \u00b7 last pass')
++' \u00b7 \u03c3 z '+(d.score_sig_z||0).toFixed(3)
++' \u00b7 numbers '+d.score_span_n)
+:(live?'scoring pass '+d.scoring_pass+' open \u2014 its centre and \u03c3 exist once it closes':'');
+}else if((d.pass_n_valid||0)>0){
+ph='pass mean '+(d.pass_mean||0).toFixed(3)
++' \u00b7 \u03c3 '+(d.pass_sigma||0).toFixed(3)
++' \u00b7 \u03a3z\u00b2/n '+((d.pass_chi2||0)/(d.pass_n_valid||1)).toFixed(3)
++' \u00b7 Stouffer '+(d.pass_stouffer||0).toFixed(2)
++' \u00b7 v_eff '+(d.v_eff||1).toFixed(3)
++' \u00b7 ranked '+(d.pass_n_valid||0)
++((d.pass_n_excl>0)?(' \u00b7 excl '+d.pass_n_excl):'')
++((d.pass_n_void>0)?(' \u00b7 void '+d.pass_n_void):'');
+}
+sl.innerHTML=ph||'';
+var s2='';
+// Carried into the results line because the Focus card — where these normally
+// live — is hidden once the session ends. `missed` is a gate, not a curiosity:
+// a skipped window credits an effect to the wrong combination, so it has to
+// survive the panel it was displayed in.
+if(winSeen>0)s2+=' \u00b7 windows '+winSeen+' \u00b7 missed '+winMissed
++(winMissed?' \u26a0':' \u2713');
+if(d.paused_ms>0)s2+=' \u00b7 paused '+fmt(d.paused_ms)+' (excluded from elapsed)';
+// The WORST pair, not an average: the sqrt(n) gain fails if ANY pair
+// correlates, so five clean pairs must not dilute one bad one.
+if(d.pair_n>1){
+var rz=Math.abs(d.pair_r)*Math.sqrt(d.pair_n);
+s2+=(s2?' \u00b7 ':'')+'worst pair r = '+d.pair_r.toFixed(3)
++' (n'+d.pair_i+'\u2013n'+d.pair_j+' of '+d.pair_count+' pairs)'
++(rz>{{PAIR_FLAG_T}}?' \u26a0 correlated':' ok');}
+if(s2)sl.innerHTML+=(sl.innerHTML?'<br>':'')+s2;
+// Per-node camera health is fetched directly from each node while measuring.
+// The master must not send UDP diagnostic probes mid-run: doing so could race a
+// measurement reply. Browser reads keep the measurement transport untouched.
+function refreshNodeHealth(d){
+if(d.state!=='running'||!d.nodes||Date.now()-nodeHealthAt<2000)return;
+nodeHealthAt=Date.now();
+for(var i=0;i<d.nodes.length;i++){(function(N,i){
+var u=i===0?'/diagjson':'http://'+N.ip+'/diag';
+fetch(u).then(function(r){return r.json();}).then(function(x){var c=x.cam||{};
+var sg=document.getElementById('nodeSig'+i),mb=document.getElementById('nodeMbit'+i);
+if(c.raw_sigma>0){nodeHealth[i]=nodeHealth[i]||{};nodeHealth[i].sigma=c.raw_sigma;if(sg)sg.textContent=c.raw_sigma.toFixed(3);}
+else if(c.sigma>0){nodeHealth[i]=nodeHealth[i]||{};nodeHealth[i].sigma=c.sigma;if(sg)sg.textContent=c.sigma.toFixed(3);}
+/* Same rule as the table it overwrites: consumption first, production only
+   as a parenthesised fallback for a node too old to report it. */
+/* Cache them SEPARATELY. One merged number cannot be rendered later:
+   a consumption rate prints bare, a production fallback in brackets,
+   and a cache that forgot which one it holds cannot tell them apart. */
+nodeHealth[i]=nodeHealth[i]||{};
+if(c.consume_mbit_s>0)nodeHealth[i].cons=c.consume_mbit_s;
+if(c.mbit_s>0)nodeHealth[i].prod=c.mbit_s;
+if(mb)mb.title=mbitTitle(nodeHealth[i],N,d);
+}).catch(function(){});})(d.nodes[i],i);}
+}
+// Per-node row: session mean Z + p, camera sigma, rate, stalls, lost. The
+// combined z averages node differences away, so each arm has to be visible.
+if(d.nodes&&d.nodes.length){
+var s3='<table style="width:100%;font-size:.82em;margin-top:6px">'
+/* Every header carries its own definition. Nobody keeps nine of these in
+   their head, and a column whose meaning has to be looked up in CLAUDE.md is
+   a column that gets misread. */
++'<tr style="color:#90ee90">'
++'<th align=left title="board and discovery address. Column order is DISCOVERY order and changes between sessions">node</th>'
++'<th align=left title="session mean of this node\u2019s RAW per-run z. Uncentred \u2014 a constant offset is normal, from the exposure rung. Not a result">Z</th>'
++'<th align=left title="per-mini-run camera \u03c3 this block. Soft-down trips on this vs the peers">cam \u03c3</th>'
++'<th align=left title="bits that actually entered this node\u2019s z, per second of session time: windows answered \u00d7 segments \u00d7 {{GCP_SEGMENT_BITS}} bits / elapsed. Gaps, flushes, sweeps and scoring overhead all count as time. Hover a cell for the reading and extraction rates">Mbit/s</th>'
++'<th align=left title="exposure this block\u2019s sweep chose. ! = nothing certified, previous setting kept. Different rungs per node are normal">exp</th>'
++'<th align=left title="frame pairs the sensor failed to deliver. Non-zero = check the hardware">stalls</th>'
++'<th align=left title="runs this node missed. Each costs that run\u2019s share of the combine, not the session">lost</th>'
++'<th align=left title="P4 DIE temperature. SoC die, NOT the OV5647. Blank = not reported">T \u00b0C</th>'
++'</tr>';
+/* Rows in NAME order (master, slave0, slave1, ...), not discovery order. `i`
+   stays the discovery index: nodeHealth[] and the nodeSig ids are keyed on it. */
+var ord=[];for(var q=0;q<d.nodes.length;q++)ord.push(q);
+var nkey=function(q){var p=d.nodes[q].ip;p=(p&&p!=='self')?p:location.hostname;
+var n=NODE_NAMES[p]||(q===0?'master':'');return n==='master'?'0':n?'1'+n:'2'+p;};
+ord.sort(function(a,b){var x=nkey(a),y=nkey(b);return x<y?-1:(x>y?1:0);});
+for(var oi=0;oi<ord.length;oi++){var i=ord[oi],N=d.nodes[i],H=nodeHealth[i]||{};
+// The master reports ip:"self" (it has no idea what address the client used to
+// reach it), so take the address this page was served from -- which IS the
+// master's, by construction. Keeps the list symmetric: every row names a host.
+var ipTxt=(N.ip&&N.ip!=='self')?N.ip:location.hostname;
+/* ⚠ NAME FROM THE ADDRESS, NEVER FROM THE ROW INDEX. The array position is
+   DISCOVERY ORDER (reply arrival) and changes between sessions, so 'slave'+i
+   silently relabels the boxes the day two of them race. /diag names from the
+   address (see NAMES there); this is the same table, because the operator has
+   to walk to a physical box. */
+var nm=NODE_NAMES[ipTxt]||(i===0?'master':'unnamed');
+nm+=(ipTxt?' '+ipTxt:'');
+// A camera fault is named, not merely reflected in a shrunken node count: the
+// operator has to know WHICH node died and that it was rebooted.
+var st=N.cam_fault?' \u26a0 CAMERA FAULT \u2013 rebooted'+(N.reboots>1?' x'+N.reboots:'')
+:(N.soft_down?' \u26a0 soft-down (\u03c3 excursion)':(N.ok?'':' \u26a0 dropped'));
+// Each node calibrates its own camera and they WILL differ — different physical
+// sensors, which is why one measured cleaner than the other at identical
+// settings. So the setting is shown per node; '!' marks a node that
+// certified nothing and kept its previous setting.
+var ex='\u2013';
+if(N.cam_exp>0)ex=N.cam_exp+(N.cam_cal?'':'!');
+/* Z = session mean of this node's raw per-run z. Offset from the rung;
+   centring removes it. No p-value: with n in the thousands every offset
+   prints as 0 and looks like a result. */
+var zn=N.z_n||0,zm=(zn>0)?N.z:0;
+var zTxt=(zn>0)?zm.toFixed(4):'\u2013';
+s3+='<tr style="opacity:'+(N.ok?1:.55)+'"><td>'+nm+st+'</td>'
++'<td title="mean raw z over '+zn+' runs">'+zTxt+'</td>'
++'<td id="nodeSig'+i+'">'+(H.sigma>0?H.sigma.toFixed(3):(N.cam_rsig>0?N.cam_rsig.toFixed(3):(N.sigma>0?N.sigma.toFixed(3):'\u2013')))+'</td>'
+/* ⚠ CONSUMPTION, not production. cam_mbit is what extraction wrote into the
+   ring, including everything the ring then threw away when the consumer is
+   slower and the ring overflows, which says nothing about device performance.
+   cam_cons_mbit is bits a measurement actually READ per second of reading.
+   Parenthesised production rate only when a node is too old to report the new
+   field. */
++'<td id="nodeMbit'+i+'" title="'+mbitTitle(H,N,d)+'">'
++mbitTxt(H,N,d)+'</td>'
++'<td title="exposure chosen by this loop\u2019s calibration">'+ex+'</td>'
++'<td>'+(N.cam_stalls>0?'\u26a0 '+N.cam_stalls:'0')+'</td>'
++'<td>'+(N.lost>0?'\u26a0 '+N.lost:'0')+'</td>'
++'<td title="P4 DIE temperature, not the OV5647">'+(N.die_temp==null?'\u2013':N.die_temp.toFixed(1))+'</td></tr>';}
+s3+='</table>';
+// The fault string is the primary channel: there is no substitute source, so a
+// camera failure ends that node's participation and the operator must see why.
+if(d.fault)s3='<div style="color:#ff9c6e;font-weight:600;margin:4px 0">\u26a0 '+d.fault+'</div>'+s3;
+// A drop with no fault string is the ambiguous case: the node simply stopped
+// answering. Say which side the master's own link was on at that moment, or
+// the operator is left holding a router log against a guess.
+if(d.drop_node>=0){
+/* Same rule: resolve through the address, never the index. */
+var dnIp=(d.nodes&&d.nodes[d.drop_node])?d.nodes[d.drop_node].ip:'';
+if(dnIp==='self')dnIp=location.hostname;
+var dn=(NODE_NAMES[dnIp]||(d.drop_node===0?'master':'unnamed'))
++(dnIp?' '+dnIp:'');
+var ago=Math.max(0,((d.uptime_ms||0)-d.drop_uptime_ms)/1000);
+var side=d.drop_eth_up?'master link was UP \u2013 peer or LAN side'
+:'master link was DOWN \u2013 this board or its cable';
+if(d.drop_eth_downs>0)side+=', '+d.drop_eth_downs+' link drop(s) by then';
+s3+='<div style="color:#ffd479;margin:4px 0">first drop: '+dn+', '
++ago.toFixed(0)+' s ago \u00b7 '+side+'</div>';}
+sl.innerHTML+=(sl.innerHTML?'<br>':'')+s3;}
+refreshNodeHealth(d);
+// Transport health. UDP can drop where the UART could
+// not, so the gate is a counted "zero lost triggers", not an impression that it
+// felt reliable. Stale replies are answers that arrived after we stopped
+// waiting — dropped by sequence number, never mixed into a z.
+if(d.nodes_total>1){
+var nl=d.net_lost||0;
+var s5='link: UDP \u00b7 lost triggers '+nl+(nl?' \u26a0':' \u2713')
++' \u00b7 resends '+(d.net_retries||0)+' \u00b7 missed commands '+(d.net_missed||0)+' \u00b7 stale replies '+(d.net_stale||0);
+sl.innerHTML+='<br>'+s5;}
+// Cross-block drift. v3 publishes raw z, so a trend across blocks lands
+// directly in the numbers — this line is the first thing to read on a v3
+// session, which is why it sits on the results screen and not only in /loops.
+if(d.loops_done>1){
+var sgn=d.drift_slope>=0?'+':'';
+// 6 blocks, not 3: at 3 the regression has one degree of freedom and |t|>3
+// fires on noise. DRIFT_MIN_LOOPS.
+var d4=d.loops_done<6?'':(' \u00b7 drift '+sgn+d.drift_slope.toFixed(4)+' z/block (t = '
++d.drift_t.toFixed(1)+(Math.abs(d.drift_t)>{{DRIFT_FLAG_T}}?' \u26a0 drifting)':' ok)'));
+var s4='offset '+d.off_first.toFixed(3)+' \u2192 '+d.off_last.toFixed(3)+' z/run'+d4
++' \u00b7 \u03c3 '+d.sigma_lo.toFixed(3)+'\u2013'+d.sigma_hi.toFixed(3)
++' over '+d.loops_done+' blocks'
++" \u00b7 <a href='/loops' target='_blank' style='color:#90ee90'>table</a>";
+sl.innerHTML+='<br>'+s4;}
+document.getElementById('resCard').style.display='block';
+document.getElementById('nodeCard').style.display='block';
+if(SCM){LD=d;document.getElementById('resSub').textContent='';fetchScore();showWsig(d);showTrip(d);return;}
+if(!d.top||d.top.length===0){
+document.getElementById('resTitle').innerHTML='\uD83C\uDFC6 Top 10';
+document.getElementById('resHead').innerHTML='';
+document.getElementById('resBody').innerHTML=
+'<tr><td style="color:#d0b0b0;padding:10px">No items measured yet.</td></tr>';
+document.getElementById('resCardWsig').style.display='none';
+document.getElementById('resCardTrip').style.display='none';
+return;}
+// Z* IS the ranking key (block-σ units) and the cell prints it as it
+// stands — there is no session moment of the key to rescale it with.
+// The Top-10 is built by renderExtremeTables() from the master's ten on the
+// clicked column (/extremes?sort=); d.top is the fallback until the first
+// /extremes lands.
+LD=d;
+fetchExtremes();
+showWsig(d);
+showTrip(d);
+}
+// One column of numbers: Z*, the ranking key in block-σ units. Z and
+// uncorrected p live in the hover text built below.
+/* ⚠ The cell has TWO sources and they refresh at different rates: the
+   /status poll re-renders the whole table every second, while the per-node
+   /diag poll fills nodeHealth far more slowly. Reading only /status made the
+   cell blink between a value and a dash once a second, because
+   cam_cons_mbit is 0 between block boundaries -- the D: reply that carries
+   it is only fetched when a block closes. So the cache wins, /status is the
+   fallback, and neither may be read alone. Same rule the sigma cell follows.
+   Consumption prints bare, production in brackets: a node too old to report
+   consumption still shows something, and it stays visibly a different
+   quantity. */
+/* The cell is the USED rate — bits that entered this node's z per
+   second of session time (z_n windows × mean segments × 224 bits / elapsed_ms;
+   the mean weights srun_segs and run_segs by the session's scoring and pass
+   window counts win_score / win_pass). The
+   reading rate (consumption while a window reads) and the extraction rate
+   (everything the sensor produced, most of it dropped in the gaps) move to the
+   hover text. */
+function usedMbit(N,d){
+var n=(N&&N.z_n)||0;if(!d||!(n>0)||!(d.elapsed_ms>0)||!(d.run_segs>0))return 0;
+var ws=d.win_score||0,wp=d.win_pass||0,sg=d.srun_segs||d.run_segs;
+var seg=(ws+wp>0)?(ws*sg+wp*d.run_segs)/(ws+wp):d.run_segs;
+return n*seg*{{GCP_SEGMENT_BITS}}/(d.elapsed_ms/1000)/1e6;}
+function mbitTxt(H,N,d){
+var u=usedMbit(N,d);return u>0?u.toFixed(2):'\u2013';}
+function mbitTitle(H,N,d){
+H=H||{};N=N||{};
+var c=(H.cons>0)?H.cons:(N.cam_cons_mbit>0?N.cam_cons_mbit:0);
+var p=(H.prod>0)?H.prod:(N.cam_mbit>0?N.cam_mbit:0);
+return 'used: bits entering z per second of session time'
++(c>0?' \u00b7 reading '+c.toFixed(2)+' Mbit/s while a window reads':'')
++(p>0?' \u00b7 extraction '+p.toFixed(2)+' Mbit/s (sensor output, mostly dropped in the gaps)':'');}
+/* ── Sortable Top-10 over the extremes set  ──────────────
+   The table is the ten held rows that rank best on the clicked column
+   (/extremes?sort=&dir=, chosen on the master). A second click flips the
+   direction (largest-first <-> smallest-first), shown by the arrow. Rows held
+   = what compaction kept (largest Z*) plus the open round; the sort
+   never changes that archive or the pool. */
+var EX=[],SORTK='key',SORTD=-1,LD=null;
+/* The scoring table keeps its own sort: it opens on the running sum, the key
+   that picks the pool, and the item table keeps whatever the operator chose. */
+var SC=[],SCM=false,SSK='sum',SSD=-1,lastSc=0,VIEW=null,lastLive=null;
+function toggleView(){VIEW=SCM?'item':'num';lastEx=0;lastSc=0;if(LD)showResults(LD);}
+function colVal(r,k){var v;
+if(k==='key')v=r.key;
+/* No closed pass, no sum: the row sorts last and prints a dash. */
+else if(k==='sum')v=r.passes>0?r.sum:null;
+else if(k==='z_ctr')v=(r.z_ctr===undefined||r.z_ctr===null)?r.z:r.z_ctr;
+else if(k==='disp')v=r.disp;
+else if(k==='ser')v=r.ser;
+else if(k==='mau')v=r.mau;
+else if(k==='byt')v=r.byt;
+else if(k==='sync')v=r.sync;
+else v=r.nsd;
+return (v===undefined||v===null||v!==v)?null:v;}
+/* Scoring table only. Z* and Σ Z* compare |value|; the cell still prints the
+   sign. ▾ (SSD<0) is the larger magnitude, ▴ the smaller. Every other column
+   stays signed. */
+function scCmp(a,b){var x=colVal(a,SSK),y=colVal(b,SSK);
+if(x===null&&y===null)return 0;if(x===null)return 1;if(y===null)return -1;
+if(SSK==='key'||SSK==='sum'){x=Math.abs(x);y=Math.abs(y);}
+return SSD<0?y-x:x-y;}
+/* Visible under the Top-10 while that table is ordered on Z* (≥ 0).
+   lo = smallest first. */
+function absRankNote(sum,lo){
+return (sum?'Ranked by \u03a3 Z*':'Ranked by Z*')
++(lo?', smallest first \u2014 the most ordinary items.'
+:' \u2014 the most unusual items first.');}
+function exArrow(k){var K=SCM?SSK:SORTK,D=SCM?SSD:SORTD;
+if(K!==k)return ' <span style="color:#667">\u21c5</span>';
+return D<0?' \u25be':' \u25b4';}
+function sortBy(k){
+if(SCM){if(SSK===k)SSD=-SSD;else{SSK=k;SSD=-1;}renderScoreTable();return;}
+if(SORTK===k)SORTD=-SORTD;else{SORTK=k;SORTD=-1;}fetchExtremes();}
+/* The scoring table: every number of this round's scoring, its latest
+   measurement and the running sum (/extremes?score=1). 5 s like /extremes —
+   the same HTTP task shares the consumer core. */
+function fetchScore(){
+var now=Date.now();
+if(now-lastSc<5000){renderScoreTable();return;}
+lastSc=now;
+fetch('/extremes?score=1').then(function(r){return r.json();}).then(function(x){
+SC=(x&&x.extremes)?x.extremes:[];renderScoreTable();}).catch(function(){});}
+function renderScoreTable(){
+if(!LD)return;var d=LD,isEuro=d.mode==='euro';
+var s=SC.slice().sort(scCmp);
+/* Pool members: the numbers the device picked from the sums so far.
+   Marked by membership, not by position, so any sort shows them. The table
+   runs at least 10 rows and far enough to show every one of them. */
+var pool={};(d.pool_main||[]).forEach(function(x){pool['m'+x.n]=1;});
+(d.pool_euro||[]).forEach(function(x){pool['e'+x.n]=1;});
+var last=-1;for(var i=0;i<s.length;i++)if(pool[(s[i].euro&&s[i].euro.length?'e':'m')+s[i].run])last=i;
+var top=s.slice(0,Math.max(10,last+1));
+/* Until a pass has closed no number has a sum or a key: the rows stand in
+   number order and the title claims no ranking. */
+var ranked=s.some(function(r){return r.passes>0;});
+document.getElementById('resTitle').innerHTML=
+(ranked?'\uD83C\uDFC6 Top '+top.length+' of '+SC.length:SC.length+' numbers measured, not ranked until the pass closes')+' \u2014 scoring '
++(d.scoring_pass>0?scoreSect(d)+'pass '+d.scoring_pass+((d.runs_cap===0&&d.scoring_passes===0)?'':'/'+(d.scoring_passes||{{SCORE_PASSES_DEFAULT}})):'done, round '+(d.round||1))
++' \u00b7 pool: largest \u03a3 Z*';
+var byAbs=SSK==='key'||SSK==='sum';
+document.getElementById('resSub').textContent=(byAbs&&ranked)?absRankNote(SSK!=='key',SSD>0):'';
+renderRunTable('resHead','resBody',top,isEuro,d,zW(d),{pool:pool});
+if(!top.length)document.getElementById('resBody').innerHTML=
+'<tr><td colspan="13" style="color:#d0b0b0;padding:10px">No number scored yet.</td></tr>';}
+/* /extremes ranks every held row on the MASTER's HTTP task, which shares the
+   consumer core with the GCP consumer — fetching it every 1 s stole
+   extraction CPU from the master alone and lowered its mbit/s. So: a 5 s
+   poll, and a header click fetches at once but never sooner than 1 s after the
+   last fetch (a burst of clicks costs one scan per second at most; the
+   1 s /status tick picks up a deferred one). The master picks and orders the
+   ten on the clicked column and direction (?sort=&dir=), so the page shows
+   them as they come. Each reply carries the sort it was asked for (EXK); one
+   that no longer matches the selection is dropped, so a slow poll cannot
+   overwrite the reply to a later click. */
+var lastEx=0,EXH=0,EXK='',EXF=false;
+var EXS={key:'key',z_ctr:'z',disp:'disp',nsd:'nsd',ser:'ser',mau:'mau',byt:'byt',sync:'sync'};
+function exKey(){return (EXS[SORTK]||'key')+'&dir='+(SORTD<0?'high':'low');}
+function fetchExtremes(){
+var now=Date.now(),k=exKey();
+if(now-lastEx<(k===EXK?5000:1000)){renderExtremeTables();return;}
+lastEx=now;
+fetch('/extremes?sort='+k).then(function(r){return r.json();}).then(function(x){
+if(k!==exKey())return;
+EX=(x&&x.extremes)?x.extremes:[];EXH=(x&&x.held)||0;EXK=k;EXF=true;
+renderExtremeTables();}).catch(function(){});}
+function renderExtremeTables(){
+if(!LD)return;var d=LD,isEuro=d.mode==='euro',st=zW(d);
+var lab={key:'Z*',z_ctr:'Z',disp:'Disp',nsd:'\u0394n',ser:'Ser',mau:'Mau',byt:'Byt',sync:'Sync'};
+var top,title;
+/* One table: the master's ten on the active sort. The other end is one
+   header click away (direction flips). Until the reply for a new sort lands
+   the old ten stay up under their OWN label; before the first reply ever,
+   /status top (largest Z*) stands in. A column no held row has a value in
+   yet says so instead of falling back. */
+var lk=EXK.split('&dir='),inv={key:'key',z:'z_ctr',disp:'disp',nsd:'nsd',ser:'ser',mau:'mau',byt:'byt',sync:'sync'};
+var rankAbs=true,col=null,lo=false;
+if(EXF){top=EX.slice(0,10);col=inv[lk[0]];lo=lk[1]==='low';rankAbs=(col==='key');
+title=' ('+(rankAbs?(lo?'smallest Z*':'largest Z*')
+:((lo?'lowest ':'highest ')+lab[col]))+')';}
+else{top=(d.top||[]).slice(0,10);title=' (largest Z*)';}
+document.getElementById('resTitle').innerHTML=
+'\uD83C\uDFC6 Top '+top.length+' of '+(EXF?EXH:(d.comparisons||top.length))
++(isEuro?' \u2014 Eurojackpot':' \u2014 6-of-49')+title;
+renderRunTable('resHead','resBody',top,isEuro,d,st);
+if(EXF&&!top.length)document.getElementById('resBody').innerHTML=
+'<tr><td colspan="13" style="color:#d0b0b0;padding:10px">No held item carries a '
++lab[inv[lk[0]]]+' value yet.</td></tr>';
+/* The pool being measured, e.g. "pool of round 3: 9 numbers". Items of
+   earlier rounds came from their own pools. */
+var poolTxt=(d.pool_used_n>0)
+?('pool of round '+d.pool_used_round+': '+d.pool_used_n+' numbers, largest \u03a3 Z*.'):'';
+var note=rankAbs?absRankNote(false,lo):'';
+document.getElementById('resSub').textContent=poolTxt&&note?poolTxt+' '+note:(poolTxt||note);}
+/* Items and scoring numbers: the same rows, one renderer. `opt` is set
+   for the scoring — the Item column becomes the running sum \u03a3 (the number
+   stands in Numbers / Bonus), a green # marks a pool member, and a row whose
+   pass is still open shows Z* as a dash with Z dimmed. */
+/* Copy button cell (last column of every table). The page is served over plain
+   http, where navigator.clipboard is undefined, so the textarea + execCommand
+   path is the one that actually runs; the async API is used when present. */
+function cpCell(nums,euro){
+var t=(nums||[]).concat(euro||[]).join(' ');
+return '<td class="cpc"><button class="cp" title="copy numbers" data-c="'+t+'" onclick="cpNums(this)">\u29c9</button></td>';}
+function cpNums(b){var t=b.getAttribute('data-c');
+function done(){b.textContent='\u2713';setTimeout(function(){b.textContent='\u29c9';},900);}
+function old(){var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';
+document.body.appendChild(a);a.select();try{document.execCommand('copy');done();}catch(e){}document.body.removeChild(a);}
+if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old();}
+function sumTip(){return '\u221an \u00b7 Z* over the passes: Z* formed from each channel\u2019s own signed sum \u00f7 \u221an, so sign flips cancel. The pool is the numbers with the largest value. Click to sort: \u25be larger, \u25b4 smaller. A green # marks a pool member.';}
+function zTip(){return (SCM?'Latest Z* of this number':'This item\u2019s Z*')
++', sorted: \u25be larger, \u25b4 smaller. '
++'Z* = \u221a of the weighted channels squared, z\u0394 and Sync with their sign (always \u2265 0), as the formula at the top of the page shows with the weights in force. No block \u03c3 yet gives 0. Click to sort.';}
+function renderRunTable(headId,bodyId,res,isEuro,d,st,opt){
+document.getElementById(headId).innerHTML=
+'<tr><th>#</th>'+(opt?'<th style="cursor:pointer" title="'+sumTip()+'" onclick="sortBy(\'sum\')">\u03a3 Z*'+exArrow('sum')+'</th>':'<th>Item/Round</th>')
++(st?'<th style="cursor:pointer" title="'+zTip()+'" onclick="sortBy(\'key\')">'+'Z*'+exArrow('key')+'</th>'
++'<th style="cursor:pointer" title="block-centred combined z. Click to sort the 50" onclick="sortBy(\'z_ctr\')">'+'Z'+exArrow('z_ctr')+'</th>'
+/* Disp: the dispersion of the bits inside the window, the cameras together. Enters Z* squared, only when +, when ?kdisp= is above 0. */
++'<th title="Did the cameras\u2019 ones come in bursts more on this item than on the others, together?\nEach camera cuts its window into pieces of 3200 bits and takes the spread of the ones-count over those pieces. That spread is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the ones-rate wandered inside the window more than usual\nlarge \u2212 = the bits were more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Disp enters Z* squared, only when +. Click to sort." style="cursor:pointer" onclick="sortBy(\'disp\')">'+'Disp'+exArrow('disp')+'</th>'
+/* Plain-language tooltip: the operator is the only reader of this cell, and the
+   column is worthless if its meaning has to be looked up. English like the rest
+   of the page. \\n inside a title
+   attribute wraps the tooltip -- same trick the per-row `det` title uses. */
++'<th title="Did the cameras agree?\nEach camera measures this item on its own. \u0394n is how far apart those values were, in each camera\u2019s own noise, pooled over Z, Mau, Ser, Disp and Byt.\naround 1.0 = ordinary spread, this is what pure chance looks like (\u00b10.1 with 10 cameras)\nbelow 0.8 = the cameras agreed far more closely than chance\nabove 1.2 = the cameras contradicted each other\n\u2014 = not computed yet (block still open) or too few cameras\nWhen its weight at the top is above 0, it enters Z* squared as a z: agreement (below 1) raises Z*, contradiction (above 1) lowers it. Click to sort." style="cursor:pointer" onclick="sortBy(\'nsd\')">'+'\u0394n'+exArrow('nsd')+'</th>'
+/* Ser: the serial order of the bits, the cameras together. Enters Z* squared when ?kser= is above 0. */
++'<th title="Did the cameras\u2019 bits repeat more on this item than on the others, together?\nEach camera counts how often a bit equals the bit 1, 2, 3 or 4 places before it. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras\u2019 bits repeated more than usual on this item\nlarge \u2212 = they alternated more than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Ser enters Z* squared, either sign. Click to sort." style="cursor:pointer" onclick="sortBy(\'ser\')">'+'Ser'+exArrow('ser')+'</th>'
+/* Mau: Maurer's universal test over this item's window. Enters Z* squared
+   when ?kmau= is above 0. Its Σ may still pick the pool. */
++'<th title="Were the camera bits of this item compressible?\nMaurer\u2019s universal test (NIST SP 800-22) over the bits of this item\u2019s own measuring window: how soon each 8-bit pattern comes back. Each camera against its own average, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge \u2212 = patterns came back sooner than usual (less entropy)\nlarge + = patterns came back later than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Mau enters Z* squared, only when \u2212. Click to sort." style="cursor:pointer" onclick="sortBy(\'mau\')">'+'Mau'+exArrow('mau')+'</th>'
+/* Byt: the byte frequencies of this item's window. Enters Z* squared when ?kbyt= is above 0. */
++'<th title="Were some byte values too frequent in the camera bits of this item?\nEach camera cuts its window into bytes and compares how often each of the 256 values came up with what its share of ones predicts. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the byte values were more uneven than usual on this item\nlarge \u2212 = more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Byt enters Z* squared, only when +. Click to sort." style="cursor:pointer" onclick="sortBy(\'byt\')">'+'Byt'+exArrow('byt')+'</th>'
+/* Sync: the cameras moving together inside the window. Enters Z* squared when ?ksync= is above 0. */
++'<th title="Did the cameras move together INSIDE the window of this item?\nEach camera cuts its window into 10 time slots, all starting at the same moment, and takes each slot\u2019s ones-rate against its own window. For every two cameras the slot values are multiplied and summed over the slots. That figure is taken against the block\u2019s own average, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras rose and fell together inside the window more than usual\nlarge \u2212 = they moved against each other more than usual\n\u2014 = block (scoring: pass) still open, or fewer than two cameras sent slots\nWhen its weight at the top is above 0, Sync enters Z* squared: + raises Z*, \u2212 lowers it. Click to sort." style="cursor:pointer" onclick="sortBy(\'sync\')">'+'Sync'+exArrow('sync')+'</th>':'')
++'<th>Numbers</th>'
++(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
+var tb=document.getElementById(bodyId);tb.innerHTML='';
+for(var i=0;i<res.length;i++){
+var r=res[i],nums='';
+for(var j=0;j<r.nums.length;j++)
+nums+='<span class="num">'+r.nums[j]+'</span>';
+var estr='';
+if(isEuro&&r.euro&&r.euro.length)
+for(var j=0;j<r.euro.length;j++)
+estr+='<span class="num euro">'+r.euro[j]+'</span>';
+var z=r.z,kk=(r.key===undefined?(r.z_ctr===undefined?z:r.z_ctr):r.key);
+var zs=(kk===null)?'\u2014':kk.toFixed(3);
+var itm=(d.unlimited&&r.round)?(r.run+'/'+r.round):r.run;
+var dim=(opt&&r.key===null)?' style="opacity:.55"':'';
+var inP=opt&&opt.pool[(r.euro&&r.euro.length?'e':'m')+r.run];
+if(opt)itm=r.passes>0?'<b title="over '+(r.sum_n===undefined?r.passes:r.sum_n)+' of '+r.passes+' closed passes">'+r.sum.toFixed(3)+'</b>'
+:'<span style="color:#9aa" title="no pass closed yet">\u2014</span>';
+var zTxt=(r.z_ctr===undefined||r.z_ctr===null)?z.toFixed(2):r.z_ctr.toFixed(2);
+var dispTxt=(r.disp===undefined||r.disp===null)?'\u2014':r.disp.toFixed(2);
+var dispCol=(r.disp===undefined||r.disp===null)?'#9aa':(Math.abs(r.disp)>3?'#ffd479':'');
+/* Node agreement (nsd). null until the item's block has been centred -- the
+   same wait z_ctr has -- so a dash is the honest cell, never 0. Pooled over
+   five channels its null σ is ≈ 0,1 at 10 nodes: dimmed above 1.2,
+   highlighted below 0.8. */
+var nsd=(r.nsd===undefined||r.nsd===null)?null:r.nsd;
+/* Δn plus, in parentheses, the node count it is taken over — k, the cameras
+   that entered this item's combine. A dash carries no count. */
+var nsdTxt=(nsd===null)?'\u2014':(nsd.toFixed(2)+' ('+(r.k===undefined?'?':r.k)+')');
+var nsdCol=(nsd===null)?'#9aa':(nsd<0.8?'#90ee90':(nsd>1.2?'#c09090':''));
+var serTxt=(r.ser===undefined||r.ser===null)?'\u2014':r.ser.toFixed(2);
+var serCol=(r.ser===undefined||r.ser===null)?'#9aa':(Math.abs(r.ser)>3?'#ffd479':'');
+var mauTxt=(r.mau===undefined||r.mau===null)?'\u2014':r.mau.toFixed(2);
+var mauCol=(r.mau===undefined||r.mau===null)?'#9aa':(Math.abs(r.mau)>3?'#ffd479':'');
+var bytTxt=(r.byt===undefined||r.byt===null)?'\u2014':r.byt.toFixed(2);
+var bytCol=(r.byt===undefined||r.byt===null)?'#9aa':(Math.abs(r.byt)>3?'#ffd479':'');
+var syncTxt=(r.sync===undefined||r.sync===null)?'\u2014':r.sync.toFixed(2);
+var syncCol=(r.sync===undefined||r.sync===null)?'#9aa':(Math.abs(r.sync)>3?'#ffd479':'');
+var det='Z '+zTxt
++' \u00b7 \u0394n '+nsdTxt+' (k '+(r.k===undefined?'?':r.k)+')';
+if(st)det+='\nZ ^'+(st.z==null?1:st.z).toFixed(2)+' \u00b7 \u0394n \u00d7'+(st.a||0).toFixed(2)
++' \u00b7 Mau \u00d7'+(st.b||0).toFixed(2)
++' \u00b7 Ser \u00d7'+(st.e||0).toFixed(2)+' \u00b7 Disp \u00d7'+(st.g||0).toFixed(2)+' \u00b7 Byt \u00d7'+(st.h||0).toFixed(2)
++' \u00b7 Sync \u00d7'+(st.y||0).toFixed(2);
+tb.innerHTML+='<tr><td'+(inP?' style="color:#90ee90;font-weight:700" title="in the pool"':'')+'>'+(i+1)+'</td><td>'+itm+'</td>'+(st?'<td title="'+det+'">'+zs+'</td>'
++'<td'+dim+'>'+zTxt+'</td><td'+(dispCol?' style="color:'+dispCol+'"':'')+'>'+dispTxt+'</td>'
++'<td'+(nsdCol?' style="color:'+nsdCol+'"':'')+'>'+nsdTxt+'</td>'
++'<td'+(serCol?' style="color:'+serCol+'"':'')+'>'+serTxt+'</td>'
++'<td'+(mauCol?' style="color:'+mauCol+'"':'')+'>'+mauTxt+'</td>'
++'<td'+(bytCol?' style="color:'+bytCol+'"':'')+'>'+bytTxt+'</td>'
++'<td'+(syncCol?' style="color:'+syncCol+'"':'')+'>'+syncTxt+'</td>':'')+'<td>'+nums+'</td>'+(isEuro?'<td>'+estr+'</td>':'')+cpCell(r.nums,isEuro?r.euro:null)+'</tr>';
+}
+}
+/* The camera-sigma jump board. Named by (item/round) plus the drawn
+   numbers -- the same identity the other two tables use, and copied into the
+   event when it happened, because results[] is compacted at every round
+   boundary and the row is long gone by the time anyone looks. That is the
+   whole reason this card exists rather than a third pass over results[].
+   
+   The node is named from the ADDRESS in this session's nodes[], never from
+   the stored index on its own: the board keeps a discovery-order index, and
+   that order changes between sessions (see NODE_NAMES_JS). Within the running
+   session the mapping is fixed, so the lookup is valid exactly here. */
+/* Jump-board row labels, shared by the card and Save's jumps CSV. A scoring
+   window has no item: it is named `scoring <X>/<round> pass <pass>`, X its
+   place in that pass's order; the number stands in the Numbers / Bonus column.
+   Continuous scoring (Runs 0, passes 0) scores one pass per round, so the round
+   IS the pass: `scoring <X> pass <round>` (spass is 1 there). The CSV has the
+   round in its own column, so wsigWhat() is the label without it: German
+   Excel reads an `index/round` cell such as 5/3 as a date. Time is
+   now − (uptime − t_ms), no RTC. */
+function wsigCont(d){return d.runs_cap===0&&d.scoring_passes===0;}
+function wsigWhat(d,e){return e.spass>0?'scoring '+(e.spos||'?')+' pass '+(wsigCont(d)?e.round:e.spass):e.index;}
+function wsigItem(d,e){if(!(d.unlimited&&e.round)||(e.spass>0&&wsigCont(d)))return wsigWhat(d,e);
+return e.spass>0?'scoring '+(e.spos||'?')+'/'+e.round+' pass '+e.spass:e.index+'/'+e.round;}
+function wsigWhen(d,e){if(!(e.t_ms>0&&d.uptime_ms>0))return '';
+var dt=new Date(Date.now()-(d.uptime_ms-e.t_ms));
+var z2=function(n){return (n<10?'0':'')+n;};
+return z2(dt.getDate())+'.'+z2(dt.getMonth()+1)+'. '+z2(dt.getHours())+':'+z2(dt.getMinutes());}
+/* The chip a node bound (/status nodes[].cam_sensor); empty = not reported. */
+function wsigCam(d,ix){var n=(d.nodes&&d.nodes[ix])?d.nodes[ix]:null;return (n&&n.cam_sensor)||'';}
+/* Card only: master -> m, slaveN -> sN. The CSV keeps the full name. */
+function wsigShort(d,ix){var n=wsigNode(d,ix);return n==='master'?'m':n.replace(/^slave/,'s');}
+function wsigNode(d,ix){
+var n=(d.nodes&&d.nodes[ix])?d.nodes[ix]:null;
+var ip=n?(n.ip==='self'?'192.168.178.100':n.ip):'';
+return NODE_NAMES[ip]||(ix===0?'master':'unnamed');}
+/* A trip is a property of a BLOCK -- sigma is the spread over that round's
+   ?maxruns= items and does not exist until the block closes -- so this does
+   not name "the measurement that tripped it". It names the measurements that
+   carried the spread, captured at block close because one round later
+   compaction has taken the rows. */
+function showTrip(d){
+var tr=d.trips,isEuro=d.mode==='euro';
+if(!tr||tr.length===0){document.getElementById('resCardTrip').style.display='none';return;}
+document.getElementById('resTitleTrip').innerHTML=
+'\u2193 Soft-down origins '+tr.length+'';
+document.getElementById('resSubTrip').innerHTML=
+'The measurements furthest from the block mean in each block that tripped a node. '
++'\u00d7\u03c3 is measured against that block\u2019s own spread, not against the null: '
++'near 3 is ordinary. One item far out is a single excursion; three close '
++'together mean the block was simply wide.';
+function tripWhen(d,t){
+if(!(t.t_ms>0)||!(d.uptime_ms>0))return '';
+var dt=new Date(Date.now()-(d.uptime_ms-t.t_ms));
+function z(n){return (n<10?'0':'')+n;}
+return z(dt.getDate())+'.'+z(dt.getMonth()+1)+'.'+dt.getFullYear()
++' '+z(dt.getHours())+':'+z(dt.getMinutes());}
+var h='';
+for(var i=0;i<tr.length;i++){
+var t=tr[i],when=tripWhen(d,t);
+h+='<div style="margin:10px 0 4px;font-size:.9em"><b>Block '+t.block+'</b> \u00b7 '
++wsigNode(d,t.node)+(when?' \u00b7 '+when:'')
++' \u00b7 \u03c3 '+t.sigma.toFixed(3)+' \u00b7 mean '+t.mean.toFixed(3)+'</div>';
+h+='<table><thead><tr><th>Item</th><th>z</th><th>\u00d7\u03c3</th><th>Numbers</th>'
++(isEuro?'<th>Bonus</th>':'')+'<th></th></tr></thead><tbody>';
+for(var k=0;k<t.items.length;k++){
+var e=t.items[k],nums='';
+for(var j=0;j<e.nums.length;j++)
+nums+='<span class="num">'+e.nums[j]+'</span>';
+var estr='';
+if(isEuro&&e.euro&&e.euro.length)
+for(var j=0;j<e.euro.length;j++)
+estr+='<span class="num euro">'+e.euro[j]+'</span>';
+var itm=(d.unlimited&&e.round)?(e.index+'/'+e.round):e.index;
+h+='<tr><td>'+itm+'</td><td>'+e.z.toFixed(3)+'</td>'
++'<td><b>'+e.dev.toFixed(2)+'</b></td><td>'+nums+'</td>'
++(isEuro?'<td>'+estr+'</td>':'')+cpCell(e.nums,isEuro?e.euro:null)+'</tr>';
+}
+h+='</tbody></table>';
+}
+document.getElementById('resBodyTrip').innerHTML=h;
+document.getElementById('resCardTrip').style.display='block';
+}
+function showWsig(d){
+var ev=d.wsig,isEuro=d.mode==='euro';
+/* Shown even with nothing on it. An empty board is a STATEMENT -- the
+   cameras were quiet -- and hiding the card makes that look like a missing
+   feature instead. The ranking table hides when empty because an empty ranking
+   says nothing; this one is not a ranking. */
+ev=ev||[];
+document.getElementById('resTitleWsig').innerHTML=
+'\u26A0 Camera jumps'+(ev.length?' '+ev.length:'')+' (largest change in window sigma)';
+/* The measured scale belongs beside the table, not in anyone's head: a
+   jump of 0,05 is noise and one of 0,20 is not, and only this number
+   says which is which. */
+document.getElementById('resSubWsig').innerHTML=
+'Largest change in a node\u2019s camera noise from its previous measurement to this one.'
++((d.wsig_sd>0)?' Jump-to-jump noise this session: \u00b1'+d.wsig_sd.toFixed(4)+' over '+d.wsig_sd_n+' node-measurements.':'');
+document.getElementById('resHeadWsig').innerHTML=
+'<tr><th>#</th><th>Item/Round</th><th title="m = master, s0..s8 = slave0..slave8">Node</th>'
++'<th title="when the jump happened (day.month. hour:minute)">time</th>'
++'<th title="that node\u2019s camera sigma on its previous measurement. A quiet window reads 1,0">was</th>'
++'<th title="the change to this measurement; the board ranks its size, either direction">jump</th>'
++'<th title="the jump measured in this session\u2019s own jump-to-jump noise. Below about 3 this is ordinary sampling scatter">\u00d7\u03c3</th>'
++'<th title="Z* of this measurement. Empty until its block (scoring: its pass) has been centred">Z*</th>'
++'<th>Numbers</th>'+(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
+var tb=document.getElementById('resBodyWsig');tb.innerHTML='';
+if(ev.length===0){
+tb.innerHTML='<tr><td colspan="11" style="opacity:.6">no measurement pairs yet</td></tr>';
+}
+for(var i=0;i<ev.length;i++){
+var e=ev[i],nums='';
+for(var j=0;j<e.nums.length;j++)
+nums+='<span class="num">'+e.nums[j]+'</span>';
+var estr='';
+if(isEuro&&e.euro&&e.euro.length)
+for(var j=0;j<e.euro.length;j++)
+estr+='<span class="num euro">'+e.euro[j]+'</span>';
+var itm=wsigItem(d,e);
+var sgn=e.jump>0?'+':'';
+/* One row per NODE, not per item: one node jumping alone is that camera,
+   two nodes on the SAME item is a shared cause. Collapsing them would erase
+   the one distinction this table exists to make. */
+var when=wsigWhen(d,e);
+tb.innerHTML+='<tr><td>'+(i+1)+'</td><td>'+itm+'</td>'
++'<td>'+wsigShort(d,e.node)+'</td><td>'+when+'</td>'
++'<td>'+e.prev.toFixed(3)+'</td>'
++'<td><b>'+sgn+e.jump.toFixed(3)+'</b></td>'
++'<td>'+((d.wsig_sd>0)?(Math.abs(e.jump)/d.wsig_sd).toFixed(1):'\u2014')+'</td>'
++'<td>'+((typeof e.key==='number')?e.key.toFixed(2):'\u2014')+'</td>'
++'<td>'+nums+'</td>'+(isEuro?'<td>'+estr+'</td>':'')+cpCell(e.nums,isEuro?e.euro:null)+'</tr>';
+}
+document.getElementById('resCardWsig').style.display='block';
+}
+/* Full pass is the record (never re-measured). Summary is a secondary link. */
+</script></body></html>

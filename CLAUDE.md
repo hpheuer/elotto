@@ -330,8 +330,10 @@ with the exposure.
 ## Project structure
 `main/`: `sensor.c` the session (windows, scoring, pass, block close, soft-down) · `stats.c` the statistics,
 pure functions · `pool.c` the scoring sums and the pick · `archive.c` rows, centring, ranking, compaction,
-full table, jump board · `nodes.c` the slaves · `focus.c` display, clock, pause, Log · `elotto.c` page and HTTP.
-⚠ Calls go downwards only: sensor → archive → pool → stats. Every reader of `results[]` on the HTTP task goes
+full table, jump board · `nodes.c` the slaves · `focus.c` display, clock, pause, Log · `elotto.c` boot and Ethernet · `web.c` server, origin guards,
+small commands · `web_page.c` + `www/*.html` the pages · `web_json.c` every JSON answer · `web_start.c` `/start` and the
+form memory · `start_params.c` the `/start` whitelist, ranges and defaults.
+⚠ Calls go downwards only: web → sensor → archive → pool → stats. Every reader of `results[]` on the HTTP task goes
 through `archive.h`, which takes the archive lock.
 File-local traps live next to the code: `main/CLAUDE.md` (webserver sockets, `/diagjson`,
 `/expose`, PSRAM, task priority and core) and `components/*/CLAUDE.md`.
@@ -373,7 +375,7 @@ signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 ---
 
 ## Build, Flash, Monitor
-**Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the block centring and the pool sizes on the PC (needs
+**Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the block centring, the pool sizes and `start_params.c` on the PC (needs
 clang with the MSVC build tools). Run it after touching them.
 
 **Build** — always through `build.ps1`, which sets the environment and forwards its arguments.

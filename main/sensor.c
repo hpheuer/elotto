@@ -95,22 +95,8 @@ static void prng_seed(void)
  * rate-limited either way.
  *
  * There is no fixed segment constant here any more: the count is solved from
- * the session's ?run= by segs_from_run_ms() below, against RUN_SEGS_REF /
+ * the session's ?run= by segs_from_run_ms() in sensor.h, against RUN_SEGS_REF /
  * RUN_MS_REF in elotto_link.h. */
-
-/* Segment count for a requested wall window, from RUN_SEGS_REF / RUN_MS_REF in
- * elotto_link.h — that header carries the calibration; do not restate the numbers
- * here. Longer requests may stretch past the target: the camera rate falls
- * under sustained load, and that stretch IS the limit the operator is probing
- * with the ?run= field. */
-static int segs_from_run_ms(int run_ms)
-{
-    if (run_ms < 100) run_ms = 100;
-    long long n = ((long long)run_ms * RUN_SEGS_REF + RUN_MS_REF / 2) / RUN_MS_REF;
-    if (n < 500) n = 500;
-    if (n > EL_SEG_MAX) n = EL_SEG_MAX;   /* the wire's limit, elotto_link.h */
-    return (int)n;
-}
 
 // Called once per session, after discovery, before any measurement.
 static void camera_source_begin(void)

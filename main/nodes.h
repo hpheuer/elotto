@@ -35,7 +35,7 @@
 // missed the last session rejoins simply by answering this one.
 void nodes_discover(void);
 
-// Discovery, for the UI's probe button. Same thing under the name elotto.c uses.
+// Discovery, for the UI's probe button. Same thing under the name web.c uses.
 void slave_probe(void);
 
 // True once at least one slave is participating. sensor.c checks this before

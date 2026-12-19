@@ -1,0 +1,1150 @@
+/* Every JSON answer of the master: /status /loops /extremes /calibrate /focus
+ * /diagjson. Reads only; the rows of results[] come through archive.h. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <stdarg.h>
+#include "esp_log.h"
+#include "esp_http_server.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h" /* heap figures in /status */
+#include "esp_system.h"   /* esp_reset_reason() */
+#include "esp_app_desc.h"   /* the running image's version/sha for /status and /diagjson */
+#include "sensor.h"
+#include "pool.h"
+#include "archive.h"
+#include "focus.h"
+#include "nodes.h"
+#include "camera.h"
+#include "elotto_ota.h"
+#include "web.h"
+
+static const char *TAG = "WEB";
+
+/* Serialize one RunResult as a JSON object; returns chars written. */
+/* `round` travels with every published row because `index` alone does not
+ * identify an item in unlimited mode: it is the position within ITS round, and
+ * a later round re-uses the same numbers. The identity is (round, index) — see
+ * the unlimited-mode notes in sensor.h. The UI prints round because every
+ * session is rounds; index alone does not identify an item. */
+/* One row as JSON — an item of the pass or a number of the scoring, the
+ * same shape for both so the page renders them with one table. `key` is passed
+ * in: an item's comes from rank_key() on its block, a scoring row's from its
+ * pass span; NaN → null (a scoring row whose pass is still open). `tail` adds
+ * fields (the scoring's `sum`/`passes`), "" for none. nums/euro carry their
+ * non-zero entries: 6 or 5+2 for an item, the one number for a scoring row. */
+/* Column names on the wire (/extremes?sort=). */
+static const char *const SCORE_SUM_NAME[SCORE_SUM_N] = { "key", "z", "disp", "nsd", "ser", "mau", "byt", "sync" };
+
+static int emit_row(char *buf, int cap, const RunResult *r, double key,
+                    const char *tail)
+{
+    /* `key` travels per row so the UI never has to recompute it.
+     * `nsd` is the node-agreement figure and travels as JSON null while the
+     * block is uncentred — "nan" is not JSON, and 0 would be a lie. */
+    char nsd[16];
+    if (isfinite((double)r->node_sd))
+        snprintf(nsd, sizeof(nsd), "%.3f", (double)r->node_sd);
+    else
+        snprintf(nsd, sizeof(nsd), "null");
+    /* `ser`: the cameras' combined serial z in block-σ units, null until centred. */
+    char ser[16];
+    if (isfinite((double)run_ser(r)))
+        snprintf(ser, sizeof(ser), "%.2f", (double)run_ser(r));
+    else
+        snprintf(ser, sizeof(ser), "null");
+    /* `byt`: the cameras' combined byte-frequency z in block-σ units, null until centred. */
+    char byt[16];
+    if (isfinite((double)run_byt(r)))
+        snprintf(byt, sizeof(byt), "%.2f", (double)run_byt(r));
+    else
+        snprintf(byt, sizeof(byt), "null");
+    /* `mau`: window Maurer z in block-σ units, null until centred. */
+    char mau[16];
+    if (isfinite((double)r->mau))
+        snprintf(mau, sizeof(mau), "%.2f", (double)r->mau);
+    else
+        snprintf(mau, sizeof(mau), "null");
+    /* `disp`: the cameras' combined window dispersion, null until centred. */
+    char disp[16];
+    if (isfinite((double)r->disp))
+        snprintf(disp, sizeof(disp), "%.2f", (double)r->disp);
+    else
+        snprintf(disp, sizeof(disp), "null");
+    /* `sync`: the cameras' synchrony inside the window, null until centred. */
+    char syn[16];
+    if (isfinite((double)run_sync(r)))
+        snprintf(syn, sizeof(syn), "%.2f", (double)run_sync(r));
+    else
+        snprintf(syn, sizeof(syn), "null");
+    char ks[16];
+    if (isfinite(key)) snprintf(ks, sizeof(ks), "%.4f", key);
+    else               snprintf(ks, sizeof(ks), "null");
+    char nums[40], eu[16];
+    int  pn = 0, pe = 0;
+    nums[0] = eu[0] = '\0';
+    for (int m = 0; m < 6; m++)
+        if (r->nums[m])
+            pn += snprintf(nums + pn, sizeof(nums) - pn, "%s%d", pn ? "," : "", r->nums[m]);
+    for (int m = 0; m < 2; m++)
+        if (r->euro[m])
+            pe += snprintf(eu + pe, sizeof(eu) - pe, "%s%d", pe ? "," : "", r->euro[m]);
+
+    return snprintf(buf, cap,
+        "{\"run\":%d,\"round\":%d,\"z\":%.4f,\"z_ctr\":%.4f,"
+        "\"disp\":%s,\"key\":%s,\"k\":%d,\"nsd\":%s,\"ser\":%s,\"mau\":%s,\"byt\":%s,\"sync\":%s,"
+        "\"nums\":[%s],\"euro\":[%s]%s}",
+        r->index, (int)r->round, r->z_score, (double)r->z_ctr,
+        disp, ks, (int)r->k, nsd, ser, mau, byt, syn, nums, eu, tail ? tail : "");
+}
+
+static int emit_run(char *buf, int cap, const RunResult *r, bool euro)
+{
+    (void)euro;   /* the row's own nums/euro say which game it is */
+    return emit_row(buf, cap, r, rank_key(r), "");
+}
+
+/* ── Clamped JSON-buffer append ──────────────────────────────────────────
+ * snprintf returns the length it WOULD have written, not the length it did.
+ * Feeding that back into `buf + pos` with `sizeof(buf) - pos` underflows the
+ * size once `pos` reaches the cap and writes past the buffer — the bug class
+ * send_chunk() below already fixes for the streamed handlers. These two helpers apply
+ * the same clamp to the JSON handlers that accumulate into a fixed buffer. */
+
+/* Remaining room in a fixed buffer, but never less than 1, so a producer that
+ * NUL-terminates within the given size is always safe. */
+static int buf_room(int pos, size_t cap)
+{
+    if (pos < 0 || (size_t)pos >= cap - 1) return 1;
+    return (int)(cap - (size_t)pos);
+}
+
+/* Add a snprintf-style returned length into *pos, clamped so *pos never
+ * exceeds cap-1. A call that reports "would have written" more than the room
+ * saturates instead of overrunning. */
+static int buf_advance(size_t cap, int *pos, int n)
+{
+    if (!pos || n <= 0) return pos ? *pos : 0;
+    if (*pos < 0) *pos = 0;
+    if ((size_t)*pos + (size_t)n > cap - 1) *pos = (int)(cap - 1);
+    else *pos += n;
+    return *pos;
+}
+
+/* vsnprintf into a fixed buffer at *pos, clamped to cap-1. Never writes past
+ * the buffer; on truncation the append is silently dropped (the alternative —
+ * half a JSON value — is worse), and the document simply ends short. */
+static int buf_append(char *buf, size_t cap, int *pos, const char *fmt, ...)
+{
+    int room = buf_room(*pos, cap);
+    if (room <= 1) return *pos;   /* no room: drop the write entirely */
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *pos, (size_t)room, fmt, ap);
+    va_end(ap);
+    return buf_advance(cap, pos, n);
+}
+
+/* snprintf returns the length it WOULD have written, not the length it did.
+ * Feeding that straight to httpd_resp_send_chunk() sends whatever follows the
+ * buffer in memory — a streamed header once overran its buffer and shipped a
+ * slice of adjacent memory with it. Clamp once, here, rather than at every
+ * call site. ⚠ A zero-length chunk is the END of the response, so it is never
+ * sent from here: only elotto_chunk(req, NULL, 0) ends one. */
+static esp_err_t send_chunk(httpd_req_t *req, const char *buf, int len, size_t cap)
+{
+    if (len <= 0) return ESP_OK;
+    if ((size_t)len >= cap) len = (int)cap - 1;
+    return elotto_chunk(req, buf, len);
+}
+
+/* /status goes out in chunks, so its buffer bounds one part, never the whole
+ * document: before every part (a pool entry, a node, a pair, a row, a trip, …)
+ * the buffer is sent and restarted once less than STATUS_PART_MAX is left.
+ * Every part except the head is below that; the head is first and has the
+ * whole buffer. `pos` at cap−1 means a part was cut — that JSON is broken.
+ * After a failed send *err holds the error and nothing more is sent: every
+ * further chunk would block send_wait_timeout on its own, holding the httpd
+ * task (and /abort with it) for minutes. */
+#define STATUS_PART_MAX 1024
+static void status_spill(httpd_req_t *req, char *buf, size_t cap, int *pos,
+                         esp_err_t *err)
+{
+    if (*pos >= (int)cap - 1)
+        ESP_LOGE(TAG, "/status: a part overran the %u-byte buffer, the JSON is cut",
+                 (unsigned)cap);
+    if ((size_t)*pos + STATUS_PART_MAX < cap) return;
+    if (*err == ESP_OK) *err = send_chunk(req, buf, *pos, cap);
+    *pos = 0;
+}
+
+/* ── /status JSON ─────────────────────────────────────────────────── */
+/* ⚠ JSON HAS NO NaN. "%.2f" of a NAN emits the bare token `nan`, which is not
+ * valid JSON and makes the WHOLE document unparseable — and /status is what the
+ * entire UI runs on, so one absent temperature took the page down flat. `null`
+ * is the right encoding for "this node did not report it"; a 0,0 would be
+ * plausible and would get regressed on. Every float that can be NAN goes out
+ * through this rule, here and in /loops. */
+/* Why this boot happened. A panic or watchdog here means the PREVIOUS run
+ * crashed; the backtrace went to UART only. */
+const char *reset_reason_name(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EXT";
+    case ESP_RST_SW:        return "SW";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_JTAG:      return "JTAG";
+    case ESP_RST_EFUSE:     return "EFUSE";
+    case ESP_RST_PWR_GLITCH:return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP:return "CPU_LOCKUP";
+    default:                return "UNKNOWN";
+    }
+}
+
+esp_err_t status_handler(httpd_req_t *req)
+{
+    /* The master's own camera, for the fields nodes[0] cannot get from
+     * slaves_diag() — see the note at the node loop below. */
+    camera_stats_t st_cam; camera_get_stats(&st_cam);
+    // One part at a time (status_spill()): the head, then nodes, pairs,
+    // top[], trips and the jump board, sent in chunks. /extremes is a separate
+    // stream: it is pulled only while the results table is on screen.
+    static char buf[8192];
+    int  pos = 0;
+    esp_err_t err = ESP_OK;   /* the first failed send; see status_spill() */
+    /* Before the first chunk: headers cannot follow the body. */
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    const char *state_str =
+        g_status.state == ELOTTO_RUNNING ? "running" :
+        g_status.state == ELOTTO_DONE    ? "done"    :
+        g_status.state == ELOTTO_ABORTED ? "aborted" : "idle";
+    const char *mode_str =
+        g_status.mode == MODE_EUROJACKPOT ? "euro" : "649";
+
+    const char *phase_str =
+        g_status.phase == PHASE_SCORING      ? "scoring"     :
+        g_status.phase == PHASE_CALIBRATE    ? "calibrating" :
+                                               "measuring";
+    pos = buf_append(buf, sizeof(buf), &pos,
+        "{\"state\":\"%s\",\"mode\":\"%s\",\"phase\":\"%s\","
+        "\"slave\":%s,"
+        "\"src\":\"camera\",\"cam_sensor\":\"%s\",\"src_stalled\":%s,\"fault\":\"%s\","
+        "\"comparisons\":%d,"
+        "\"pass_mean\":%.4f,\"pass_sigma\":%.4f,\"pass_chi2\":%.4f,"
+        "\"pass_stouffer\":%.4f,\"pass_n_valid\":%d,\"pass_n_void\":%d,"
+        /* pass_n_open: measured, archived, not yet assessable — its block has
+         * not closed, so z_ctr is still the raw value. It is NOT part of
+         * pass_n_valid and no pass statistic sees it. */
+        "\"pass_n_excl\":%d,\"pass_n_open\":%d,"
+        "\"v_eff\":%.4f,\"flush_timeouts\":%lu,"
+        /* Z* channel weights of this session (zstar_of(): √ of the weighted
+         * channels squared, Z divided by the item's BLOCK σ). */
+        "\"k_dn\":%.3f,\"k_mau\":%.3f,\"k_ser\":%.3f,\"k_disp\":%.3f,\"k_byt\":%.3f,\"k_sync\":%.3f,"
+        "\"k_z\":%.3f,\"pool_fix\":%d,"
+        "\"loop_sigma\":%.4f,"
+        "\"pair_r\":%.4f,\"pair_n\":%d,"
+        "\"pair_i\":%d,\"pair_j\":%d,\"pair_count\":%d,"
+        "\"nodes_total\":%d,\"nodes_ok\":%d,"
+        "\"net_retries\":%lu,\"net_lost\":%lu,\"net_missed\":%lu,\"net_stale\":%lu,"
+        /* Which side went quiet. uptime_ms is what makes the stamps
+         * readable: there is no RTC, so wall time of an event is
+         * now - (uptime_ms - stamp), computed by whoever polls. */
+        "\"uptime_ms\":%lld,\"reset_reason\":\"%s\","
+        /* Heap, internal and PSRAM: free now, lowest free since boot, largest
+         * free block. A leak shows as free/min falling across sessions. */
+        "\"heap_int_free\":%u,\"heap_int_min\":%u,\"heap_int_big\":%u,"
+        "\"heap_ps_free\":%u,\"heap_ps_min\":%u,\"heap_ps_big\":%u,"
+        "\"task_stack\":%u,\"task_stack_free\":%lu,"
+        "\"eth_up\":%s,\"eth_downs\":%lu,\"eth_lost_ips\":%lu,"
+        "\"eth_last_down_ms\":%lld,\"eth_last_up_ms\":%lld,"
+        "\"drop_node\":%d,\"drop_uptime_ms\":%lld,"
+        "\"drop_eth_up\":%s,\"drop_eth_downs\":%lu,"
+        "\"paused\":%s,\"paused_ms\":%lld,"
+        "\"focus_win_ms\":%.1f,\"focus_gap_ms\":%.1f,"
+        "\"run_s\":%.2f,\"gap_s\":%.2f,\"run_segs\":%d,"
+        "\"srun_s\":%.2f,\"sgap_s\":%.2f,\"srun_segs\":%d,"
+        "\"win_score\":%lu,\"win_pass\":%lu,"
+        "\"cal_budget_ms\":%d,\"cal_ms\":%d,\"cal_elapsed_ms\":%d,"
+        "\"cal_did_sweep\":%d,\"settle_left_ms\":%d,\"ev_seq\":%lu,"
+        "\"cal_interval_ms\":%d,\"cal_due_ms\":%d,"
+        "\"pool_used_n\":%d,\"pool_used_round\":%d,"
+        "\"loops_done\":%d,\"drift_slope\":%.5f,\"drift_t\":%.2f,"
+        "\"off_first\":%.4f,\"off_last\":%.4f,"
+        "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,"
+        "\"scoring_done\":%d,\"scoring_total\":%d,"
+        "\"scoring_pass\":%d,\"scoring_passes\":%d,\"scoring_euro\":%d,\"scoring_start_ms\":%lu,"
+        "\"score_sig_z\":%.4f,"
+        "\"score_span_n\":%d,"
+        "\"completed\":%d,\"total\":%d,\"elapsed_ms\":%lld,\"compacted\":%d,"
+        /* `completed` is session-wide (the results[] prefix); `total` is the
+         * CURRENT round's combination space. In an ordinary session there is
+         * one round and the two are the old pair. In unlimited mode a progress
+         * bar has to use round_done/round_total, or its denominator moves. */
+        "\"unlimited\":%s,\"runs_cap\":%d,\"round\":%d,"
+        "\"round_base\":%d,\"round_done\":%d,\"round_total\":%d,"
+        "\"round_start_ms\":%lu,"
+        "\"pool_need_main\":%d,\"pool_need_euro\":%d,",
+        state_str, mode_str, phase_str,
+        g_status.slave_connected ? "true" : "false",
+        camera_sensor_name(),
+        g_status.noise_stalled ? "true" : "false", g_status.fault,
+        g_status.comparisons,
+        g_status.pass_mean, g_status.pass_sigma, g_status.pass_chi2,
+        g_status.pass_stouffer, g_status.pass_n_valid, g_status.pass_n_void,
+        g_status.pass_n_excl, g_status.pass_n_open,
+        g_status.v_eff, (unsigned long)g_status.flush_timeouts,
+        g_status.k_dn, g_status.k_mau, g_status.k_ser, g_status.k_disp, g_status.k_byt,
+        g_status.k_sync, g_status.k_z, g_status.pool_fix,
+        g_status.loop_sigma,
+        g_status.pair_r_max, g_status.pair_n,
+        g_status.pair_r_i, g_status.pair_r_j, g_status.pair_count,
+        g_status.node_count, g_status.node_ok,
+        (unsigned long)g_status.net_retries, (unsigned long)g_status.net_lost,
+        (unsigned long)g_status.net_missed, (unsigned long)g_status.net_stale,
+        (long long)(esp_timer_get_time() / 1000), reset_reason_name(),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+        (unsigned)ELOTTO_TASK_STACK, (unsigned long)g_status.stack_free_min,
+        g_status.eth_up ? "true" : "false",
+        (unsigned long)g_status.eth_downs,
+        (unsigned long)g_status.eth_lost_ips,
+        (long long)g_status.eth_last_down_ms,
+        (long long)g_status.eth_last_up_ms,
+        g_status.drop_node, (long long)g_status.drop_uptime_ms,
+        g_status.drop_eth_up ? "true" : "false",
+        (unsigned long)g_status.drop_eth_downs,
+        g_status.paused ? "true" : "false", (long long)g_status.paused_ms,
+        g_status.focus_win_ms, g_status.focus_gap_ms,
+        g_status.run_target_ms / 1000.0, g_status.gap_ms / 1000.0,
+        g_status.run_segments,
+        g_status.score_target_ms / 1000.0, g_status.score_gap_ms / 1000.0,
+        g_status.score_segments,
+        (unsigned long)g_status.win_n_score, (unsigned long)g_status.win_n_pass,
+        g_status.cal_budget_ms, g_status.cal_ms,
+        /* Live sweep progress, 0 when none is in flight. cal_ms is only written
+         * when a sweep ENDS, so it cannot drive a bar while one runs. */
+        g_status.cal_start_us
+            ? (int)((esp_timer_get_time() - g_status.cal_start_us) / 1000) : 0,
+        g_status.cal_did_sweep ? 1 : 0,
+        /* The post-sweep settle pause, counting down; 0 when none runs. */
+        g_status.settle_end_us > esp_timer_get_time()
+            ? (int)((g_status.settle_end_us - esp_timer_get_time()) / 1000) : 0,
+        /* Moves when an event is logged; the page then fetches /loops?ev=1. */
+        (unsigned long)evlog_seq(),
+        g_status.cal_interval_ms, g_status.cal_due_ms,
+        g_status.pool_used_n,
+        g_status.pool_used_round,
+        g_status.loops_done, g_status.drift_slope, g_status.drift_t,
+        g_status.off_first, g_status.off_last,
+        g_status.sigma_lo, g_status.sigma_hi,
+        g_status.scoring_done, g_status.scoring_total,
+        g_status.scoring_pass, g_status.scoring_passes, g_status.scoring_euro,
+        (unsigned long)g_status.scoring_start_ms,
+        g_status.score_sig_z,
+        g_status.score_span_n,
+        /* PROGRESS is items_done, never runs_completed: after a compaction the
+         * latter is the rows still held and would step backwards. */
+        g_status.items_done, g_status.runs_total,
+        (long long)g_status.elapsed_ms, g_status.compacted,
+        g_status.unlimited ? "true" : "false", g_status.runs_cap,
+        g_status.round, g_status.round_base,
+        /* round_ITEM_base, not round_base: the latter is an index into
+         * results[] and compaction moves the two apart, which read as
+         * "item 16184 / 378" on the page. */
+        g_status.items_done > g_status.round_item_base
+            ? g_status.items_done - g_status.round_item_base : 0,
+        g_status.round_total,
+        (unsigned long)g_status.round_start_ms,
+        g_status.pool_need_main, g_status.pool_need_euro);
+
+    /* Served while RUNNING and only while a pool exists. sensor.c clears the
+     * count while a scoring pass is choosing the next one, so a stale pool is
+     * never served under a running bar; the UI shows the pool under the scoring
+     * bar, and in unlimited mode it is re-scored every round.
+     *
+     * RUNNING is part of the test, not decoration: `phase` keeps its last value
+     * after a session ends, so an ended session would otherwise keep serving
+     * its last pool. */
+    if (g_status.state == ELOTTO_RUNNING && g_status.pool_n_main > 0) {
+        buf_append(buf, sizeof(buf), &pos, "\"pool_main\":[");
+        for (int i = 0; i < g_status.pool_n_main; i++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
+            buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
+                       i ? "," : "", g_status.pool_main[i],
+                       (double)g_status.pool_main_z[i]);
+        }
+        buf_append(buf, sizeof(buf), &pos, "],\"pool_euro\":[");
+        for (int i = 0; i < g_status.pool_n_euro; i++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
+            buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
+                       i ? "," : "", g_status.pool_euro[i],
+                       (double)g_status.pool_euro_z[i]);
+        }
+        buf_append(buf, sizeof(buf), &pos, "],");
+    }
+
+    /* Firmware identity: version, build time, elf sha256, running slot, OTA
+     * state. Without it an update that answered "ok" cannot be distinguished
+     * from one that silently rolled back. */
+    status_spill(req, buf, sizeof(buf), &pos, &err);
+    pos = buf_advance(sizeof(buf), &pos,
+                      elotto_ota_status_json(buf + pos, buf_room(pos, sizeof(buf))));
+    buf_append(buf, sizeof(buf), &pos, ",");
+
+    /* Per-node health. A node that quietly degraded —
+     * lost its camera, started missing replies, or drifted off σ = 1 — has to be
+     * visible individually; the combined z averages exactly that away.
+     * Index 0 is the master. One source exists, so a node either produced
+     * camera bits or it faulted and says so.
+     */
+    buf_append(buf, sizeof(buf), &pos, "\"nodes\":[");
+    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
+        const NodeStatus *N = &g_status.nodes[i];
+        /* ⚠ Row 0 is the master and slaves_diag() cannot fill it — it queries
+         * the SLAVES. Its temperature comes from its own camera stats, or the
+         * master would forever read null while happily reporting 48 °C in
+         * /diagjson. */
+        double dt = i ? (double)N->die_temp_c : (double)st_cam.die_temp_c;
+        char dt_txt[16];
+        if (isfinite(dt)) snprintf(dt_txt, sizeof(dt_txt), "%.2f", dt);
+        else              snprintf(dt_txt, sizeof(dt_txt), "null");
+        buf_append(buf, sizeof(buf), &pos,
+            "%s{\"id\":%d,\"ip\":\"%s\",\"ok\":%s,\"soft_down\":%s,"
+            "\"z\":%.4f,\"z_n\":%lu,\"sigma\":%.4f,"
+            "\"lost\":%lu,\"cam_mbit\":%.3f,\"cam_cons_mbit\":%.3f,\"cam_stalls\":%lu,"
+            "\"cam_fault\":%d,\"reboots\":%lu,\"die_temp\":%s,"
+            "\"cam_exp\":%lu,\"cam_gain\":%d,\"cam_cal\":%d,"
+            "\"cam_bias\":%.6f,\"cam_cal_mbit\":%.3f,\"cam_rsig\":%.4f,"
+            /* "" = a slave too old to name its chip in the 'P' reply. */
+            "\"cam_sensor\":\"%s\"}",
+            i ? "," : "", i, i ? N->ip : "self", N->ok ? "true" : "false",
+            N->soft_down ? "true" : "false",
+            N->z_mean, (unsigned long)N->z_n, N->sigma,
+            (unsigned long)N->lost, N->cam_mbit, N->cam_cons_mbit,
+            (unsigned long)N->cam_stalls,
+            (int)N->cam_fault, (unsigned long)N->reboots, dt_txt,
+            (unsigned long)N->cam_exp, (int)N->cam_gain,
+            (int)N->cam_cal_ok, N->cam_bias, N->cam_cal_mbit,
+            i ? N->cam_raw_sigma : (float)st_cam.raw_sigma,
+            i ? N->cam_sensor : camera_sensor_name());
+    }
+    buf_append(buf, sizeof(buf), &pos, "],");
+
+    /* Every pair, not just the worst. The array is wired as the power
+     * control (master on isolated power, slaves on one PoE rail), so
+     * WHICH pairs correlate is the question a maximum cannot answer. */
+    buf_append(buf, sizeof(buf), &pos, "\"pairs\":[");
+    bool first_pair = true;
+    for (int i = 0; i < g_status.node_count; i++)
+        for (int j = i + 1; j < g_status.node_count; j++) {
+            status_spill(req, buf, sizeof(buf), &pos, &err);
+            buf_append(buf, sizeof(buf), &pos,
+                "%s{\"i\":%d,\"j\":%d,\"r\":%.4f}",
+                first_pair ? "" : ",", i, j, g_status.pair_r[i][j]);
+            first_pair = false;
+        }
+    buf_append(buf, sizeof(buf), &pos, "],");
+
+    // Largest / smallest Z*, fallback until /extremes lands.
+    // Updated after EVERY measured item.
+    bool euro = (g_status.mode == MODE_EUROJACKPOT);
+
+    buf_append(buf, sizeof(buf), &pos, "\"top\":[");
+    int tshow = g_status.result_count;
+    if (tshow < 0) tshow = 0;
+    if (tshow > TOP_N) tshow = TOP_N;
+    for (int i = 0; i < tshow; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
+        if (i) buf_append(buf, sizeof(buf), &pos, ",");
+        pos = buf_advance(sizeof(buf), &pos,
+                          emit_run(buf + pos, buf_room(pos, sizeof(buf)),
+                                   &g_status.top[i], euro));
+    }
+    buf_append(buf, sizeof(buf), &pos, "],");
+    /* What each soft-down trip was made of. Empty when nothing tripped,
+       and then the card is hidden -- unlike the jump board, an empty trip list
+       says nothing the node table does not already show. */
+    buf_append(buf, sizeof(buf), &pos, "\"trips\":[");
+    for (int i = 0; i < g_status.trip_n && i < TRIPX_MAX; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
+        const TripRec *t = &g_status.trip_hist[i];
+        buf_append(buf, sizeof(buf), &pos,
+            "%s{\"block\":%d,\"node\":%d,\"sigma\":%.3f,\"mean\":%.3f,"
+            "\"t_ms\":%lld,\"items\":[",
+            i ? "," : "", (int)t->block, (int)t->node, t->sigma, t->mean,
+            (long long)t->t_ms);
+        for (int k = 0; k < t->n; k++) {
+            const TripItem *e = &t->it[k];
+            buf_append(buf, sizeof(buf), &pos,
+                "%s{\"round\":%d,\"index\":%d,\"z\":%.3f,\"dev\":%.2f,\"nums\":[",
+                k ? "," : "", (int)e->round, (int)e->index, e->z, e->dev);
+            bool g1 = true;
+            for (int m = 0; m < 6; m++) {
+                if (!e->nums[m]) continue;
+                buf_append(buf, sizeof(buf), &pos, "%s%d", g1 ? "" : ",", (int)e->nums[m]);
+                g1 = false;
+            }
+            buf_append(buf, sizeof(buf), &pos, "],\"euro\":[");
+            bool g2 = true;
+            for (int m = 0; m < 2; m++) {
+                if (!e->euro[m]) continue;
+                buf_append(buf, sizeof(buf), &pos, "%s%d", g2 ? "" : ",", (int)e->euro[m]);
+                g2 = false;
+            }
+            buf_append(buf, sizeof(buf), &pos, "]}");
+        }
+        buf_append(buf, sizeof(buf), &pos, "]}");
+    }
+    buf_append(buf, sizeof(buf), &pos, "],");
+    wsig_board_refresh_top();
+    buf_append(buf, sizeof(buf), &pos,
+        "\"wsig_sd\":%.4f,\"wsig_sd_n\":%d,\"wsig\":[",
+        g_status.wsig_sd, g_status.wsig_sd_n);
+    /* The camera-sigma jump board: biggest |jump| first, session-wide.
+     * NOT a ranking -- these are the items whose bits were least quiet while
+     * they were taken, i.e. the z that deserve the least trust. Only nodes
+     * that were in the item's combine are on it; `t_ms` is master uptime. */
+    for (int i = 0; i < g_status.wsig_n && i < WSIG_TOP_N; i++) {
+        status_spill(req, buf, sizeof(buf), &pos, &err);
+        const WsigEvent *e = &g_status.wsig_top[i];
+        buf_append(buf, sizeof(buf), &pos,
+            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
+            "\"prev\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,",
+            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
+            e->prev, e->jump, (long long)e->t_ms);
+        /* Z* of the measurement; null until known (see WsigEvent). */
+        if (isfinite(e->key)) buf_append(buf, sizeof(buf), &pos, "\"key\":%.4f,\"nums\":[", (double)e->key);
+        else                  buf_append(buf, sizeof(buf), &pos, "\"key\":null,\"nums\":[");
+        bool f1 = true;
+        for (int m = 0; m < 6; m++) {
+            if (!e->nums[m]) continue;
+            buf_append(buf, sizeof(buf), &pos, "%s%d", f1 ? "" : ",", (int)e->nums[m]);
+            f1 = false;
+        }
+        buf_append(buf, sizeof(buf), &pos, "],\"euro\":[");
+        bool f2 = true;
+        for (int m = 0; m < 2; m++) {
+            if (!e->euro[m]) continue;
+            buf_append(buf, sizeof(buf), &pos, "%s%d", f2 ? "" : ",", (int)e->euro[m]);
+            f2 = false;
+        }
+        buf_append(buf, sizeof(buf), &pos, "]}");
+    }
+    buf_append(buf, sizeof(buf), &pos, "]}");
+
+    status_spill(req, buf, sizeof(buf), &pos, &err);
+    if (err == ESP_OK) err = send_chunk(req, buf, pos, sizeof(buf));
+    if (err == ESP_OK) err = elotto_chunk(req, NULL, 0);
+    /* ESP_FAIL makes httpd close the socket instead of keeping a half-sent
+     * response alive. */
+    return err == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
+/* ── /loops GET – per-BLOCK health table (endpoint name is historical) ─
+ * The long-run drift record: one row per closed block (the span between two
+ * camera sweeps) with the raw per-run offsets and σ per node, plus camera
+ * health at that moment. Chunked — the table outgrows any sane single buffer.
+ * `raw_m` is the master's own per-run mean of the block — v3 subtracts
+ * nothing, so that IS the raw offset the drift regression runs on. */
+/* GET /loops?ev=1 — the event log instead of the blocks. On an existing
+ * handler because the URI-handler cap fails silently. Streamed, oldest first;
+ * the page asks only when /status `ev_seq` moved, so it costs nothing at 1 Hz. */
+static esp_err_t evlog_send(httpd_req_t *req)
+{
+    /* PSRAM. httpd serialises handlers, so one shared buffer. */
+    static EvEntry *ev;
+    if (!ev) ev = heap_caps_malloc(EVLOG_N * sizeof(EvEntry), MALLOC_CAP_SPIRAM);
+    int n = ev ? evlog_copy(ev, EVLOG_N) : 0;
+    char buf[EVLOG_TXT + 64];
+    int len = snprintf(buf, sizeof(buf), "{\"ev_seq\":%lu,\"ev\":[",
+                       (unsigned long)evlog_seq());
+    send_chunk(req, buf, len, sizeof(buf));
+    for (int i = 0; i < n; i++) {
+        for (char *c = ev[i].txt; *c; c++)          /* JSON-safe: no escapes needed */
+            if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '\'';
+        len = snprintf(buf, sizeof(buf), "%s{\"seq\":%lu,\"t_ms\":%lu,\"txt\":\"%s\"}",
+                       i ? "," : "", (unsigned long)ev[i].seq,
+                       (unsigned long)ev[i].t_ms, ev[i].txt);
+        send_chunk(req, buf, len, sizeof(buf));
+    }
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
+}
+
+esp_err_t loops_handler(httpd_req_t *req)
+{
+    char buf[384];
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    char qry[32], val[8];
+    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
+        httpd_query_key_value(qry, "ev", val, sizeof(val)) == ESP_OK && val[0] == '1')
+        return evlog_send(req);
+
+    int n = g_status.loop_hist ? g_status.loop_hist_n : 0;
+    if (n > LOOP_HIST) n = LOOP_HIST;
+    int len = snprintf(buf, sizeof(buf),
+        "{\"loops_done\":%d,\"stored\":%d,\"cap\":%d,"
+        "\"drift_slope\":%.5f,\"drift_t\":%.2f,"
+        "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,\"loops\":[",
+        g_status.loops_done, n, LOOP_HIST,
+        g_status.drift_slope, g_status.drift_t,
+        g_status.sigma_lo, g_status.sigma_hi);
+    send_chunk(req, buf, len, sizeof(buf));
+
+    for (int i = 0; i < n; i++) {
+        const LoopStat *L = &g_status.loop_hist[i];
+        int nn = L->nodes ? L->nodes : 1;
+        if (nn > MAX_NODES) nn = MAX_NODES;
+        /* clear_sig / quar / the per-node soft flag below are the block's own
+         * exclusion verdict. Without them a finished session cannot say when an
+         * arm left the combine or what bar it was judged against — the bar moves
+         * per block, so it is not reconstructible from constants either. */
+        len = snprintf(buf, sizeof(buf),
+            "%s{\"loop\":%d,\"t_s\":%lu,\"raw_m\":%.4f,"
+            "\"mean\":%.4f,\"sigma\":%.4f,"
+            "\"cal_ms\":%d,"
+            "\"win_ms\":%.1f,\"gap_ms\":%.1f,\"clear_sig\":%.3f,\"quar\":%d,"
+            "\"nodes\":%d,\"n\":[",
+            i ? "," : "", i + 1, (unsigned long)L->t_s,
+            L->mean_n[0], L->mean, L->sigma, (int)L->cal_ms,
+            L->win_ms, L->gap_ms, L->clear_sig, (int)L->quarantined, nn);
+        send_chunk(req, buf, len, sizeof(buf));
+        for (int k = 0; k < nn; k++) {
+            char lt_txt[16];                       /* NAN -> null, see status_handler */
+            if (isfinite(L->die_temp[k]))
+                snprintf(lt_txt, sizeof(lt_txt), "%.2f", (double)L->die_temp[k]);
+            else
+                snprintf(lt_txt, sizeof(lt_txt), "null");
+            // cam_exp/gain are the operating point this loop was MEASURED AT.
+            // cam_sig/cam_rsig/cam_px are what the camera DID during the block
+            //  — not the sweep's stale values above.
+            len = snprintf(buf, sizeof(buf),
+                "%s{\"mean\":%.4f,\"sigma\":%.4f,\"cam_mbit\":%.3f,\"cam_stalls\":%lu,"
+                "\"cam_exp\":%lu,\"cam_gain\":%d,\"cam_cal\":%d,"
+                "\"cam_bias\":%.6f,\"cam_sig\":%.4f,\"cam_rsig\":%.4f,\"cam_px\":%.2f,"
+                "\"soft\":%d,\"trip\":%d,\"mflag\":%d,\"die_temp\":%s}",
+                k ? "," : "", L->mean_n[k], L->sig_n[k], L->cam_mbit[k],
+                (unsigned long)L->cam_stalls[k], (unsigned long)L->cam_exp[k],
+                (int)L->cam_gain[k], (int)L->cam_cal_ok[k],
+                L->cam_bias[k], L->cam_sig[k], L->cam_rsig[k], L->cam_px[k],
+                (L->soft_mask >> k) & 1, (L->trip_mask >> k) & 1,
+                (L->mean_mask >> k) & 1, lt_txt);
+            send_chunk(req, buf, len, sizeof(buf));
+        }
+        elotto_chunk(req, "]}", 2);
+    }
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
+}
+
+/* ── /extremes GET — the best ranked items on a column ──────────────────
+ * Same row shape as top/low (emit_run), so the page reuses renderRunTable.
+ * Streamed and on its OWN fetch, not folded into /status: this is pulled only
+ * while the results table is on screen. Live: results_extremes() ranks every
+ * row held on each call. ?sort=key|z|disp|nsd|ser|mau|byt|sync&dir=high|low picks the
+ * column (the Top-10 sends the header the operator clicked); without ?sort= it
+ * is largest Z*, the compaction rule (Save). `held` = rows that carry
+ * a value in that column. The scratch lives in PSRAM; on a shortfall it
+ * answers an empty set rather than a fault. */
+#define EXTREMES_MAX 10   /* the Top-10: the master picks the ten, so the
+                             page's 5 s poll serialises ten rows */
+/* ?n=1..PASS_KEEP_EXTREME widens the set for the page's CSV save; out of range
+ * answers 400.
+ * ?sums=1 is the scoring-sum archive (every number, every scoring still in
+ * RAM), not a new URI — the handler cap fails silently. */
+static esp_err_t extremes_sums(httpd_req_t *req)
+{
+    int nsnap = score_snap_count();
+    int drop  = score_snap_dropped();
+    char sb[512];
+    int sl = snprintf(sb, sizeof(sb),
+        "{\"n\":%d,\"dropped\":%d,"
+        "\"snaps\":[",
+        nsnap, drop);
+    send_chunk(req, sb, sl, sizeof(sb));
+    for (int i = 0; i < nsnap; i++) {
+        const ScoreSnap *S = score_snap_at(i);
+        if (!S) continue;
+        if (i) elotto_chunk(req, ",", 1);
+        int mv = S->nnum;
+        if (mv > 50) mv = 50;
+        sl = snprintf(sb, sizeof(sb),
+                      "{\"round\":%u,\"euro\":%u,\"passes\":%u,\"rows\":[",
+                      (unsigned)S->round, (unsigned)S->euro, (unsigned)S->passes);
+        send_chunk(req, sb, sl, sizeof(sb));
+        for (int k = 1; k <= mv; k++) {
+            if (k > 1) elotto_chunk(req, ",", 1);
+            /* Σ Z* and the passes that added to it; null/0 = nothing added. */
+            if (S->cnt[k] == 0)
+                sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":null,\"k\":0}", k);
+            else
+                sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":%.4f,\"k\":%u}", k,
+                              (double)S->sum[k], (unsigned)S->cnt[k]);
+            send_chunk(req, sb, sl, sizeof(sb));
+        }
+        elotto_chunk(req, "]}", 2);
+    }
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
+}
+
+/* ?jumps=1 is the whole camera-jump board (WSIG_KEEP_N rows, biggest |jump|
+ * first) with each measurement's own values, for Save. /status keeps the
+ * first WSIG_TOP_N for the card. null = not known yet: a pass item before its
+ * block was centred, a scoring run before its pass closed. Copied under the
+ * archive lock, then streamed from the copy. */
+static void jnum(char *o, size_t n, const char *fmt, float v)
+{
+    if (isfinite(v)) snprintf(o, n, fmt, (double)v);
+    else             snprintf(o, n, "null");
+}
+
+static esp_err_t extremes_jumps(httpd_req_t *req)
+{
+    static WsigEvent *jb;   /* httpd serialises handlers */
+    if (!jb) jb = heap_caps_malloc((size_t)WSIG_KEEP_N * sizeof(WsigEvent),
+                                   MALLOC_CAP_SPIRAM);
+    int n = jb ? wsig_board_copy(jb, WSIG_KEEP_N) : 0;
+    char sb[384];
+    int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"wsig_sd\":%.4f,\"jumps\":[",
+                      n, g_status.wsig_sd);
+    send_chunk(req, sb, sl, sizeof(sb));
+    for (int i = 0; i < n; i++) {
+        const WsigEvent *e = &jb[i];
+        char z[16], zr[16], dsp[16], nsd[16], ser[16], mau[16], byt[16], key[16];
+        jnum(z,   sizeof(z),   "%.4f", e->z_ctr);
+        jnum(zr,  sizeof(zr),  "%.4f", e->z_raw);
+        jnum(dsp, sizeof(dsp), "%.2f", e->disp);
+        jnum(nsd, sizeof(nsd), "%.3f", e->nsd);
+        jnum(ser, sizeof(ser), "%.2f", e->ser);
+        jnum(mau, sizeof(mau), "%.2f", e->mau);
+        jnum(byt, sizeof(byt), "%.2f", e->byt);
+        jnum(key, sizeof(key), "%.4f", e->key);
+        char nums[32] = "", euro[12] = "";
+        int np = 0, ep = 0;
+        for (int m = 0; m < 6; m++)
+            if (e->nums[m]) np += snprintf(nums + np, sizeof(nums) - np, "%s%d",
+                                           np ? "," : "", (int)e->nums[m]);
+        for (int m = 0; m < 2; m++)
+            if (e->euro[m]) ep += snprintf(euro + ep, sizeof(euro) - ep, "%s%d",
+                                           ep ? "," : "", (int)e->euro[m]);
+        sl = snprintf(sb, sizeof(sb),
+            "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
+            "\"prev\":%.4f,\"now\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,"
+            "\"nums\":[%s],\"euro\":[%s],\"k\":%d,"
+            "\"key\":%s,\"z_ctr\":%s,\"z\":%s,\"disp\":%s,\"nsd\":%s,"
+            "\"ser\":%s,\"mau\":%s,\"byt\":%s}",
+            i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
+            (double)e->prev, (double)e->now, (double)e->jump, (long long)e->t_ms,
+            nums, euro, (int)e->k, key, z, zr, dsp, nsd, ser, mau, byt);
+        send_chunk(req, sb, sl, sizeof(sb));
+    }
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
+}
+
+/* ?full=1[&from=<i>]: every ranked pass item of the finished session, in
+ * pages of FULL_PAGE index slots (item row shape, unsorted). `span` is the
+ * index space, `next` where the following page starts; the page is done when
+ * next == span. Paged so Save can show progress and no single reply holds the
+ * HTTP task for the whole table. 409 while a session runs. */
+#define FULL_PAGE 2000
+static esp_err_t extremes_full(httpd_req_t *req, int from)
+{
+    if (g_status.state == ELOTTO_RUNNING) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "session running - the full table is served once it is over");
+        return ESP_OK;
+    }
+    int span = results_full_span();
+    if (from > span) from = span;
+    int next = from + FULL_PAGE;
+    if (next > span) next = span;
+    /* Rows are collected and sent a buffer at a time, not one chunk each: a
+     * page is ~100 socket writes instead of ~4000. httpd serialises handlers,
+     * so one static buffer. A row is under FULL_ROW_MAX characters. */
+    #define FULL_ROW_MAX 448
+    static char pg[4096];
+    int pos = snprintf(pg, sizeof(pg), "{\"span\":%d,\"from\":%d,\"next\":%d,\"rows\":[",
+                       span, from, next);
+    /* Read FULL_BATCH rows under one lock, then format and send them. */
+    #define FULL_BATCH 64
+    static RunResult rb[FULL_BATCH];
+    static double    kb[FULL_BATCH];
+    bool first = true;
+    for (int i = from; i < next; ) {
+        int n = results_full_rows(i, next, rb, kb, FULL_BATCH, &i);
+        for (int j = 0; j < n; j++) {
+            if (pos > (int)sizeof(pg) - FULL_ROW_MAX - 1) {
+                elotto_chunk(req, pg, pos);
+                pos = 0;
+            }
+            if (!first) pg[pos++] = ',';
+            /* `excl`: a quarantined row — in no ranking and no statistic. */
+            int rl = emit_row(pg + pos, FULL_ROW_MAX, &rb[j], kb[j],
+                              rb[j].skip_rank ? ",\"excl\":1" : "");
+            if (rl >= FULL_ROW_MAX) rl = FULL_ROW_MAX - 1;   /* snprintf's would-be length */
+            pos += rl;
+            first = false;
+        }
+    }
+    #undef FULL_BATCH
+    #undef FULL_ROW_MAX
+    pos += snprintf(pg + pos, sizeof(pg) - (size_t)pos, "]}");
+    elotto_chunk(req, pg, pos);
+    return elotto_chunk_end(req);
+}
+
+esp_err_t extremes_handler(httpd_req_t *req)
+{
+    static RunResult *ex;   /* httpd serialises handlers, so one shared buffer */
+    if (!ex)
+        ex = heap_caps_malloc((size_t)PASS_KEEP_EXTREME * sizeof(RunResult),
+                              MALLOC_CAP_SPIRAM);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    /* ?score=1: the scoring table — every number of this round's scoring, one
+     * row each, in the item row shape (emit_row) plus `sum`, the running
+     * Σ that picks the pool, and `passes` behind it. A query flag, not a new
+     * handler: the URI-handler cap fails silently. */
+    /* ⚠ A truncated query or value must never read as "key absent" and fall
+     * back to a default set — same rule as /start. Too long answers 400. */
+    char q[96], v[8];
+    size_t qlen = httpd_req_get_url_query_len(req);
+    if (qlen >= sizeof(q)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "query too long");
+        return ESP_OK;
+    }
+    bool have_q = qlen > 0 && httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK;
+    /* 1 = present (in v), 0 = absent, -1 = value too long. */
+    #define QPARAM(key) (!have_q ? 0 : ({ esp_err_t e_ = httpd_query_key_value(q, key, v, sizeof(v)); \
+                          e_ == ESP_OK ? 1 : e_ == ESP_ERR_HTTPD_RESULT_TRUNC ? -1 : 0; }))
+    int qs = QPARAM("sums");
+    if (qs < 0) goto bad;
+    if (qs > 0 && v[0] == '1')
+        return extremes_sums(req);
+    int qj = QPARAM("jumps");
+    if (qj < 0) goto bad;
+    if (qj > 0 && v[0] == '1')
+        return extremes_jumps(req);
+    int qf = QPARAM("full");
+    if (qf < 0) goto bad;
+    if (qf > 0 && v[0] == '1') {
+        long fv = 0;
+        int  qfr = QPARAM("from");
+        if (qfr < 0) goto bad;
+        if (qfr > 0) {
+            char *end;
+            fv = strtol(v, &end, 10);
+            if (end == v || *end || fv < 0 || fv > FULL_MAX + NUM_RUNS) goto bad;
+        }
+        return extremes_full(req, (int)fv);
+    }
+    int  want = EXTREMES_MAX;
+    int  qn = QPARAM("n");
+    if (qn < 0) goto bad;
+    if (qn > 0) {
+        char *end;
+        long nv = strtol(v, &end, 10);
+        if (end == v || *end || nv < 1 || nv > PASS_KEEP_EXTREME) goto bad;
+        want = (int)nv;
+    }
+    /* ?sort=<column name>&dir=high|low — the column the set is chosen on.
+     * Absent = largest Z* (-1). dir= belongs to sort= (absent = high);
+     * an unknown or truncated value, or dir= without sort=, answers 400. */
+    int  sort_ch  = -1;
+    bool sort_low = false;
+    int  qso = QPARAM("sort");
+    if (qso < 0) goto bad;
+    if (qso > 0) {
+        for (int c = 0; c < SCORE_SUM_N; c++)
+            if (strcmp(v, SCORE_SUM_NAME[c]) == 0) sort_ch = c;
+        if (sort_ch < 0) goto bad;
+    }
+    int qd = QPARAM("dir");
+    if (qd < 0 || (qd > 0 && qso == 0)) goto bad;
+    if (qd > 0) {
+        if (strcmp(v, "low") == 0)        sort_low = true;
+        else if (strcmp(v, "high") != 0)  goto bad;
+    }
+    int qsc = QPARAM("score");
+    if (qsc < 0) goto bad;
+    #undef QPARAM
+    if (qsc > 0 && v[0] == '1') {
+        const ScoreItem *R = g_status.score_rows;
+        int nr = R ? g_status.score_rows_n : 0;
+        char sb[448];
+        int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"pass\":%d,\"extremes\":[",
+                          nr, g_status.scoring_pass);
+        send_chunk(req, sb, sl, sizeof(sb));
+        bool first = true;
+        for (int i = 0; i < nr; i++) {
+            const ScoreItem *s = &R[i];
+            if (s->r.k == 0 && s->passes == 0) continue;   /* not measured yet */
+            char tail[96];
+            snprintf(tail, sizeof(tail), ",\"sum\":%.4f,\"sum_n\":%d,\"passes\":%d",
+                     (double)s->sum, (int)s->sum_n, (int)s->passes);
+            if (!first) elotto_chunk(req, ",", 1);
+            sl = emit_row(sb, sizeof(sb), &s->r, (double)s->key, tail);
+            send_chunk(req, sb, sl, sizeof(sb));
+            first = false;
+        }
+        elotto_chunk(req, "]}", 2);
+        return elotto_chunk_end(req);
+    }
+
+    /* crit/dir: what chose and ordered the set, as results_extremes()
+     * resolved it. */
+    int  held = 0, sc = SUM_KEY;
+    bool low = false;
+    int  n = results_extremes(ex, want, sort_ch, sort_low, &held, &sc, &low);
+    bool euro = (g_status.mode == MODE_EUROJACKPOT);
+
+    char buf[256];
+    int len = snprintf(buf, sizeof(buf),
+                       "{\"n\":%d,\"held\":%d,\"crit\":\"%s\",\"dir\":\"%s\",\"extremes\":[",
+                       n, held, SCORE_SUM_NAME[sc], low ? "low" : "high");
+    send_chunk(req, buf, len, sizeof(buf));
+    for (int i = 0; i < n; i++) {
+        if (i) elotto_chunk(req, ",", 1);
+        len = emit_run(buf, sizeof(buf), &ex[i], euro);
+        send_chunk(req, buf, len, sizeof(buf));
+    }
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
+
+bad:
+    httpd_resp_set_status(req, "400 Bad Request");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "n=1.." EL_STR(PASS_KEEP_EXTREME)
+                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, full=1[&from=]");
+    return ESP_OK;
+}
+
+/* ── /calibrate GET – the master's last camera sweep ──
+ * The WHOLE per-candidate table, not just the winner. A full sweep should
+ * produce a monotonic, explainable bias-vs-exposure curve rather than noise —
+ * if bias does not respond to exposure, the premise is wrong. One chosen point
+ * cannot answer that. Each row carries the gate bitmask it failed, so a sweep
+ * that certified nothing says which property was missing instead of only "no".
+ *
+ * Read-only: the sweep runs at the ROUND BOUNDARY, so this reports the
+ * real code path rather than a separate manual one that could quietly diverge
+ * from it. ⚠ `?runs=` / `?loops=` / `?baseline=` answer 400. Start a session,
+ * let the opening sweep run, then read this endpoint.
+ *
+ * Step 0 is always the setting that was in force when the sweep began. Against
+ * the same exposure appearing later in the ladder it is the camera_stats_reset()
+ * proof the gate asks for — two windows at the same setting must agree within
+ * sampling error — and from block 2 on it measures drift at a fixed operating
+ * point, which is what tells a genuinely moving optimum from a noisy sweep. */
+esp_err_t calibrate_handler(httpd_req_t *req)
+{
+    /* Body lives in the camera component now: the slaves serve the same path,
+     * and a per-node optical fault is diagnosed by comparing ladders, which is
+     * only meaningful if every node emits the same shape. */
+    return camera_cal_send_json(req, elotto_last_calibration());
+}
+
+/* ── /focus GET – the current target ─────────────────────────────────
+ * Deliberately NOT part of /status. That response is ~2.5 KB and polled at
+ * 1 Hz: too fat and too slow for the HTML card. This one is ~60 bytes at 10 Hz.
+ * `seq` is monotonic per window so a missed poll is visible; `on` is 0 in the
+ * inter-run gap. */
+esp_err_t focus_handler(httpd_req_t *req)
+{
+    FocusState f;
+    focus_copy(&f);
+
+    char buf[160];
+    int  pos = 0;
+    buf_append(buf, sizeof(buf), &pos,
+        "{\"seq\":%lu,\"on\":%d,\"p\":%d,\"k\":%d,\"n\":[",
+        (unsigned long)f.seq, f.active ? 1 : 0, g_status.paused ? 1 : 0, f.kind);
+    for (int i = 0; i < f.n && i < 6; i++)
+        buf_append(buf, sizeof(buf), &pos, "%s%d", i ? "," : "", f.nums[i]);
+    buf_append(buf, sizeof(buf), &pos, "],\"e\":[");
+    for (int i = 0; i < f.ne && i < 2; i++)
+        buf_append(buf, sizeof(buf), &pos, "%s%d", i ? "," : "", f.euro[i]);
+    buf_append(buf, sizeof(buf), &pos, "]}");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, buf);
+    return ESP_OK;
+}
+
+/* GET /diagjson — this node's own camera statistics, machine-readable.
+ *
+ * /diag is the human-facing page that renders all four nodes; this is the raw
+ * source behind the master's row, and each slave serves the same shape at its
+ * own /diag. */
+/* GET /diagjson[?all=1]
+ *
+ * Without `all` this is the master's own camera.
+ *
+ * `?all=1` is the COLLECTOR: it fires the 'D' query at every discovered node
+ * and returns one object with the whole array's front-end health, so a session
+ * post-mortem is one request instead of one per node plus a note of which IP
+ * was which. The per-node block carries `raw_bias`/`raw_sigma` alongside
+ * bias/sigma  — same bits.
+ *
+ * ⚠ 409 while a session is measuring. slaves_diag() is only safe between
+ * loops: firing 'D' between an 'M' and its 'Z:' would collide with the reply
+ * the measurement is waiting for.
+ * ⚠ A node that answers no `,raw=` reports 0/0 — that is ABSENT, not a raw
+ * bias of zero.
+ * ⚠ This deliberately does NOT run /camtest: it is heavy and already a
+ * master-only single call. */
+esp_err_t diagjson_handler(httpd_req_t *req)
+{
+    /* The collector adds ~380 B per node on top of the ~700 B cam block;
+     * eight nodes measure ~3,3 KB, MAX_NODES 9 ~3,7 KB. */
+    static char buf[6144];
+    int pos = 0;
+
+    char q[48], v[8];
+    bool all = (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+                httpd_query_key_value(q, "all", v, sizeof(v)) == ESP_OK &&
+                v[0] == '1');
+    if (all) {
+        if (g_status.state == ELOTTO_RUNNING) {
+            httpd_resp_set_status(req, "409 Conflict");
+            httpd_resp_set_type(req, "text/plain");
+            httpd_resp_sendstr(req, "a session is measuring -- abort it first");
+            return ESP_OK;
+        }
+        slaves_diag();
+    }
+
+    camera_stats_t cam;
+    camera_get_stats(&cam);
+    uint32_t exp_now = 0, gain_now = 0;
+    camera_get_exposure(&exp_now, &gain_now);
+    char dt_txt[16];
+    jnum(dt_txt, sizeof(dt_txt), "%.2f", cam.die_temp_c);
+
+    buf_append(buf, sizeof(buf), &pos,
+        "{"
+        "\"src\":\"camera-only\","
+        "\"cam\":{"
+        "\"ready\":%s,\"frame_pairs\":%llu,\"bits\":%llu,\"stuck_frames\":%lu,"
+        "\"bias\":%.6f,\"sigma\":%.4f,\"sigma_n\":%d,"
+        "\"autocorr\":[%.4f,%.4f,%.4f,%.4f],"
+        "\"mean_pixel\":%.2f,\"mbit_s\":%.3f,\"consume_mbit_s\":%.3f,"
+        "\"zero_diff\":%.4f,"
+        /* Same bits as bias/sigma above. See cam_raw_t in extract.h. */
+        "\"raw_bias\":%.6f,\"raw_sigma\":%.4f,\"raw_sigma_n\":%d,"
+        "\"raw_runs_z\":%.2f,"
+        /* P4 DIE temperature, not the sensor's. null = no driver. */
+        "\"die_temp\":%s,"
+        "\"drops\":%lu,\"waits\":%lu,\"stalls\":%lu,"
+        /* Where one frame pair's wall time goes. ms_wait is DQBUF, i.e. the
+         * loop waiting for the sensor; if that dominates, the extraction code
+         * is not what limits the bit rate. */
+        "\"ms_pair\":%.2f,\"ms_wait\":%.2f,\"ms_extract\":%.2f,\"ms_rest\":%.2f,"
+        "\"exposure\":%lu,\"gain\":%lu"
+        "}",
+        cam.ready ? "true" : "false",
+        (unsigned long long)cam.frame_pairs, (unsigned long long)cam.bits_extracted,
+        (unsigned long)cam.stuck_frame_count,
+        cam.bias, cam.sigma, cam.sigma_samples,
+        cam.autocorr_lag[0], cam.autocorr_lag[1], cam.autocorr_lag[2], cam.autocorr_lag[3],
+        cam.mean_pixel_level, cam.mbit_per_sec, cam.consume_mbit_per_sec,
+        cam.zero_diff_frac,
+        cam.raw_bias, cam.raw_sigma, cam.raw_sigma_samples, cam.raw_runs_z,
+        dt_txt,
+        (unsigned long)cam.ring_drops, (unsigned long)cam.consumer_waits,
+        (unsigned long)cam.stalls,
+        cam.ms_pair, cam.ms_wait, cam.ms_extract, cam.ms_rest,
+        (unsigned long)exp_now, (unsigned long)gain_now);
+
+    if (all) {
+        /* The master's own image id, the same 16 characters its /status calls
+         * fw_sha. "All four run the same
+         * code" is a policy, not a fact — this view has to make it checkable. */
+        char master_sha[17] = {0};
+        const esp_app_desc_t *fwd = esp_app_get_description();
+        for (int i = 0; i < 8; i++)
+            snprintf(master_sha + i * 2, 3, "%02x", fwd->app_elf_sha256[i]);
+
+        /* Discovery order — the same order z0..z3 and fw_nodes use — and the IP
+         * rides with each block so nothing is ever mapped by position.
+         * ⚠ Row 0 is the MASTER and slaves_diag() does not fill it: it queries
+         * the slaves over UDP and the master has no one to ask. Its row is
+         * filled here from its own live camera, so the array is uniform and the
+         * four nodes are actually comparable — which is the whole point of a
+         * collector. An unfilled row 0 read as a dead master. */
+        buf_append(buf, sizeof(buf), &pos, ",\"nodes\":[");
+        for (int i = 0; i < g_status.node_count; i++) {
+            const NodeStatus *N = &g_status.nodes[i];
+            bool     me = (i == 0);
+            double   mb   = me ? cam.mbit_per_sec : N->cam_mbit;
+            double   cmb  = me ? cam.consume_mbit_per_sec : (double)N->cam_cons_mbit;
+            uint32_t stl  = me ? cam.stalls       : N->cam_stalls;
+            double   rb   = me ? cam.raw_bias     : N->cam_raw_bias;
+            double   rs   = me ? cam.raw_sigma    : N->cam_raw_sigma;
+            double   bi   = me ? cam.bias         : N->cam_bias_now;
+            double   sg   = me ? cam.sigma        : N->cam_sigma_now;
+            uint32_t enow = me ? exp_now          : N->cam_exp_now;
+            uint32_t gnow = me ? gain_now         : N->cam_gain_now;
+            double   ct   = me ? (double)cam.die_temp_c : (double)N->die_temp_c;
+            char ct_txt[16];
+            if (isfinite(ct)) snprintf(ct_txt, sizeof(ct_txt), "%.2f", ct);
+            else              snprintf(ct_txt, sizeof(ct_txt), "null");
+            buf_append(buf, sizeof(buf), &pos,
+                "%s{\"ip\":\"%s\",\"ok\":%s,\"mbit_s\":%.3f,\"consume_mbit_s\":%.3f,"
+                "\"stalls\":%lu,"
+                /* exposure/gain are LIVE; cal_exp is what the last sweep chose.
+                 * They differ after a manual /expose or an uncertified sweep. */
+                "\"cam_sensor\":\"%s\","
+                "\"exposure\":%lu,\"gain\":%lu,"
+                "\"cal_exp\":%lu,\"cal_ok\":%d,\"cal_bias\":%.6f,"
+                "\"raw_bias\":%.6f,\"raw_sigma\":%.4f,"
+                "\"bias\":%.6f,\"sigma\":%.4f,"
+                /* ⚠ P4 DIE, not the camera. null = this node did not report it. */
+                "\"die_temp\":%s,"
+                "\"soft_down\":%s,\"lost\":%lu,\"reboots\":%lu,\"fw_sha\":\"%s\"}",
+                i ? "," : "", me ? "master" : N->ip,
+                N->ok ? "true" : "false", mb, cmb, (unsigned long)stl,
+                me ? camera_sensor_name() : (N->cam_sensor[0] ? N->cam_sensor : "?"),
+                (unsigned long)enow, (unsigned long)gnow,
+                (unsigned long)N->cam_exp, (int)N->cam_cal_ok, N->cam_bias,
+                rb, rs, bi, sg, ct_txt,
+                N->soft_down ? "true" : "false", (unsigned long)N->lost,
+                (unsigned long)N->reboots,
+                me ? master_sha : (N->fw_sha[0] ? N->fw_sha : "?"));
+        }
+        buf_append(buf, sizeof(buf), &pos,
+            "],\"node_count\":%d,\"collected\":true", g_status.node_count);
+    }
+    buf_append(buf, sizeof(buf), &pos, "}");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, buf);
+    return ESP_OK;
+}

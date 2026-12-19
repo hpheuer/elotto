@@ -1,11 +1,11 @@
 ---
 name: ui
-description: The master's web page and its readouts - parameter line, stat cards, Top-10 /extremes, Save files, camera-sigma jump board, soft-down origins, the Runs per round preview (rate model in sensor.h), start-form memory. Read before editing the page in main/elotto.c, changing the rate model, or interpreting its tables.
+description: The master's web page and its readouts - parameter line, stat cards, Top-10 /extremes, Save files, camera-sigma jump board, soft-down origins, the Runs per round preview (rate model in sensor.h), start-form memory. Read before editing the page in main/www/, changing the rate model, or interpreting its tables.
 ---
 
 # UI — what bites
 
-What the page shows is in `main/elotto.c`; this keeps what bites. The cross-file rules
+What the page shows is in `main/www/index.html`; this keeps what bites. The cross-file rules
 (⛔ jump board is a suspicion list, ⚠ /extremes poll and click limits, start-form memory changes no
 API default) are in the root `CLAUDE.md` under **UI**.
 
