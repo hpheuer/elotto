@@ -42,6 +42,7 @@ void focus_show_number(int value, bool is_euro);
 
 // Blank it. Sampling is over; what follows is dark time.
 void focus_off(void);
+void focus_copy(FocusState *out);   /* one consistent copy, for /focus */
 
 /* Measured window and gap, in ms. The segment-count-to-window conversion is
  * not stable, so the achievable window has to be read rather than assumed. */

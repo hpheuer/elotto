@@ -314,6 +314,10 @@ releases it — ⚠ `SESSION_IDLE_MS` must stay above the 60 s settle pause, whi
   under it. It is kept because without it a master crash would leave every slave locked until
   someone rebooted it.
 
+- ⚠ The same three endpoints refuse a foreign web page (403): allowed are the node itself, a page
+  from a numeric address in the node's /24 (the master's `/diag` posts `/expose` to the slaves) and
+  a local file (`tools/tune.html`). Opened by host name, the master's page cannot set a slave.
+
 ## Darkness — standing rules
 Every enclosure is **totally dark, LEDs off**; the entropy is readout noise. A light leak shows as
 `mean_px` rising — on any node `GET /linearity` (mean_px
@@ -364,6 +368,9 @@ signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 ---
 
 ## Build, Flash, Monitor
+**Host tests** — `python tools/hosttest/run.py` checks the statistics in `sensor.c` on the PC (needs
+clang with the MSVC build tools). Run it after touching them.
+
 **Build** — always through `build.ps1`, which sets the environment and forwards its arguments.
 Shell state does not survive between tool calls, and the script must use the **VS Code
 extension's** venv (`C:\Espressif\tools\python\v6.0.1\venv`), not `export.ps1`'s, or the build dir

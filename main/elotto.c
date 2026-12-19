@@ -41,6 +41,7 @@ static EventGroupHandle_t eth_event_group;
 
 /* CSRF guard (defined beside the webserver below); shared logic in elotto_ota. */
 static bool origin_ok(httpd_req_t *req);
+static bool lan_ok(httpd_req_t *req);
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -2080,12 +2081,12 @@ static int buf_append(char *buf, size_t cap, int *pos, const char *fmt, ...)
  * buffer in memory — a streamed header once overran its buffer and shipped a
  * slice of adjacent memory with it. Clamp once, here, rather than at every
  * call site. ⚠ A zero-length chunk is the END of the response, so it is never
- * sent from here: only httpd_resp_send_chunk(req, NULL, 0) ends one. */
+ * sent from here: only elotto_chunk(req, NULL, 0) ends one. */
 static esp_err_t send_chunk(httpd_req_t *req, const char *buf, int len, size_t cap)
 {
     if (len <= 0) return ESP_OK;
     if ((size_t)len >= cap) len = (int)cap - 1;
-    return httpd_resp_send_chunk(req, buf, len);
+    return elotto_chunk(req, buf, len);
 }
 
 /* /status goes out in chunks, so its buffer bounds one part, never the whole
@@ -2480,7 +2481,7 @@ static esp_err_t status_handler(httpd_req_t *req)
 
     status_spill(req, buf, sizeof(buf), &pos, &err);
     if (err == ESP_OK) err = send_chunk(req, buf, pos, sizeof(buf));
-    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    if (err == ESP_OK) err = elotto_chunk(req, NULL, 0);
     /* ESP_FAIL makes httpd close the socket instead of keeping a half-sent
      * response alive. */
     return err == ESP_OK ? ESP_OK : ESP_FAIL;
@@ -2513,9 +2514,8 @@ static esp_err_t evlog_send(httpd_req_t *req)
                        (unsigned long)ev[i].t_ms, ev[i].txt);
         send_chunk(req, buf, len, sizeof(buf));
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 static esp_err_t loops_handler(httpd_req_t *req)
@@ -2580,11 +2580,10 @@ static esp_err_t loops_handler(httpd_req_t *req)
                 (L->mean_mask >> k) & 1, lt_txt);
             send_chunk(req, buf, len, sizeof(buf));
         }
-        httpd_resp_send_chunk(req, "]}", 2);
+        elotto_chunk(req, "]}", 2);
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 /* ── /extremes GET — the best ranked items on a column ──────────────────
@@ -2615,7 +2614,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
     for (int i = 0; i < nsnap; i++) {
         const ScoreSnap *S = score_snap_at(i);
         if (!S) continue;
-        if (i) httpd_resp_send_chunk(req, ",", 1);
+        if (i) elotto_chunk(req, ",", 1);
         int mv = S->nnum;
         if (mv > 50) mv = 50;
         sl = snprintf(sb, sizeof(sb),
@@ -2623,7 +2622,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
                       (unsigned)S->round, (unsigned)S->euro, (unsigned)S->passes);
         send_chunk(req, sb, sl, sizeof(sb));
         for (int k = 1; k <= mv; k++) {
-            if (k > 1) httpd_resp_send_chunk(req, ",", 1);
+            if (k > 1) elotto_chunk(req, ",", 1);
             /* Σ Z* and the passes that added to it; null/0 = nothing added. */
             if (S->cnt[k] == 0)
                 sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":null,\"k\":0}", k);
@@ -2632,11 +2631,10 @@ static esp_err_t extremes_sums(httpd_req_t *req)
                               (double)S->sum[k], (unsigned)S->cnt[k]);
             send_chunk(req, sb, sl, sizeof(sb));
         }
-        httpd_resp_send_chunk(req, "]}", 2);
+        elotto_chunk(req, "]}", 2);
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 /* ?jumps=1 is the whole camera-jump board (WSIG_KEEP_N rows, biggest |jump|
@@ -2690,9 +2688,8 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
             nums, euro, (int)e->k, key, z, zr, dsp, nsd, ser, mau, byt);
         send_chunk(req, sb, sl, sizeof(sb));
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 /* ?full=1[&from=<i>]: every ranked pass item of the finished session, in
@@ -2729,7 +2726,7 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
         int n = results_full_rows(i, next, rb, kb, FULL_BATCH, &i);
         for (int j = 0; j < n; j++) {
             if (pos > (int)sizeof(pg) - FULL_ROW_MAX - 1) {
-                httpd_resp_send_chunk(req, pg, pos);
+                elotto_chunk(req, pg, pos);
                 pos = 0;
             }
             if (!first) pg[pos++] = ',';
@@ -2744,9 +2741,8 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
     #undef FULL_BATCH
     #undef FULL_ROW_MAX
     pos += snprintf(pg + pos, sizeof(pg) - (size_t)pos, "]}");
-    httpd_resp_send_chunk(req, pg, pos);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, pg, pos);
+    return elotto_chunk_end(req);
 }
 
 static esp_err_t extremes_handler(httpd_req_t *req)
@@ -2842,14 +2838,13 @@ static esp_err_t extremes_handler(httpd_req_t *req)
             char tail[96];
             snprintf(tail, sizeof(tail), ",\"sum\":%.4f,\"sum_n\":%d,\"passes\":%d",
                      (double)s->sum, (int)s->sum_n, (int)s->passes);
-            if (!first) httpd_resp_send_chunk(req, ",", 1);
+            if (!first) elotto_chunk(req, ",", 1);
             sl = emit_row(sb, sizeof(sb), &s->r, (double)s->key, tail);
             send_chunk(req, sb, sl, sizeof(sb));
             first = false;
         }
-        httpd_resp_send_chunk(req, "]}", 2);
-        httpd_resp_send_chunk(req, NULL, 0);
-        return ESP_OK;
+        elotto_chunk(req, "]}", 2);
+        return elotto_chunk_end(req);
     }
 
     /* crit/dir: what chose and ordered the set, as results_extremes()
@@ -2865,13 +2860,12 @@ static esp_err_t extremes_handler(httpd_req_t *req)
                        n, held, SCORE_SUM_NAME[sc], low ? "low" : "high");
     send_chunk(req, buf, len, sizeof(buf));
     for (int i = 0; i < n; i++) {
-        if (i) httpd_resp_send_chunk(req, ",", 1);
+        if (i) elotto_chunk(req, ",", 1);
         len = emit_run(buf, sizeof(buf), &ex[i], euro);
         send_chunk(req, buf, len, sizeof(buf));
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 
 bad:
     httpd_resp_set_status(req, "400 Bad Request");
@@ -2913,15 +2907,8 @@ static esp_err_t calibrate_handler(httpd_req_t *req)
  * inter-run gap. */
 static esp_err_t focus_handler(httpd_req_t *req)
 {
-    /* Read the state twice around the copy: the measurement task bumps `seq`
-     * last, so an unchanged seq proves the numbers belong to it. Cheaper than
-     * putting a lock on the run loop for a diagnostic read. */
     FocusState f;
-    for (int try = 0; try < 3; try++) {
-        uint32_t s0 = g_status.focus.seq;
-        f = g_status.focus;
-        if (g_status.focus.seq == s0) break;
-    }
+    focus_copy(&f);
 
     char buf[160];
     int  pos = 0;
@@ -3574,6 +3561,10 @@ static esp_err_t start_handler(httpd_req_t *req)
         g_status.k_sync         = parsed.k_sync;
         g_status.k_z            = parsed.k_z;
         g_status.pool_fix       = parsed.fix;
+        /* Cleared HERE, before RUNNING, and nowhere in the session task: an
+         * /abort or /pause that arrives while the task is starting must hold. */
+        g_status.abort_requested = false;
+        g_status.paused          = false;
         g_status.state          = ELOTTO_RUNNING;
         /* PINNED to the core the extraction task is NOT on. See
          * ELOTTO_CAM_CONSUMER_CORE in camera.h. */
@@ -3859,6 +3850,8 @@ static esp_err_t diagjson_handler(httpd_req_t *req)
     camera_get_stats(&cam);
     uint32_t exp_now = 0, gain_now = 0;
     camera_get_exposure(&exp_now, &gain_now);
+    char dt_txt[16];
+    jnum(dt_txt, sizeof(dt_txt), "%.2f", cam.die_temp_c);
 
     buf_append(buf, sizeof(buf), &pos,
         "{"
@@ -3873,7 +3866,7 @@ static esp_err_t diagjson_handler(httpd_req_t *req)
         "\"raw_bias\":%.6f,\"raw_sigma\":%.4f,\"raw_sigma_n\":%d,"
         "\"raw_runs_z\":%.2f,"
         /* P4 DIE temperature, not the sensor's. null = no driver. */
-        "\"die_temp\":%.2f,"
+        "\"die_temp\":%s,"
         "\"drops\":%lu,\"waits\":%lu,\"stalls\":%lu,"
         /* Where one frame pair's wall time goes. ms_wait is DQBUF, i.e. the
          * loop waiting for the sensor; if that dominates, the extraction code
@@ -3889,7 +3882,7 @@ static esp_err_t diagjson_handler(httpd_req_t *req)
         cam.mean_pixel_level, cam.mbit_per_sec, cam.consume_mbit_per_sec,
         cam.zero_diff_frac,
         cam.raw_bias, cam.raw_sigma, cam.raw_sigma_samples, cam.raw_runs_z,
-        cam.die_temp_c,
+        dt_txt,
         (unsigned long)cam.ring_drops, (unsigned long)cam.consumer_waits,
         (unsigned long)cam.stalls,
         cam.ms_pair, cam.ms_wait, cam.ms_extract, cam.ms_rest,
@@ -3975,7 +3968,7 @@ static esp_err_t diagjson_handler(httpd_req_t *req)
  * setting against a live mean_px, not a way to pin a node to a rung. */
 static esp_err_t expose_handler(httpd_req_t *req)
 {
-    if (!origin_ok(req)) return ESP_OK;
+    if (!lan_ok(req)) return ESP_OK;
     return camera_expose_handle(req, g_status.state == ELOTTO_RUNNING);
 }
 
@@ -3985,7 +3978,7 @@ static esp_err_t expose_handler(httpd_req_t *req)
  * it competes with the extraction task for the same core. */
 static esp_err_t camtest_handler(httpd_req_t *req)
 {
-    if (!origin_ok(req)) return ESP_OK;
+    if (!lan_ok(req)) return ESP_OK;
     return camera_selftest_handle(req, g_status.state == ELOTTO_RUNNING);
 }
 
@@ -4003,6 +3996,7 @@ static esp_err_t camlog_handler(httpd_req_t *req)
  * Drives the exposure registers, so it is refused for the whole session. */
 static esp_err_t linearity_handler(httpd_req_t *req)
 {
+    if (!lan_ok(req)) return ESP_OK;
     return camera_linearity_handle(req, g_status.state == ELOTTO_RUNNING);
 }
 
@@ -4134,17 +4128,16 @@ static void prefs_send(httpd_req_t *req)
             (unsigned)(gappct > GAP_PCT_MAX ? GAP_PCT_MAX : gappct));
     p += snprintf(js + p, sizeof(js) - p, "paintFormula();unlimHint();})();</script>");
     if (p > 0 && p < (int)sizeof(js))
-        httpd_resp_send_chunk(req, js, p);
+        elotto_chunk(req, js, p);
 }
 
 /* ── GET / ────────────────────────────────────────────────────────── */
 static esp_err_t root_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_sendstr_chunk(req, HTML);
+    elotto_chunk(req, HTML, HTTPD_RESP_USE_STRLEN);
     prefs_send(req);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    return elotto_chunk_end(req);
 }
 
 /* ── Webserver ────────────────────────────────────────────────────── */
@@ -4157,13 +4150,21 @@ static bool session_running(void) { return g_status.state == ELOTTO_RUNNING; }
 /* CSRF guard for every state-changing handler in this file. The shared check
  * lives in elotto_ota; this wrapper turns a refusal into the 403 the handler
  * already returns, so each call site stays a single line. */
-static bool origin_ok(httpd_req_t *req)
+static bool refuse_origin(httpd_req_t *req)
 {
-    if (elotto_httpd_same_origin(req)) return true;
     httpd_resp_set_status(req, "403 Forbidden");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "cross-origin request refused");
     return false;
+}
+static bool origin_ok(httpd_req_t *req)
+{
+    return elotto_httpd_same_origin(req) || refuse_origin(req);
+}
+/* The sensor endpoints, also called across nodes: see elotto_ota.h. */
+static bool lan_ok(httpd_req_t *req)
+{
+    return elotto_httpd_lan_origin(req) || refuse_origin(req);
 }
 
 static void start_webserver(void)

@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_app_desc.h"
@@ -30,6 +31,11 @@ static const char *TAG = "ota";
 #define BOOT_ATTEMPT_LIMIT 3
 #define HEALTHY_UPTIME_MS 30000
 #define UPLOAD_CHUNK      4096
+/* An upload holds the only httpd task, so a client that stops sending must not
+ * keep it: one receive timeout (cfg.recv_wait_timeout) is forgiven, the second
+ * in a row ends the upload, and so does the total time. */
+#define UPLOAD_MAX_TIMEOUTS 2
+#define UPLOAD_MAX_MS       180000
 
 #define NVS_NS         "otaboot"
 /* ⚠ The boots counter is deliberately not migrated from an earlier image: the
@@ -75,6 +81,7 @@ static void nvs_set_u8_commit(const char *key, uint8_t v)
 }
 
 bool elotto_ota_running_from_slot(void) { return s_from_slot; }
+bool elotto_ota_updating(void)          { return s_update_busy; }
 
 /* ── boot safety ──────────────────────────────────────────────────────── */
 
@@ -205,8 +212,11 @@ static esp_err_t refuse_409(httpd_req_t *req, const char *why)
 bool elotto_httpd_same_origin(httpd_req_t *req)
 {
     char origin[128] = "", host[128] = "";
-    if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK)
+    esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    if (oe == ESP_ERR_NOT_FOUND)
         return true;   /* no Origin header: curl / script / same-machine tool */
+    if (oe != ESP_OK)
+        return false;  /* present but unreadable (too long): not ours */
     if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK)
         return false;  /* cannot verify — refuse rather than trust */
 
@@ -227,6 +237,40 @@ bool elotto_httpd_same_origin(httpd_req_t *req)
     if (hl == 0) return false;
 
     return ol == hl && strncasecmp(o, host, ol) == 0;
+}
+
+/* "http://a.b.c.d…" or "a.b.c.d…" whose address is in the /24 of `host`. */
+static bool same_lan(const char *url, const char *host)
+{
+    if (strncmp(url, "http://", 7) == 0) url += 7;
+    unsigned a[4], h[4];
+    char     end = 0;
+    int      n = sscanf(url, "%3u.%3u.%3u.%3u%c", &a[0], &a[1], &a[2], &a[3], &end);
+    if (n < 4 || (n == 5 && end != ':' && end != '/')) return false;
+    if (sscanf(host, "%3u.%3u.%3u.%3u", &h[0], &h[1], &h[2], &h[3]) != 4) return false;
+    return a[3] <= 255 && a[0] == h[0] && a[1] == h[1] && a[2] == h[2];
+}
+
+bool elotto_httpd_lan_origin(httpd_req_t *req)
+{
+    char host[128] = "", v[128] = "";
+    bool get = req->method == HTTP_GET;
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) host[0] = 0;
+
+    if (!elotto_httpd_same_origin(req)) {
+        if (httpd_req_get_hdr_value_str(req, "Origin", v, sizeof(v)) != ESP_OK) return false;
+        if (!(get && strcmp(v, "null") == 0) && !same_lan(v, host)) return false;
+    }
+    if (!get) return true;
+    /* An <img> sends no Origin, only a Referer. A cut value still starts with
+     * the host, which is all same_lan() reads. */
+    v[0] = 0;
+    esp_err_t re = httpd_req_get_hdr_value_str(req, "Referer", v, sizeof(v));
+    if (re == ESP_ERR_NOT_FOUND) return true;
+    size_t hl = strlen(host);
+    const char *p = strncmp(v, "http://", 7) == 0 ? v + 7 : v;
+    if (hl && strncasecmp(p, host, hl) == 0 && (p[hl] == '/' || p[hl] == 0)) return true;
+    return same_lan(v, host);
 }
 
 static esp_err_t refuse_403(httpd_req_t *req, const char *why)
@@ -293,12 +337,18 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    int remaining = total;
+    int     remaining = total, timeouts = 0;
+    int64_t deadline  = esp_timer_get_time() + UPLOAD_MAX_MS * 1000LL;
     while (remaining > 0) {
         int want = remaining < UPLOAD_CHUNK ? remaining : UPLOAD_CHUNK;
         int got  = httpd_req_recv(req, buf, want);
-        if (got == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (esp_timer_get_time() > deadline) { err = ESP_ERR_TIMEOUT; break; }
+        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts >= UPLOAD_MAX_TIMEOUTS) { err = ESP_ERR_TIMEOUT; break; }
+            continue;
+        }
         if (got <= 0) { err = ESP_FAIL; break; }
+        timeouts = 0;
         err = esp_ota_write(h, buf, got);
         if (err != ESP_OK) break;
         remaining -= got;
@@ -320,12 +370,13 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     err = esp_ota_set_boot_partition(target);
-    s_update_busy = false;
     if (err != ESP_OK) {
+        s_update_busy = false;
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
         return ESP_FAIL;
     }
 
+    /* s_update_busy stays set: the node reboots in a moment. */
     nvs_set_u8_commit(NVS_KEY_BOOTS, 0);   /* a fresh image gets a fresh budget */
 
     char msg[128];

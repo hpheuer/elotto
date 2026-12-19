@@ -389,11 +389,13 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy);
  * the node was doing.
  *
  * Cheap: one mutex take and a struct copy, called once per ~2 s window.
+ * `cs` is the caller's camera_get_stats() from the END of the window: the
+ * camera keeps extracting, so statistics taken here would cover later bits too.
  * `mau` is the window's Maurer z (gcp_last_maurer()), NAN = none; the
  * camera does not compute it, the caller hands it over.
  *
  * Silently does nothing before camera_init(). */
-void camera_winlog_push(uint32_t tag, double mau);
+void camera_winlog_push(uint32_t tag, double mau, const camera_stats_t *cs);
 
 /* The serial statistics of the window just read (gcp.c, ser_finish()): the
  * lag-1..4 bit agreement z and the byte χ² z, NAN = none. The next

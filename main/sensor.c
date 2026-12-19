@@ -1231,6 +1231,17 @@ static double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
     return nt > 0 ? sync_rstar(c, m, nt) : NAN;
 }
 
+/* The master's own last window, for its /camlog ring: taken in measure_window()
+ * at the end of the window, filed by master_winlog() once the item is known.
+ * A void or faulted window is not filed, as on the slaves. */
+static camera_stats_t s_master_cs;
+static double         s_master_mau;
+static bool           s_master_win;
+static void master_winlog(uint32_t tag)
+{
+    if (s_master_win) camera_winlog_push(tag, s_master_mau, &s_master_cs);
+}
+
 static int measure_window(WindowMeas *w, bool scoring)
 {
     int nseg = segments_for(scoring);
@@ -1250,11 +1261,11 @@ static int measure_window(WindowMeas *w, bool scoring)
      * keeps adding mini-runs to the window statistics until the next flush, so
      * read later it would span more bits than the z above, by an amount that
      * follows the network. A slave reads its own when it replies. */
-    {
-        camera_stats_t cs;
-        camera_get_stats(&cs);
-        s_master_wsig = (zok && cs.win_sigma_samples > 0) ? (float)cs.win_sigma : NAN;
-    }
+    camera_get_stats(&s_master_cs);
+    s_master_wsig = (zok && s_master_cs.win_sigma_samples > 0)
+                  ? (float)s_master_cs.win_sigma : NAN;
+    s_master_mau  = maum;
+    s_master_win  = zok;
     /* The master's own time slots, at the same instant and for the same reason. */
     static float sl[MAX_NODES][EL_SLOTS];
     for (int i = 0; i < MAX_NODES; i++)
@@ -1342,7 +1353,7 @@ static void score_one_run(bool *ok, float znode[MAX_NODES],
      * of ~60 windows at every round boundary in the one time series that is
      * supposed to make gaps impossible to misread. The slaves log their
      * scoring windows too, tagged with the 'M' sequence. */
-    camera_winlog_push(0, gcp_last_maurer());
+    master_winlog(0);
     if (ok) *ok = (k > 0);
     if (mask) *mask = (k > 0) ? m.mask : 0;
     for (int i = 0; i < MAX_NODES; i++) {
@@ -2460,6 +2471,7 @@ static void quarantine_block(int block_idx)
     int ntot = g_status.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     int n = 0;
+    archive_lock();
     for (int j = 0; j < ntot; j++) {
         if ((int)g_status.results[j].block == block_idx &&
             g_status.results[j].k > 0 &&
@@ -2468,6 +2480,7 @@ static void quarantine_block(int block_idx)
             n++;
         }
     }
+    archive_unlock();
     if (n > 0)
         printf("pass: quarantine block %d (%d items) — soft-down trigger\n",
                block_idx, n);
@@ -2491,8 +2504,11 @@ static void publish_valid(const RunResult *r)
      * which at a 15-minute block is a few hundred rows of float arithmetic
      * between two ~5 s measurement windows. */
     if (s_blk_n >= PASS_OPEN_MIN_N) {
+        archive_lock();
         center_block((int)r->block);
         s_open_centred = true;
+        block_sig_refresh_open();
+        archive_unlock();
     }
     recompute_pass_ranks();
 }
@@ -2969,6 +2985,10 @@ static void record_loop(double loop_mean, int loop_idx)
  * centred: that is s_blocks_centred / s_open_centred, set by the callers, so
  * that a live re-centring cannot promote an open block to final.
  *
+ * ⚠ Call it with archive_lock() held, together with the s_blocks_centred /
+ * s_open_centred and block σ update that belongs to it: /extremes ranks the
+ * same rows on the HTTP task and must see all of it or none.
+ *
  * A node with fewer than 2 runs in the block gets no correction (its mean would
  * be the single value itself, which would zero that node's contribution). A
  * session with a pass never runs without the PSRAM archive: elotto_task() ends
@@ -3143,6 +3163,7 @@ static void close_block(int block_idx)
     /* Centre first: record_loop may quarantine this block and re-rank, and the
      * ranking must already see the centred values. Both read s_nacc, which
      * pairs_commit_block() clears, so both must run before it. */
+    archive_lock();
     center_block(block_idx);
     /* Final from here on: the sums this block was centred from are about to be
      * cleared, so its z_ctr will not change again. Freeze the ranking σ now,
@@ -3152,6 +3173,7 @@ static void close_block(int block_idx)
     if (block_idx + 1 > s_blocks_centred) s_blocks_centred = block_idx + 1;
     s_open_centred = false;              // the next block starts with nothing in it
     block_sig_compute(block_idx, true);
+    archive_unlock();
     record_loop(m, block_idx);           // before the clear of the sums
     recompute_pass_ranks();              // centring moved every item in the block
     pairs_commit_block();
@@ -3205,7 +3227,7 @@ void elotto_task(void *pvParam)
     g_status.round_total     = 0;
     g_status.scoring_done    = 0;
     g_status.scoring_pass    = 0;
-    g_status.abort_requested = false;
+    /* abort_requested and paused: cleared by /start, not here (see there). */
     g_status.elapsed_ms      = 0;
     g_status.slave_connected = false;
     g_status.result_count    = 0;
@@ -3327,6 +3349,7 @@ void elotto_task(void *pvParam)
         g_status.loop_hist = heap_caps_calloc(LOOP_HIST, sizeof(LoopStat), MALLOC_CAP_SPIRAM);
     g_status.pair_r_max      = 0.0;
     g_status.pair_n          = 0;
+    memset(g_status.pair_r, 0, sizeof(g_status.pair_r));
     g_status.pair_count      = 0;
     g_status.pair_r_i        = g_status.pair_r_j = 0;
     // Per-session transport health. "Zero lost triggers" is the Phase C gate,
@@ -3351,8 +3374,7 @@ void elotto_task(void *pvParam)
     // this one, and one that vanished does not sit in the table as a phantom.
     nodes_discover();
 
-    // After abort_requested is cleared, so a camera that is not ready can abort
-    // the session immediately instead of having the flag wiped by the reset above.
+    // A camera that is not ready aborts the session here.
     camera_source_begin();
     g_status.win_n_score = g_status.win_n_pass = 0;
     g_status.stack_free_min = 0;
@@ -3780,7 +3802,7 @@ void elotto_task(void *pvParam)
             /* The same window into this node's own ring, tagged with the
              * combination id so /camlog lines up against results[] — which
              * compaction will have eaten by the next round boundary. */
-            camera_winlog_push((uint32_t)(i + 1), gcp_last_maurer());
+            master_winlog((uint32_t)(i + 1));
             pairs_add_run(w.znode, w.have);
 
             r->index     = i + 1;
@@ -3857,6 +3879,7 @@ done:
      * sweep, scoring), where `block` may not even be
      * initialised and there is nothing to centre. */
     if (s_blk_n > 0) {
+        archive_lock();
         center_block(block);
         /* ⚠ And mark it final, which record_loop() would otherwise have done.
          * The aborted block deliberately gets no /loops row, so loops_done does
@@ -3865,6 +3888,7 @@ done:
         if (block + 1 > s_blocks_centred) s_blocks_centred = block + 1;
         s_open_centred = false;
         block_sig_compute(block, true);
+        archive_unlock();
     }
     pairs_commit_block();
     publish_pair_stats();

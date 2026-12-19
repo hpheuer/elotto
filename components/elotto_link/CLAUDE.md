@@ -7,6 +7,8 @@ A slave whose `camera_init()` failed at boot (no camera attached) answers `P` wi
 discovery leaves it out of the session — no slot, no drop, no reboot — and the Log names it.
 ⚠ It still hears the broadcast `M`/`K` and answers them; the master discards replies from
 addresses outside the session. Attaching a camera needs a node reboot to take effect.
+A slave that is receiving a firmware image answers `P` with `E:firmware update running` and is left
+out the same way; it voids every `M` and sweeps on no `K`.
 UDP loss is handled explicitly: every frame carries the sequence it answers, mismatches are dropped
 and counted (`net_stale`), a timed-out command is resent under the same sequence so a node replies
 from a one-entry cache instead of measuring twice.

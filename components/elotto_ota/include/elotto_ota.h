@@ -68,3 +68,36 @@ bool elotto_ota_running_from_slot(void);
  * tools) passes — the operator's whole update workflow runs over curl.
  * Returns true to allow the request. */
 bool elotto_httpd_same_origin(httpd_req_t *req);
+
+/* The same guard for the sensor endpoints (/expose, /linearity, /camtest),
+ * which are also used across nodes: the master's /diag page posts /expose to
+ * the slaves, and tools/tune.html runs from a file. Besides the same origin it
+ * allows a page served from a numeric address in this node's /24, and on GET
+ * the "null" origin of a local file. On GET it also reads the Referer, because
+ * an <img> sends no Origin.
+ * ⚠ A foreign page that suppresses its Referer still gets a GET through:
+ * browsers then send nothing that tells it from curl. */
+bool elotto_httpd_lan_origin(httpd_req_t *req);
+
+/* True from the start of an accepted /update until it fails or the node
+ * reboots into the new image. The slave's link task must not measure then. */
+bool elotto_ota_updating(void);
+
+/* Chunked sending that stops at the first error: after a failed send every
+ * further chunk would block send_wait_timeout on its own and hold the httpd
+ * task, /abort with it, for minutes. The error is latched in req->user_ctx,
+ * which httpd sets afresh for every request (no handler here uses it).
+ * End a response with `return elotto_chunk_end(req);` — ESP_FAIL makes httpd
+ * close the socket. */
+#define ELOTTO_SEND_FAILED ((void *)1)
+static inline esp_err_t elotto_chunk(httpd_req_t *req, const char *buf, ssize_t len)
+{
+    if (req->user_ctx == ELOTTO_SEND_FAILED) return ESP_FAIL;
+    esp_err_t err = httpd_resp_send_chunk(req, buf, len);
+    if (err != ESP_OK) req->user_ctx = ELOTTO_SEND_FAILED;
+    return err;
+}
+static inline esp_err_t elotto_chunk_end(httpd_req_t *req)
+{
+    return elotto_chunk(req, NULL, 0) == ESP_OK ? ESP_OK : ESP_FAIL;
+}

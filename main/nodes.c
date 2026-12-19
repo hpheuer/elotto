@@ -678,6 +678,12 @@ bool calibrate_all(const char *why)
 
 void slave_trigger(int nseg)
 {
+    /* These hold ONE window. A node that does not answer this one, or voids it,
+     * must read as "no value", not as its previous window again. */
+    for (int i = 0; i < MAX_NODES; i++) {
+        NodeStatus *N = &g_status.nodes[i];
+        N->cam_wsig_now = N->cam_mau_now = N->cam_ser_now = N->cam_byt_now = NAN;
+    }
     if (!s_slave_ok) return;
     char cmd[16];
     snprintf(cmd, sizeof(cmd), "M%d", nseg);

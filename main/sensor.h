@@ -433,15 +433,14 @@ _Static_assert(sizeof(RunResult) == 48, "results[] row is the internal-RAM budge
 // property that must hold is `active` ⟺ a run is sampling.
 typedef enum { FOCUS_NONE = 0, FOCUS_NUMBER = 1, FOCUS_DRAW = 2 } FocusKind;
 
-// Written by elotto_task, read by the /focus handler on the HTTP task. Not
-// locked: `seq` is bumped AFTER the numbers are stored and the reader re-reads
-// it, so a torn read is detected rather than served (see focus_publish()).
+// Written by elotto_task, read by the /focus handler on the HTTP task. Only
+// through focus.c, which locks it: read with focus_copy().
 typedef struct {
-    volatile uint32_t seq;      // monotonic; +1 per window. A gap seen by the UI
+    uint32_t seq;               // monotonic; +1 per window. A gap seen by the UI
                                 // means a window was missed entirely — the one
                                 // failure that credits an effect to the wrong
                                 // combination, so it is counted, not smoothed
-    volatile uint8_t  active;   // 1 = numbers on screen AND bits being collected
+    uint8_t  active;            // 1 = numbers on screen AND bits being collected
     uint8_t  kind;              // FocusKind
     uint8_t  n, ne;             // numbers in nums[] / euro[]
     uint8_t  nums[6];

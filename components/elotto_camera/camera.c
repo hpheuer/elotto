@@ -24,6 +24,7 @@
 #include "esp_cam_sensor.h"
 #include "esp_http_server.h"
 #include "camera.h"
+#include "elotto_ota.h"   /* elotto_chunk() */
 #include "extract.h"
 
 // OV5647 noise source.
@@ -667,7 +668,7 @@ static void publish_stats(void)
      * see raw_runs_z in camera.h for why it is not the textbook 1/2 form.
      *   V    = trans + 1                    (runs from transitions)
      *   E[V] = 2*n*pi*(1-pi) + 1
-     *   SD[V]= 2*sqrt(2n)*pi*(1-pi)
+     *   SD[V]= 2*sqrt(n)*pi*(1-pi)          (pi = 1/2: sqrt(n)/2)
      * Guarded on a real window: with pi at 0 or 1 the SD is zero and there is
      * nothing to standardise. */
     double raw_runs_z = 0.0;
@@ -676,7 +677,7 @@ static void publish_stats(void)
         double n  = (double)s_raw.bits;
         double pi = (double)s_raw.ones / n;
         double q  = pi * (1.0 - pi);
-        double sd = 2.0 * sqrt(2.0 * n) * q;
+        double sd = 2.0 * sqrt(n) * q;
         if (sd > 0.0)
             raw_runs_z = ((double)s_raw.trans + 1.0 - (2.0 * n * q + 1.0)) / sd;
     }
@@ -776,6 +777,12 @@ static void stats_reset_locked(void)
     s_stats.sigma_samples     = 0;
     s_stats.win_sigma         = 0.0;
     s_stats.win_sigma_samples = 0;
+    s_stats.raw_bias          = 0.0;
+    s_stats.raw_sigma         = 0.0;
+    s_stats.raw_sigma_samples = 0;
+    s_stats.raw_bits          = 0;
+    s_stats.raw_trans         = 0;
+    s_stats.raw_runs_z        = 0.0;
     s_stats.mean_pixel_level  = 0.0;
     s_stats.mbit_per_sec      = 0.0;
     s_stats.consume_mbit_per_sec = 0.0;
@@ -2031,7 +2038,7 @@ esp_err_t camera_cal_send_json(void *httpd_req, const camera_cal_t *c)
         c->raw_bias, c->raw_sigma, c->raw_runs_z,
         c->kept ? "true" : "false", camera_get_isp(),
         c->autocorr_max, c->mean_pixel_level, (unsigned long)c->elapsed_ms);
-    httpd_resp_send_chunk(req, buf, len);
+    elotto_chunk(req, buf, len);
 
     for (int i = 0; i < c->nsteps && i < CAM_CAL_MAX_STEPS; i++) {
         const camera_cal_step_t *s = &c->step[i];
@@ -2050,11 +2057,10 @@ esp_err_t camera_cal_send_json(void *httpd_req, const camera_cal_t *c)
             s->mean_pixel_level, s->zero_diff_frac,
             (unsigned long)s->stuck_frames, (unsigned long)s->fail,
             s->fail ? "false" : "true");
-        httpd_resp_send_chunk(req, buf, len);
+        elotto_chunk(req, buf, len);
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 /* ── POST /expose payload, shared by master and slave ───────────────────
@@ -2366,7 +2372,7 @@ static esp_err_t cam_bitscan_send(httpd_req_t *req, uint32_t sec)
             double ss = (double)x->mr_sumsq - m * mu * mu;
             if (ss > 0.0) sig = sqrt(ss / (m - 1.0)) / sqrt(CAM_RAW_MINIRUN_BITS * 0.25);
         }
-        double runs_z = 0.0, sd = 2.0 * sqrt(2.0 * n) * q;
+        double runs_z = 0.0, sd = 2.0 * sqrt(n) * q;
         if (sd > 0.0) runs_z = ((double)x->trans + 1.0 - (2.0 * n * q + 1.0)) / sd;
         double r[4], z[4];
         for (int L = 0; L < 4; L++) {
@@ -2575,13 +2581,13 @@ void camera_winlog_reset_record(void)
     memset(&s_serstat, 0, sizeof(s_serstat));
 }
 
-void camera_winlog_push(uint32_t tag, double mau)
+void camera_winlog_push(uint32_t tag, double mau, const camera_stats_t *cs)
 {
-    if (!s_mutex) return;
+    if (!s_mutex || !cs) return;
     if (!s_winlog) {
         /* calloc, not malloc: a partially written ring read by /camlog before
          * the first push completes would serve uninitialised floats as camera
-         * statistics. */
+         * statistics-> */
         s_winlog = calloc(CAM_WINLOG_N, sizeof(cam_winlog_t));
         if (!s_winlog) {
             ESP_LOGW(TAG_CAM, "winlog: %d entries would not allocate -- log off",
@@ -2589,23 +2595,20 @@ void camera_winlog_push(uint32_t tag, double mau)
             return;
         }
     }
-    camera_stats_t cs;
-    camera_get_stats(&cs);          /* takes s_mutex itself; do not nest */
-
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     cam_winlog_t *e = &s_winlog[s_winlog_head];
     e->t_ms  = (uint32_t)(esp_timer_get_time() / 1000);
     e->tag   = tag;
     e->ses   = s_winlog_ses;
-    e->wsig  = (float)cs.win_sigma;
-    e->wn    = cs.win_sigma_samples;
-    e->rsig  = (float)cs.raw_sigma;
-    e->rbias = (float)cs.raw_bias;
-    e->sig   = (float)cs.sigma;
-    e->bias  = (float)cs.bias;
-    e->px    = (float)cs.mean_pixel_level;
-    e->ac1   = (float)cs.autocorr_lag[0];
-    e->zdiff = (float)cs.zero_diff_frac;
+    e->wsig  = (float)cs->win_sigma;
+    e->wn    = cs->win_sigma_samples;
+    e->rsig  = (float)cs->raw_sigma;
+    e->rbias = (float)cs->raw_bias;
+    e->sig   = (float)cs->sigma;
+    e->bias  = (float)cs->bias;
+    e->px    = (float)cs->mean_pixel_level;
+    e->ac1   = (float)cs->autocorr_lag[0];
+    e->zdiff = (float)cs->zero_diff_frac;
     e->mau   = (float)mau;
     bool any = false;
     for (int i = 0; i < CAM_SER_N; i++) {
@@ -2662,7 +2665,7 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
         (double)ss.max[3], (double)ss.max[4],
         (unsigned long)ss.tag[0], (unsigned long)ss.tag[1], (unsigned long)ss.tag[2],
         (unsigned long)ss.tag[3], (unsigned long)ss.tag[4]);
-    httpd_resp_send_chunk(req, buf, len);
+    elotto_chunk(req, buf, len);
 
     /* Oldest first: head is the next slot to write, so the oldest of n entries
      * sits n back from it. */
@@ -2704,11 +2707,10 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
             (double)e.rsig, (double)e.rbias,
             (double)e.sig, (double)e.bias, (double)e.px, (double)e.ac1,
             (double)e.zdiff);
-        httpd_resp_send_chunk(req, buf, len);
+        elotto_chunk(req, buf, len);
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 /* ── GET /linearity — mean_px across an exposure ladder ───────────
@@ -2815,7 +2817,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     int len = snprintf(buf, sizeof(buf),
         "{\"ok\":true,\"gain\":%lu,\"restored_exposure\":%lu,\"settle_ms\":%d,"
         "\"steps\":[", (unsigned long)g0, (unsigned long)e0, settle);
-    httpd_resp_send_chunk(req, buf, len);
+    elotto_chunk(req, buf, len);
 
     for (int i = 0; i < nexp; i++) {
         /* ratio is against the PREVIOUS rung, and only when the exposure
@@ -2831,10 +2833,10 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
             i ? "," : "", (unsigned long)exps[i],
             applied[i] ? "true" : "false", px[i],
             px[i] / (double)exps[i], ratio, eratio, rs[i], ac[i]);
-        httpd_resp_send_chunk(req, buf, len);
+        elotto_chunk(req, buf, len);
     }
-    httpd_resp_send_chunk(req, "]}", 2);
-    httpd_resp_send_chunk(req, NULL, 0);
+    elotto_chunk(req, "]}", 2);
+    elotto_chunk(req, NULL, 0);
 
     ESP_LOGI(TAG_CAM, "linearity: %d rungs, exposure restored to %lu/%lu",
              nexp, (unsigned long)e0, (unsigned long)g0);

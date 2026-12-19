@@ -47,23 +47,35 @@ int64_t elapsed_ms_now(void)
     return (esp_timer_get_time() - s_t0 - s_paused_us) / 1000;
 }
 
+/* Guards g_status.focus: written by elotto_task, copied by the HTTP task. */
+static portMUX_TYPE s_focus_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void focus_copy(FocusState *out)
+{
+    taskENTER_CRITICAL(&s_focus_mux);
+    *out = g_status.focus;
+    taskEXIT_CRITICAL(&s_focus_mux);
+}
+
+/* ⚠ Does not touch `paused`: /start clears it, with abort_requested, before
+ * the session is RUNNING. Cleared here, a /pause that arrived meanwhile would
+ * be lost. */
 void focus_reset(void)
 {
+    taskENTER_CRITICAL(&s_focus_mux);
     memset(&g_status.focus, 0, sizeof(g_status.focus));
+    taskEXIT_CRITICAL(&s_focus_mux);
     s_focus_on_us = s_focus_off_us = 0;
     s_win_sum = s_gap_sum = 0.0;
     s_win_n = s_gap_n = 0;
     s_timing_kind = 0xFF;
     g_status.focus_win_ms = g_status.focus_gap_ms = 0.0f;
-    g_status.paused    = false;
     g_status.paused_ms = 0;
     s_paused_us = 0;
 }
 
-/* Put a target on screen. `seq` is bumped LAST and `active` with it, so a
- * reader that sees a given seq sees the numbers that belong to it (the /focus
- * handler re-reads seq to detect the race rather than taking a lock on the
- * measurement path). */
+/* Put a target on screen. All fields change under s_focus_mux (a few stores),
+ * so focus_copy() never returns a mix of two targets. */
 void focus_publish(FocusKind kind, const uint8_t *nums, int n,
                           const uint8_t *euro, int ne)
 {
@@ -87,16 +99,15 @@ void focus_publish(FocusKind kind, const uint8_t *nums, int n,
     s_focus_on_us = now;
 
     FocusState *F = &g_status.focus;
-    F->active = 0;
-    __sync_synchronize();
+    taskENTER_CRITICAL(&s_focus_mux);
     F->kind = (uint8_t)kind;
     F->n    = (uint8_t)n;
     F->ne   = (uint8_t)ne;
     for (int i = 0; i < n  && i < 6; i++) F->nums[i] = nums[i];
     for (int i = 0; i < ne && i < 2; i++) F->euro[i] = euro[i];
-    __sync_synchronize();
     F->seq++;
     F->active = 1;
+    taskEXIT_CRITICAL(&s_focus_mux);
 }
 
 void focus_show_number(int value, bool is_euro)
@@ -123,7 +134,9 @@ void focus_off(void)
         g_status.focus_win_ms = (float)(s_win_sum / s_win_n / 1000.0);
         if (s_gap_n) g_status.focus_gap_ms = (float)(s_gap_sum / s_gap_n / 1000.0);
     }
+    taskENTER_CRITICAL(&s_focus_mux);
     g_status.focus.active = 0;
+    taskEXIT_CRITICAL(&s_focus_mux);
 }
 
 /* Take this loop's window/gap means and start a fresh accumulation.
