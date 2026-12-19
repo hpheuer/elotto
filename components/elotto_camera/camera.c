@@ -906,7 +906,7 @@ static void camera_task(void *arg)
         }
 
         if (s_dump_req && s_dump_a && s_dump_b &&
-            s_dump_off + CAM_DUMP_N <= s_frame_size) {
+            s_frame_size >= CAM_DUMP_N && s_dump_off <= s_frame_size - CAM_DUMP_N) {
             memcpy(s_dump_a, (const uint8_t *)s_bufs[first.index] + s_dump_off, CAM_DUMP_N);
             memcpy(s_dump_b, (const uint8_t *)s_bufs[buf.index]   + s_dump_off, CAM_DUMP_N);
             s_dump_req  = false;
@@ -2201,7 +2201,10 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
  *   u16le  — one sample per little-endian 16-bit word, high byte 0..3
  * For each: mean sample, share of pixel diffs that are exactly 0, and the
  * LSB bias of the diff. The right layout reads like shot noise (few zero
- * diffs, bias ~0,5); the wrong one does not. offset 1 = middle of the frame. */
+ * diffs, bias ~0,5); the wrong one does not. offset 1 = middle of the frame.
+ * An offset whose CAM_DUMP_N bytes do not fit the frame is refused (400).
+ * ⚠ Compare against s_frame_size - CAM_DUMP_N, never off + CAM_DUMP_N: the sum
+ * wraps at 32 bits. */
 static esp_err_t cam_dump_send(httpd_req_t *req, uint32_t off)
 {
     if (!s_dump_a) s_dump_a = heap_caps_malloc(CAM_DUMP_N, MALLOC_CAP_SPIRAM);
@@ -2210,9 +2213,13 @@ static esp_err_t cam_dump_send(httpd_req_t *req, uint32_t off)
         httpd_resp_set_status(req, "500 Internal Server Error");
         return httpd_resp_sendstr(req, "{\"err\":\"no buffer\"}");
     }
-    if (off == 1) off = s_frame_size / 2;
+    const uint32_t off_max = s_frame_size - CAM_DUMP_N;
+    if (off == 1) off = s_frame_size / 2 < off_max ? s_frame_size / 2 : off_max;
+    if (off > off_max) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"err\":\"dump offset beyond the frame\"}");
+    }
     off -= off % 10;
-    if (off + CAM_DUMP_N > s_frame_size) off = (s_frame_size - CAM_DUMP_N) / 10 * 10;
     s_dump_off  = off;
     s_dump_done = false;
     s_dump_req  = true;
@@ -2395,8 +2402,16 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
 
     char qry[48], val[16];
     if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK) {
-        if (httpd_query_key_value(qry, "dump", val, sizeof(val)) == ESP_OK)
+        esp_err_t de = httpd_query_key_value(qry, "dump", val, sizeof(val));
+        if (de != ESP_ERR_NOT_FOUND) {
+            /* Digits only: strtoul() would take "-6" and wrap it. A number past
+             * 32 bits saturates and is refused as beyond the frame. */
+            if (de != ESP_OK || !val[0] || val[strspn(val, "0123456789")]) {
+                httpd_resp_set_status(req, "400 Bad Request");
+                return httpd_resp_sendstr(req, "{\"err\":\"dump: byte offset expected\"}");
+            }
             return cam_dump_send(req, (uint32_t)strtoul(val, NULL, 10));
+        }
         if (httpd_query_key_value(qry, "bitscan", val, sizeof(val)) == ESP_OK)
             return cam_bitscan_send(req, (uint32_t)strtoul(val, NULL, 10));
     }
