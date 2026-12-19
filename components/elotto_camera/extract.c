@@ -1087,9 +1087,12 @@ bool cam_extract_selftest(cam_selftest_t *out, uint32_t bytes)
         out->al_l1_ctrl = saved[0][0];
         out->al_l2_ctrl = saved[1][0];
 
-        for (int m = 0; m < 3; m++) {                 /* 0 L2, 1 L1, 2 both */
+        /* ⚠ No run with the L2 alone (m = 0, its results stay 0): it is the
+         * suspect for a state that slows every later extraction by a third to
+         * a half and survives esp_restart(), until the board loses power. */
+        for (int m = 1; m < 3; m++) {                 /* 1 L1, 2 both */
             for (int l = 0; l < 2; l++) {
-                bool on = (m == 2) || (m == 0 && l == 1) || (m == 1 && l == 0);
+                bool on = (m == 2) || (l == 0);
                 if (!on) continue;
                 REG_WRITE(base[l], 0);
                 REG_WRITE(base[l] + 4,  (uint32_t)a); REG_WRITE(base[l] + 8,  N);
