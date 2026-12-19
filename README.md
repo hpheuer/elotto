@@ -1,5 +1,7 @@
 # E-Lotto — GCP Analysis on ESP32-P4
 
+[![CI](https://github.com/hpheuer/elotto/actions/workflows/ci.yml/badge.svg)](https://github.com/hpheuer/elotto/actions/workflows/ci.yml)
+
 Ten ESP32-P4 boards, each with a camera in total darkness, measure the cameras' readout noise together
 and rank Eurojackpot and 6-of-49 numbers and combinations by how unusual that noise was, following the
 [Global Consciousness Project](https://grokipedia.com/page/Global_Consciousness_Project) method.
