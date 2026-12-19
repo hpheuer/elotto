@@ -152,7 +152,7 @@ stop survives as backstop for a compaction that cannot allocate.
   ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
   it would have no Z\*.
   ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
-  `round_base`/`round_item_base`) are subtle and documented at their definitions in `sensor.h` —
+  `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
   read them before touching anything that counts or indexes items.
   ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors, not a sample —
   never compute a distribution from its rows.
@@ -335,6 +335,11 @@ small commands · `web_page.c` + `www/*.html` the pages · `web_json.c` every JS
 form memory · `start_params.c` the `/start` whitelist, ranges and defaults.
 ⚠ Calls go downwards only: web → sensor → archive → pool → stats. Every reader of `results[]` on the HTTP task goes
 through `archive.h`, which takes the archive lock.
+⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it: `g_cfg` (the
+`/start` parameters), `g_ctl` (state, phase, abort, pause, fault — the only one with several writers), `g_run`,
+`g_blocks` in `sensor.h` · `g_arch` `archive.h` · `g_pool` `pool.h` · `g_net` `nodes.h` · `g_focus` `focus.h` · `g_eth` `eth.h`.
+A per-session field is cleared in its owner's `*_session_begin()`. ⚠ No initialiser on `g_arch`: one would put the
+whole 67 KB `results[]` into the firmware image.
 File-local traps live next to the code: `main/CLAUDE.md` (webserver sockets, `/diagjson`,
 `/expose`, PSRAM, task priority and core) and `components/*/CLAUDE.md`.
 ⛔ Polling the master during a measuring pass costs measurement — the HTTP task shares the consumer

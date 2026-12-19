@@ -8,6 +8,9 @@
 #include "focus.h"
 #include "stats.h"
 #include "pool.h"
+#include "nodes.h"
+
+PoolStatus g_pool;
 
 int comb(int n, int r)
 {
@@ -141,16 +144,16 @@ void score_publish_live(int ix)
         if (!b) break;
         used[b] = true;
         if (ix) {
-            g_status.pool_euro[n]   = (uint8_t)b;
-            g_status.pool_euro_z[n] = (float)A->key[b];
+            g_pool.pool_euro[n]   = (uint8_t)b;
+            g_pool.pool_euro_z[n] = (float)A->key[b];
         } else {
-            g_status.pool_main[n]   = (uint8_t)b;
-            g_status.pool_main_z[n] = (float)A->key[b];
+            g_pool.pool_main[n]   = (uint8_t)b;
+            g_pool.pool_main_z[n] = (float)A->key[b];
         }
         n++;
     }
-    if (ix) g_status.pool_n_euro = (uint8_t)n;
-    else    g_status.pool_n_main = (uint8_t)n;
+    if (ix) g_pool.pool_n_euro = (uint8_t)n;
+    else    g_pool.pool_n_main = (uint8_t)n;
 }
 
 /* The final pick — called once the whole scoring (both runs in Eurojackpot)
@@ -174,11 +177,11 @@ bool score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix)
     for (int i = 0; i < A->pool_size; i++) {
         int b = score_pick_best(A, used);
         if (b == 0) {
-            snprintf(g_status.fault, sizeof(g_status.fault),
+            snprintf(g_ctl.fault, sizeof(g_ctl.fault),
                      "scoring: only %d of %d candidates carry a Z* sum "
                      "— session aborted", i, A->pool_size);
-            printf("pass: %s\n", g_status.fault);
-            g_status.abort_requested = true;
+            printf("pass: %s\n", g_ctl.fault);
+            g_ctl.abort_requested = true;
             return false;
         }
         pool[i] = (uint8_t)b;
@@ -239,8 +242,8 @@ static int s_score_main_n;
 void score_rows_begin(int main_max, bool euro)
 {
     s_score_main_n = main_max;
-    ScoreItem *R = g_status.score_rows;
-    if (!R) { g_status.score_rows_n = 0; return; }
+    ScoreItem *R = g_pool.score_rows;
+    if (!R) { g_pool.score_rows_n = 0; return; }
     int n = main_max + (euro ? 12 : 0);
     if (n > SCORE_ROWS_MAX) n = SCORE_ROWS_MAX;
     memset(R, 0, (size_t)n * sizeof(ScoreItem));
@@ -249,7 +252,7 @@ void score_rows_begin(int main_max, bool euro)
         bool e = (i >= main_max);
         int  num = e ? i - main_max + 1 : i + 1;
         s->r.index = num;
-        s->r.round = (uint16_t)g_status.round;
+        s->r.round = (uint16_t)g_run.round;
         if (e) s->r.euro[0] = (uint8_t)num;
         else   s->r.nums[0] = (uint8_t)num;
         s->r.node_sd = NAN;
@@ -259,16 +262,16 @@ void score_rows_begin(int main_max, bool euro)
         s->r.mau     = NAN;
         s->key       = NAN;
     }
-    g_status.score_sig_z = 0.0;
-    g_status.score_span_n = 0;
-    g_status.score_rows_n = n;
+    g_pool.score_sig_z = 0.0;
+    g_pool.score_span_n = 0;
+    g_pool.score_rows_n = n;
 }
 
 ScoreItem *score_row(bool euro_pool, int k)
 {
     int i = euro_pool ? s_score_main_n + k - 1 : k - 1;
-    if (!g_status.score_rows || i < 0 || i >= g_status.score_rows_n) return NULL;
-    return &g_status.score_rows[i];
+    if (!g_pool.score_rows || i < 0 || i >= g_pool.score_rows_n) return NULL;
+    return &g_pool.score_rows[i];
 }
 
 /* ── Scoring-sum archive ───────────────────────────────────────────────
@@ -308,7 +311,7 @@ static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
     if (mv > 50) mv = 50;
     if (passes > UINT16_MAX) passes = UINT16_MAX;
     ScoreSnap *S = &s_snaps[n];
-    S->round  = (uint16_t)g_status.round;
+    S->round  = (uint16_t)g_run.round;
     S->euro   = euro ? 1 : 0;
     S->nnum   = (uint8_t)mv;
     S->passes = (uint16_t)passes;
@@ -335,7 +338,7 @@ void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate)
     if (passes > UINT16_MAX) passes = UINT16_MAX;
     int slot = euro ? 1 : 0;
     ScoreSnap *S = &s_snaps[slot];
-    S->round  = (uint16_t)g_status.round;
+    S->round  = (uint16_t)g_run.round;
     S->euro   = euro ? 1 : 0;
     S->nnum   = (uint8_t)mv;
     S->passes = (uint16_t)passes;
@@ -363,11 +366,40 @@ const ScoreSnap *score_snap_at(int i)
  * into this one. Abort does not come through here, Save still reads them. */
 void pool_session_begin(void)
 {
-    if (!g_status.score_rows)
-        g_status.score_rows = heap_caps_calloc(SCORE_ROWS_MAX, sizeof(ScoreItem),
+    if (!g_pool.score_rows)
+        g_pool.score_rows = heap_caps_calloc(SCORE_ROWS_MAX, sizeof(ScoreItem),
                                                MALLOC_CAP_SPIRAM);
-    g_status.score_rows_n = 0;
+    g_pool.score_rows_n = 0;
     score_snap_reset();
+    g_pool.pool_used_n = g_pool.pool_used_round = 0;
+    score_health_reset();
+}
+
+void score_health_reset(void)
+{
+    g_pool.score_sig_z  = 0.0;
+    g_pool.score_span_n = 0;
+}
+
+void pool_withdraw(void)
+{
+    g_pool.pool_n_main = g_pool.pool_n_euro = 0;
+}
+
+void pool_set_draw(int main_n, int euro_n)
+{
+    g_pool.pool_need_main = (uint8_t)main_n;
+    g_pool.pool_need_euro = (uint8_t)euro_n;
+}
+
+void pool_publish(int round, const uint8_t *pm, int nm, const uint8_t *pe, int ne)
+{
+    g_pool.pool_used_n     = nm + (g_pool.pool_need_euro ? ne : 0);
+    g_pool.pool_used_round = round;
+    for (int i = 0; i < nm; i++) g_pool.pool_main[i] = pm[i];
+    for (int i = 0; i < ne; i++) g_pool.pool_euro[i] = pe[i];
+    g_pool.pool_n_main = (uint8_t)nm;
+    g_pool.pool_n_euro = (uint8_t)ne;
 }
 
 /* Centre one scoring pass and publish its σ. The product Z* is applied by
@@ -389,7 +421,7 @@ void score_build_keys(const float zn[][MAX_NODES],
     bool   okz[MAX_NODES] = {false};
     for (int k = 1; k <= max_val; k++) {
         if (!scored[k]) continue;
-        for (int i = 0; i < MAX_NODES && i < g_status.node_count; i++) {
+        for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++) {
             if (!isnan((double)zn[k][i])) { mz[i] += (double)zn[k][i]; nz[i]++; }
         }
     }
@@ -405,7 +437,7 @@ void score_build_keys(const float zn[][MAX_NODES],
         double vs[MAX_NODES] = {0};
         for (int k = 1; k <= max_val; k++) {
             if (!scored[k]) continue;
-            for (int i = 0; i < MAX_NODES && i < g_status.node_count; i++)
+            for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++)
                 if (okz[i] && !isnan((double)zn[k][i])) {
                     double d = (double)zn[k][i] - mz[i];
                     vs[i] += d * d;
@@ -464,6 +496,6 @@ void score_build_keys(const float zn[][MAX_NODES],
     /* A near-constant span (one node's bits frozen) has no usable σ: Z/σ_z
      * would be huge and that one pass would own Σ Z*. 0 → Z* 0 for the pass. */
     if (sd * sd <= 1e-9) sd = 0.0;
-    g_status.score_sig_z  = sd;
-    g_status.score_span_n = n;
+    g_pool.score_sig_z  = sd;
+    g_pool.score_span_n = n;
 }

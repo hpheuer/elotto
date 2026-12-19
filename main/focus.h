@@ -12,12 +12,45 @@
 
 #include "sensor.h"
 
+// Current-item display: what is on screen right now, for exactly the window
+// its bits are collected in. The session is unattended; the one
+// property that must hold is `active` ⟺ a run is sampling.
+typedef enum { FOCUS_NONE = 0, FOCUS_NUMBER = 1, FOCUS_DRAW = 2 } FocusKind;
+
+// Written by elotto_task, read by the /focus handler on the HTTP task. Only
+// through focus.c, which locks it: read with focus_copy().
+typedef struct {
+    uint32_t seq;               // monotonic; +1 per window. A gap seen by the UI
+                                // means a window was missed entirely — the one
+                                // failure that credits an effect to the wrong
+                                // combination, so it is counted, not smoothed
+    uint8_t  active;            // 1 = numbers on screen AND bits being collected
+    uint8_t  kind;              // FocusKind
+    uint8_t  n, ne;             // numbers in nums[] / euro[]
+    uint8_t  nums[6];
+    uint8_t  euro[2];
+} FocusState;
+
+/* Written by focus.c. */
+typedef struct {
+    int64_t          paused_ms;           // total time held, excluded from elapsed_ms
+                                          // so a session with a 40-min break is not
+                                          // later read as continuous
+    float            focus_win_ms;        // measured mean lit window (the run)
+    float            focus_gap_ms;        // measured mean dark gap between runs —
+                                          // the gate asks whether the ~200 ms was
+                                          // free (existing overhead) or paid for
+    FocusState       focus;
+} FocusStatus;
+
+extern FocusStatus g_focus;
+
 /* Default intentional blank when a session does not override ?gap=. Live
- * sessions use g_status.gap_ms (set on /start); this is only the compile-time
+ * sessions use g_cfg.gap_ms (set on /start); this is only the compile-time
  * default matching RUN_S_DEFAULT × 0.4. */
 #define SCORE_GAP_MS 2000
 
-// The blank between runs, `ms` long (callers pass g_status.gap_ms).
+// The blank between runs, `ms` long (callers pass g_cfg.gap_ms).
 void run_gap_ms(int ms);
 
 /* ── Session clock ─────────────────────────────────────────────────── */

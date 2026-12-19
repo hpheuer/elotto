@@ -13,6 +13,8 @@
 #include "sensor.h"
 #include "focus.h"
 
+FocusStatus g_focus;
+
 /* ── Current-item display + pause ────────────────────────────────────────
  *
  * The HTML card shows what is being measured, WHILE it is being measured.
@@ -33,7 +35,7 @@ static int64_t s_focus_on_us, s_focus_off_us;
 static double  s_win_sum, s_gap_sum;
 static uint32_t s_win_n, s_gap_n;
 // Which kind the TIMING accumulators are currently describing. Separate from
-// g_status.focus.kind, which only exists while the panel is live — the timing
+// g_focus.focus.kind, which only exists while the panel is live — the timing
 // runs whether or not a browser is polling. 0xFF = nothing measured yet.
 static uint8_t s_timing_kind = 0xFF;
 
@@ -47,13 +49,13 @@ int64_t elapsed_ms_now(void)
     return (esp_timer_get_time() - s_t0 - s_paused_us) / 1000;
 }
 
-/* Guards g_status.focus: written by elotto_task, copied by the HTTP task. */
+/* Guards g_focus.focus: written by elotto_task, copied by the HTTP task. */
 static portMUX_TYPE s_focus_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void focus_copy(FocusState *out)
 {
     taskENTER_CRITICAL(&s_focus_mux);
-    *out = g_status.focus;
+    *out = g_focus.focus;
     taskEXIT_CRITICAL(&s_focus_mux);
 }
 
@@ -63,14 +65,14 @@ void focus_copy(FocusState *out)
 void focus_reset(void)
 {
     taskENTER_CRITICAL(&s_focus_mux);
-    memset(&g_status.focus, 0, sizeof(g_status.focus));
+    memset(&g_focus.focus, 0, sizeof(g_focus.focus));
     taskEXIT_CRITICAL(&s_focus_mux);
     s_focus_on_us = s_focus_off_us = 0;
     s_win_sum = s_gap_sum = 0.0;
     s_win_n = s_gap_n = 0;
     s_timing_kind = 0xFF;
-    g_status.focus_win_ms = g_status.focus_gap_ms = 0.0f;
-    g_status.paused_ms = 0;
+    g_focus.focus_win_ms = g_focus.focus_gap_ms = 0.0f;
+    g_focus.paused_ms = 0;
     s_paused_us = 0;
 }
 
@@ -98,7 +100,7 @@ void focus_publish(FocusKind kind, const uint8_t *nums, int n,
     if (s_focus_off_us) { s_gap_sum += (double)(now - s_focus_off_us); s_gap_n++; }
     s_focus_on_us = now;
 
-    FocusState *F = &g_status.focus;
+    FocusState *F = &g_focus.focus;
     taskENTER_CRITICAL(&s_focus_mux);
     F->kind = (uint8_t)kind;
     F->n    = (uint8_t)n;
@@ -131,11 +133,11 @@ void focus_off(void)
         s_win_n++;
         s_focus_on_us  = 0;
         s_focus_off_us = now;
-        g_status.focus_win_ms = (float)(s_win_sum / s_win_n / 1000.0);
-        if (s_gap_n) g_status.focus_gap_ms = (float)(s_gap_sum / s_gap_n / 1000.0);
+        g_focus.focus_win_ms = (float)(s_win_sum / s_win_n / 1000.0);
+        if (s_gap_n) g_focus.focus_gap_ms = (float)(s_gap_sum / s_gap_n / 1000.0);
     }
     taskENTER_CRITICAL(&s_focus_mux);
-    g_status.focus.active = 0;
+    g_focus.focus.active = 0;
     taskEXIT_CRITICAL(&s_focus_mux);
 }
 
@@ -167,15 +169,15 @@ void focus_timing_take(float *win_ms, float *gap_ms)
  * break and the session is not later read as continuous. */
 void pause_gate(void)
 {
-    if (!g_status.paused) return;
+    if (!g_ctl.paused) return;
     focus_off();                       // panel switches to its paused state
     int64_t p0 = esp_timer_get_time();
-    while (g_status.paused && !g_status.abort_requested) {
+    while (g_ctl.paused && !g_ctl.abort_requested) {
         vTaskDelay(pdMS_TO_TICKS(100));
-        g_status.paused_ms = (s_paused_us + esp_timer_get_time() - p0) / 1000;
+        g_focus.paused_ms = (s_paused_us + esp_timer_get_time() - p0) / 1000;
     }
     s_paused_us += esp_timer_get_time() - p0;
-    g_status.paused_ms  = s_paused_us / 1000;
+    g_focus.paused_ms  = s_paused_us / 1000;
     // The gap timer would otherwise charge the whole break to the inter-run gap
     // and make focus_gap_ms meaningless.
     s_focus_off_us = esp_timer_get_time();

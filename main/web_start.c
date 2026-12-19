@@ -34,21 +34,21 @@ static void prefs_save(void)
 {
     nvs_handle_t h;
     if (nvs_open(PREF_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    uint16_t run10 = (uint16_t)((g_status.run_target_ms + 50) / 100);
-    uint16_t mx    = (uint16_t)g_status.runs_cap;
+    uint16_t run10 = (uint16_t)((g_cfg.run_target_ms + 50) / 100);
+    uint16_t mx    = (uint16_t)g_cfg.runs_cap;
     nvs_set_u16(h, "run10", run10);
-    nvs_set_u16(h, "srun10", (uint16_t)((g_status.score_target_ms + 50) / 100));
+    nvs_set_u16(h, "srun10", (uint16_t)((g_cfg.score_target_ms + 50) / 100));
     nvs_set_u16(h, "maxruns", mx);
-    nvs_set_u8(h,  "passes", (uint8_t)g_status.scoring_passes);
+    nvs_set_u8(h,  "passes", (uint8_t)g_cfg.scoring_passes);
     /* The old "wpre" blob is left unread. These replace it. */
-    nvs_set_u8(h,  "kdn",   pref_w100(g_status.k_dn));
-    nvs_set_u8(h,  "kmau",  pref_w100(g_status.k_mau));
-    nvs_set_u8(h,  "kser",  pref_w100(g_status.k_ser));
-    nvs_set_u8(h,  "kdisp", pref_w100(g_status.k_disp));
-    nvs_set_u8(h,  "kbyt",  pref_w100(g_status.k_byt));
-    nvs_set_u8(h,  "ksync", pref_w100(g_status.k_sync));
-    nvs_set_u8(h,  "kz",    pref_w100(g_status.k_z));
-    nvs_set_u8(h,  "fix",   (uint8_t)g_status.pool_fix);
+    nvs_set_u8(h,  "kdn",   pref_w100(g_cfg.k_dn));
+    nvs_set_u8(h,  "kmau",  pref_w100(g_cfg.k_mau));
+    nvs_set_u8(h,  "kser",  pref_w100(g_cfg.k_ser));
+    nvs_set_u8(h,  "kdisp", pref_w100(g_cfg.k_disp));
+    nvs_set_u8(h,  "kbyt",  pref_w100(g_cfg.k_byt));
+    nvs_set_u8(h,  "ksync", pref_w100(g_cfg.k_sync));
+    nvs_set_u8(h,  "kz",    pref_w100(g_cfg.k_z));
+    nvs_set_u8(h,  "fix",   (uint8_t)g_cfg.pool_fix);
     if (s_pref_gap_pct >= 0) nvs_set_u8(h, "gappct", (uint8_t)s_pref_gap_pct);
     nvs_commit(h);
     nvs_close(h);
@@ -157,84 +157,16 @@ static esp_err_t start_refuse(httpd_req_t *req, const char *msg)
     return ESP_OK;
 }
 
-/* Fields /start writes. Restored if the session task cannot be created, so a
- * 500 cannot relabel the finished session. */
-typedef struct {
-    ElottoMode   mode;
-    int          runs_total;
-    bool         unlimited;
-    int          runs_cap;
-    int          scoring_passes;
-    int          run_target_ms;
-    int          gap_ms;
-    int          run_segments;
-    int          score_target_ms, score_gap_ms, score_segments;
-    int          cal_budget_ms;
-    double       k_dn, k_mau, k_ser, k_disp, k_byt, k_sync, k_z;
-    int          pool_fix;
-    ElottoState  state;
-} StartSnap;
-
-static void start_snap_save(StartSnap *s)
-{
-    s->mode          = g_status.mode;
-    s->runs_total    = g_status.runs_total;
-    s->unlimited     = g_status.unlimited;
-    s->runs_cap      = g_status.runs_cap;
-    s->scoring_passes = g_status.scoring_passes;
-    s->run_target_ms = g_status.run_target_ms;
-    s->gap_ms        = g_status.gap_ms;
-    s->run_segments  = g_status.run_segments;
-    s->score_target_ms = g_status.score_target_ms;
-    s->score_gap_ms    = g_status.score_gap_ms;
-    s->score_segments  = g_status.score_segments;
-    s->cal_budget_ms = g_status.cal_budget_ms;
-    s->k_dn          = g_status.k_dn;
-    s->k_mau         = g_status.k_mau;
-    s->k_ser         = g_status.k_ser;
-    s->k_disp        = g_status.k_disp;
-    s->k_byt         = g_status.k_byt;
-    s->k_sync        = g_status.k_sync;
-    s->k_z           = g_status.k_z;
-    s->pool_fix      = g_status.pool_fix;
-    s->state         = g_status.state;
-}
-
-static void start_snap_restore(const StartSnap *s)
-{
-    g_status.mode          = s->mode;
-    g_status.runs_total    = s->runs_total;
-    g_status.unlimited     = s->unlimited;
-    g_status.runs_cap      = s->runs_cap;
-    g_status.scoring_passes = s->scoring_passes;
-    g_status.run_target_ms = s->run_target_ms;
-    g_status.gap_ms        = s->gap_ms;
-    g_status.run_segments  = s->run_segments;
-    g_status.score_target_ms = s->score_target_ms;
-    g_status.score_gap_ms    = s->score_gap_ms;
-    g_status.score_segments  = s->score_segments;
-    g_status.cal_budget_ms = s->cal_budget_ms;
-    g_status.k_dn          = s->k_dn;
-    g_status.k_mau         = s->k_mau;
-    g_status.k_ser         = s->k_ser;
-    g_status.k_disp        = s->k_disp;
-    g_status.k_byt         = s->k_byt;
-    g_status.k_sync        = s->k_sync;
-    g_status.k_z           = s->k_z;
-    g_status.pool_fix      = s->pool_fix;
-    g_status.state         = s->state;
-}
-
 esp_err_t start_handler(httpd_req_t *req)
 {
     if (!origin_ok(req)) return ESP_OK;
-    if (g_status.state == ELOTTO_RUNNING) {
+    if (g_ctl.state == ELOTTO_RUNNING) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "session already running -- abort it first");
         return ESP_OK;
     }
     {
-        /* ⚠ NOTHING in g_status is written until every parameter has validated.
+        /* ⚠ NOTHING published is written until every parameter has validated.
          * Every refusal below is a 400, and a 400 must leave the FINISHED
          * session alone: /status still describes it, and rewriting the
          * Z* weights there would relabel what the page shows about it. Parse
@@ -253,44 +185,47 @@ esp_err_t start_handler(httpd_req_t *req)
         /* ── COMMIT. No 400 past here. A 500 restores the snapshot so /status
          * of the finished session stays labelled. RUNNING is
          * claimed BEFORE the task exists so a second /start hits 409. */
-        StartSnap snap;
-        start_snap_save(&snap);
-        g_status.mode           = parsed.mode;
-        g_status.runs_total     = 0;
-        g_status.unlimited      = true;
-        g_status.runs_cap       = parsed.runs_cap;
-        g_status.scoring_passes = parsed.passes;
-        g_status.run_target_ms  = parsed.run_ms;
-        g_status.gap_ms         = parsed.gap_ms;
-        g_status.run_segments   = parsed.segments;
-        g_status.score_target_ms = parsed.srun_ms;
-        g_status.score_gap_ms   = parsed.sgap_ms;
-        g_status.score_segments = parsed.ssegments;
-        g_status.cal_budget_ms  = parsed.cal_ms;
-        g_status.fake_pool      = parsed.fake_pool;
-        g_status.k_dn           = parsed.k_dn;
-        g_status.k_mau          = parsed.k_mau;
-        g_status.k_ser          = parsed.k_ser;
-        g_status.k_disp         = parsed.k_disp;
-        g_status.k_byt          = parsed.k_byt;
-        g_status.k_sync         = parsed.k_sync;
-        g_status.k_z            = parsed.k_z;
-        g_status.pool_fix       = parsed.fix;
+        const SessionCfg  old_cfg   = g_cfg;
+        const int         old_total = g_run.runs_total;
+        const ElottoState old_state = g_ctl.state;
+        g_cfg.mode           = parsed.mode;
+        g_run.runs_total     = 0;
+        g_cfg.unlimited      = true;
+        g_cfg.runs_cap       = parsed.runs_cap;
+        g_cfg.scoring_passes = parsed.passes;
+        g_cfg.run_target_ms  = parsed.run_ms;
+        g_cfg.gap_ms         = parsed.gap_ms;
+        g_cfg.run_segments   = parsed.segments;
+        g_cfg.score_target_ms = parsed.srun_ms;
+        g_cfg.score_gap_ms   = parsed.sgap_ms;
+        g_cfg.score_segments = parsed.ssegments;
+        g_cfg.cal_budget_ms  = parsed.cal_ms;
+        g_cfg.fake_pool      = parsed.fake_pool;
+        g_cfg.k_dn           = parsed.k_dn;
+        g_cfg.k_mau          = parsed.k_mau;
+        g_cfg.k_ser          = parsed.k_ser;
+        g_cfg.k_disp         = parsed.k_disp;
+        g_cfg.k_byt          = parsed.k_byt;
+        g_cfg.k_sync         = parsed.k_sync;
+        g_cfg.k_z            = parsed.k_z;
+        g_cfg.pool_fix       = parsed.fix;
         /* Cleared HERE, before RUNNING, and nowhere in the session task: an
          * /abort or /pause that arrives while the task is starting must hold. */
-        g_status.abort_requested = false;
-        g_status.paused          = false;
-        g_status.state          = ELOTTO_RUNNING;
+        g_ctl.abort_requested = false;
+        g_ctl.paused          = false;
+        g_ctl.state          = ELOTTO_RUNNING;
         /* PINNED to the core the extraction task is NOT on. See
          * ELOTTO_CAM_CONSUMER_CORE in camera.h. */
         if (xTaskCreatePinnedToCore(elotto_task, "elotto", ELOTTO_TASK_STACK, NULL, 5, NULL,
                                     ELOTTO_CAM_CONSUMER_CORE) != pdPASS) {
-            start_snap_restore(&snap);
+            g_cfg            = old_cfg;
+            g_run.runs_total = old_total;
+            g_ctl.state      = old_state;
             httpd_resp_set_status(req, "500 Internal Server Error");
             httpd_resp_sendstr(req, "no heap for the session task");
             return ESP_OK;
         }
-        /* After the task exists, because prefs_save() reads g_status and a
+        /* After the task exists, because prefs_save() reads g_cfg and a
          * 500 must not have written NVS. */
         if (parsed.from_form) {
             s_pref_gap_pct = parsed.gap_pct;

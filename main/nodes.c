@@ -19,6 +19,9 @@
 #include "camera.h"
 #include "gcp.h"
 #include "elotto_link.h"
+#include "eth.h"
+
+ArrayStatus g_net = { .drop_uptime_ms = -1, .drop_node = -1 };
 
 /* Defined below, beside the miss rule it belongs to; the camera-fault path
  * further down is the other caller. */
@@ -26,7 +29,7 @@ static void note_first_drop(int node);
 
 /* Camera failure policy — report and reboot, never substitute.
  * A node whose camera stops delivering is:
- *   1. named in g_status.fault, where the operator can actually see it,
+ *   1. named in g_ctl.fault, where the operator can actually see it,
  *   2. dropped from the combine, and
  *   3. rebooted — the camera is brought up in app_main, so a restart is the one
  *      recovery available to software, and a node that comes back rejoins the
@@ -38,44 +41,44 @@ static void note_first_drop(int node);
  * strength. */
 void node_camera_failed(int node, const char *why)
 {
-    if (node < 0 || node >= g_status.node_count) return;
-    bool first = !g_status.nodes[node].cam_fault;
-    g_status.nodes[node].cam_fault = 1;
+    if (node < 0 || node >= g_net.node_count) return;
+    bool first = !g_net.nodes[node].cam_fault;
+    g_net.nodes[node].cam_fault = 1;
 
-    if (g_status.nodes[node].ok) {
-        g_status.nodes[node].ok = false;
-        g_status.node_ok--;
+    if (g_net.nodes[node].ok) {
+        g_net.nodes[node].ok = false;
+        g_net.node_ok--;
     }
-    const char *name = node ? g_status.nodes[node].ip : "master";
+    const char *name = node ? g_net.nodes[node].ip : "master";
     printf("node %d (%s): CAMERA FAULT (%s) -- dropped, %d node(s) left\n",
-           node, name, why, g_status.node_ok);
+           node, name, why, g_net.node_ok);
 
     // First failure wins the message: the operator needs the node that went
     // first, not whichever happened to fail last.
-    if (first && !g_status.fault[0])
-        snprintf(g_status.fault, sizeof(g_status.fault),
+    if (first && !g_ctl.fault[0])
+        snprintf(g_ctl.fault, sizeof(g_ctl.fault),
                  "camera fault on %s (%s) - node dropped and rebooted", name, why);
 
     if (node > 0) {
-        g_status.nodes[node].reboots++;
+        g_net.nodes[node].reboots++;
         slave_reboot(node - 1);
     }
     note_first_drop(node);
 
-    int floor_n = (g_status.node_count >= 2) ? 2 : 1;
-    if (g_status.node_ok < floor_n) {
-        g_status.noise_stalled   = true;
-        g_status.abort_requested = true;
-        snprintf(g_status.fault, sizeof(g_status.fault),
+    int floor_n = (g_net.node_count >= 2) ? 2 : 1;
+    if (g_net.node_ok < floor_n) {
+        g_ctl.noise_stalled   = true;
+        g_ctl.abort_requested = true;
+        snprintf(g_ctl.fault, sizeof(g_ctl.fault),
                  "camera fault on %s (%s) - only %d node(s) left, session aborted",
-                 name, why, g_status.node_ok);
+                 name, why, g_net.node_ok);
     }
 }
 
 void node_flush_result(int node, bool flushed)
 {
-    if (node < 0 || node >= g_status.node_count) return;
-    NodeStatus *N = &g_status.nodes[node];
+    if (node < 0 || node >= g_net.node_count) return;
+    NodeStatus *N = &g_net.nodes[node];
     if (!N->ok) return;                    /* already out: one fault, one reboot */
     if (flushed) { N->flush_streak = 0; return; }
     if (++N->flush_streak < NODE_FLUSH_LIMIT) return;
@@ -115,21 +118,21 @@ _Static_assert(CONFIG_LWIP_UDP_RECVMBOX_SIZE >= 2 * MAX_SLAVES,
  * only the first one lands: what a diagnosis needs is the state at the moment
  * the array started falling apart, not the moment the last node left.
  *
- * Reading g_status.eth_up rather than polling the PHY is deliberate -- the
+ * Reading g_eth.eth_up rather than polling the PHY is deliberate -- the
  * event handler in elotto.c already holds the authoritative value, and a drop
  * is decided from the measurement task, which must not block on MDIO. */
 static void note_first_drop(int node)
 {
-    if (g_status.drop_uptime_ms >= 0) return;
-    g_status.drop_uptime_ms = esp_timer_get_time() / 1000;
-    g_status.drop_eth_up    = g_status.eth_up;
-    g_status.drop_eth_downs = g_status.eth_downs;
-    g_status.drop_node      = node;
+    if (g_net.drop_uptime_ms >= 0) return;
+    g_net.drop_uptime_ms = esp_timer_get_time() / 1000;
+    g_net.drop_eth_up    = g_eth.eth_up;
+    g_net.drop_eth_downs = g_eth.eth_downs;
+    g_net.drop_node      = node;
     printf("drop forensics: node %d at uptime %lld ms, master eth %s, "
            "%lu link down(s) since boot\n",
-           node, (long long)g_status.drop_uptime_ms,
-           g_status.drop_eth_up ? "UP" : "DOWN",
-           (unsigned long)g_status.drop_eth_downs);
+           node, (long long)g_net.drop_uptime_ms,
+           g_net.drop_eth_up ? "UP" : "DOWN",
+           (unsigned long)g_net.drop_eth_downs);
 }
 
 static bool     s_slave_ok = false;   // at least one slave is participating
@@ -138,7 +141,7 @@ static uint32_t s_seq;
 static struct sockaddr_in s_bcast;
 static struct { uint32_t seq; char cmd[24]; } s_pending;
 
-/* Per-slave link state. g_status.nodes[k+1] is the published view of s_link[k];
+/* Per-slave link state. g_net.nodes[k+1] is the published view of s_link[k];
  * this holds what only the transport needs. */
 typedef struct {
     struct sockaddr_in addr;
@@ -253,7 +256,7 @@ static int link_recv_any(uint32_t seq, char *out, int cap, int64_t deadline)
         uint32_t rseq;
         char    *payload;
         if (!elotto_link_parse(buf, &rseq, &payload)) continue;   // foreign traffic
-        if (rseq != seq) { g_status.net_stale++; continue; }
+        if (rseq != seq) { g_net.net_stale++; continue; }
 
         int k = link_node_of(&from);
         if (k < 0) continue;              // answered, but not a node of this session
@@ -290,13 +293,13 @@ int nodes_collect(int timeout_ms, bool critical)
 {
     int want = 0;
     for (int k = 0; k < s_nslaves; k++)
-        if (g_status.nodes[k + 1].ok) want++;
+        if (g_net.nodes[k + 1].ok) want++;
     if (want == 0) return 0;
 
     int got = 0;
     for (int attempt = 0; attempt < 2 && got < want; attempt++) {
         if (attempt) {
-            g_status.net_retries++;
+            g_net.net_retries++;
             char cmd[sizeof(s_pending.cmd) + sizeof(EL_RESEND_TAG)];
             snprintf(cmd, sizeof(cmd), "%s%s", s_pending.cmd,
                      s_pending.cmd[0] == 'M' ? EL_RESEND_TAG : "");
@@ -307,7 +310,7 @@ int nodes_collect(int timeout_ms, bool critical)
             char payload[ELOTTO_LINK_MAX];
             int k = link_recv_any(s_pending.seq, payload, sizeof(payload), deadline);
             if (k < 0) break;                                  // deadline reached
-            if (s_link[k].replied || !g_status.nodes[k + 1].ok) continue;  // duplicate
+            if (s_link[k].replied || !g_net.nodes[k + 1].ok) continue;  // duplicate
             s_link[k].replied = true;
             snprintf(s_link[k].reply, sizeof(s_link[k].reply), "%s", payload);
             got++;
@@ -319,23 +322,37 @@ int nodes_collect(int timeout_ms, bool critical)
      * node can still measure, and a reply to it must not erase a real streak. */
     if (!critical) return got;
     for (int k = 0; k < s_nslaves; k++) {
-        if (!g_status.nodes[k + 1].ok) continue;
+        if (!g_net.nodes[k + 1].ok) continue;
         if (s_link[k].replied) { s_link[k].miss_streak = 0; continue; }
-        g_status.nodes[k + 1].lost++;
-        g_status.net_lost++;
+        g_net.nodes[k + 1].lost++;
+        g_net.net_lost++;
         if (++s_link[k].miss_streak >= NODE_MISS_LIMIT) {
-            g_status.nodes[k + 1].ok = false;
-            g_status.node_ok--;
+            g_net.nodes[k + 1].ok = false;
+            g_net.node_ok--;
             note_first_drop(k + 1);
             printf("node %d (%s): %d missed replies -- dropped, %d node(s) left\n",
-                   k + 1, g_status.nodes[k + 1].ip, s_link[k].miss_streak,
-                   g_status.node_ok);
-            int floor_n = (g_status.node_count >= 2) ? 2 : 1;
-            if (g_status.node_ok < floor_n) g_status.abort_requested = true;
+                   k + 1, g_net.nodes[k + 1].ip, s_link[k].miss_streak,
+                   g_net.node_ok);
+            int floor_n = (g_net.node_count >= 2) ? 2 : 1;
+            if (g_net.node_ok < floor_n) g_ctl.abort_requested = true;
         }
     }
-    s_slave_ok = (g_status.node_ok > (g_status.nodes[0].ok ? 1 : 0));
+    s_slave_ok = (g_net.node_ok > (g_net.nodes[0].ok ? 1 : 0));
     return got;
+}
+
+/* The counters are per session: a timeout or a drop of the previous one must not
+ * be attributed to this one. */
+void nodes_session_begin(void)
+{
+    g_net.slave_connected = false;
+    g_net.flush_timeouts  = 0;
+    g_net.cal_ms          = 0;
+    g_net.net_retries = g_net.net_lost = g_net.net_missed = g_net.net_stale = 0;
+    g_net.drop_uptime_ms  = -1;
+    g_net.drop_node       = -1;
+    g_net.drop_eth_up     = false;
+    g_net.drop_eth_downs  = 0;
 }
 
 /* Discovery by broadcast: no static IP table to maintain, and a node on a
@@ -345,18 +362,18 @@ int nodes_collect(int timeout_ms, bool critical)
 void nodes_discover(void)
 {
     s_nslaves            = 0;
-    g_status.node_count  = 1;                 // the master itself
-    g_status.node_ok     = 1;
+    g_net.node_count  = 1;                 // the master itself
+    g_net.node_ok     = 1;
     memset(s_link, 0, sizeof(s_link));
-    memset(g_status.nodes, 0, sizeof(g_status.nodes));
-    g_status.nodes[0].ok = true;
+    memset(g_net.nodes, 0, sizeof(g_net.nodes));
+    g_net.nodes[0].ok = true;
     /* memset gives 0, and 0,0 °C is a plausible temperature that would be
      * regressed on as if it were real. NAN is the only value that means
      * "this node reported none". */
     for (int i = 0; i < MAX_NODES; i++)
-        g_status.nodes[i].die_temp_c = NAN;
+        g_net.nodes[i].die_temp_c = NAN;
 
-    if (!link_open()) { g_status.slave_connected = s_slave_ok = false; return; }
+    if (!link_open()) { g_net.slave_connected = s_slave_ok = false; return; }
     link_drain();
 
     for (int round = 0; round < LINK_PROBE_TRIES && s_nslaves < MAX_SLAVES; round++) {
@@ -401,29 +418,29 @@ void nodes_discover(void)
             int k = s_nslaves++;
             s_link[k].addr = from;
             int idx = k + 1;
-            inet_ntoa_r(from.sin_addr, g_status.nodes[idx].ip,
-                        sizeof(g_status.nodes[idx].ip));
-            g_status.nodes[idx].ok = true;
+            inet_ntoa_r(from.sin_addr, g_net.nodes[idx].ip,
+                        sizeof(g_net.nodes[idx].ip));
+            g_net.nodes[idx].ok = true;
             /* "OK,cam=IMX219|OV5647": which chip the node bound. Tagged and
              * appended, so a slave too old to send it answers plain "OK" and
              * its camera reads as unknown. */
             const char *cm = strstr(payload, ",cam=");
             if (cm) {
                 size_t L = strcspn(cm + 5, ", ");
-                if (L >= sizeof(g_status.nodes[idx].cam_sensor))
-                    L = sizeof(g_status.nodes[idx].cam_sensor) - 1;
-                memcpy(g_status.nodes[idx].cam_sensor, cm + 5, L);
-                g_status.nodes[idx].cam_sensor[L] = '\0';
+                if (L >= sizeof(g_net.nodes[idx].cam_sensor))
+                    L = sizeof(g_net.nodes[idx].cam_sensor) - 1;
+                memcpy(g_net.nodes[idx].cam_sensor, cm + 5, L);
+                g_net.nodes[idx].cam_sensor[L] = '\0';
             }
-            g_status.node_count++;
-            g_status.node_ok++;
+            g_net.node_count++;
+            g_net.node_ok++;
         }
     }
 
     s_slave_ok = (s_nslaves > 0);
-    g_status.slave_connected = s_slave_ok;
-    printf("Nodes: %d (master", g_status.node_count);
-    for (int k = 0; k < s_nslaves; k++) printf(" + %s", g_status.nodes[k + 1].ip);
+    g_net.slave_connected = s_slave_ok;
+    printf("Nodes: %d (master", g_net.node_count);
+    for (int k = 0; k < s_nslaves; k++) printf(" + %s", g_net.nodes[k + 1].ip);
     printf(")\n");
 }
 
@@ -462,7 +479,7 @@ static uint32_t s_cal_e0[MAX_NODES];
  * force when the sweep began, tagged so an older master ignores it. */
 static void node_take_cal(int k)
 {
-    NodeStatus *N = &g_status.nodes[k + 1];
+    NodeStatus *N = &g_net.nodes[k + 1];
     N->cam_exp = 0;
     N->cam_cal_ok = 0;
     s_cal_e0[k + 1] = 0;
@@ -509,20 +526,20 @@ const camera_cal_t *elotto_last_calibration(void)
     return (s_cal && s_cal->nsteps > 0) ? s_cal : NULL;
 }
 
-static bool cal_abort_cb(void) { return g_status.abort_requested; }
+static bool cal_abort_cb(void) { return g_ctl.abort_requested; }
 
 /* The sweep's mini-run length: the pass window, or the scoring window in a
  * scoring-only session (maxruns=0), whose pass window measures nothing. */
 static int sweep_segments(void)
 {
-    if (g_status.runs_cap == 0 && g_status.score_segments > 0)
-        return g_status.score_segments;
-    return g_status.run_segments;
+    if (g_cfg.runs_cap == 0 && g_cfg.score_segments > 0)
+        return g_cfg.score_segments;
+    return g_cfg.run_segments;
 }
 
 static void calibrate_master(int budget_ms)
 {
-    NodeStatus *N = &g_status.nodes[0];
+    NodeStatus *N = &g_net.nodes[0];
     N->cam_exp = 0;
     N->cam_cal_ok = 0;
     if (!s_cal)
@@ -551,14 +568,14 @@ static int64_t s_cal_last_us;
 void calibrate_forget(void)
 {
     s_cal_last_us = 0;
-    g_status.cal_interval_ms = CAL_DYN_MIN_MS;
-    g_status.cal_due_ms      = 0;
+    g_net.cal_interval_ms = CAL_DYN_MIN_MS;
+    g_net.cal_due_ms      = 0;
 }
 
 void calibrate_shorten(const char *why)
 {
-    if (g_status.cal_interval_ms == CAL_DYN_MIN_MS) return;
-    g_status.cal_interval_ms = CAL_DYN_MIN_MS;
+    if (g_net.cal_interval_ms == CAL_DYN_MIN_MS) return;
+    g_net.cal_interval_ms = CAL_DYN_MIN_MS;
     evlog("Sweep interval back to %d min (%s)", CAL_DYN_MIN_MS / 60000, why);
 }
 
@@ -580,41 +597,41 @@ void calibrate_shorten(const char *why)
 
 static const char *node_label(int i)
 {
-    return i == 0 ? "master" : g_status.nodes[i].ip;
+    return i == 0 ? "master" : g_net.nodes[i].ip;
 }
 
 bool calibrate_all(const char *why)
 {
-    if (g_status.cal_budget_ms <= 0) return false;
-    if (g_status.node_ok == 0) return false;
+    if (g_cfg.cal_budget_ms <= 0) return false;
+    if (g_net.node_ok == 0) return false;
 
-    if (g_status.cal_interval_ms < CAL_DYN_MIN_MS) g_status.cal_interval_ms = CAL_DYN_MIN_MS;
+    if (g_net.cal_interval_ms < CAL_DYN_MIN_MS) g_net.cal_interval_ms = CAL_DYN_MIN_MS;
     if (s_cal_last_us) {
         int64_t age_ms = (esp_timer_get_time() - s_cal_last_us) / 1000;
-        if (age_ms < g_status.cal_interval_ms) {
+        if (age_ms < g_net.cal_interval_ms) {
             /* Not logged: most candidate points skip, and the event ring holds 48. */
-            g_status.cal_due_ms = (int)(g_status.cal_interval_ms - age_ms);
+            g_net.cal_due_ms = (int)(g_net.cal_interval_ms - age_ms);
             return false;
         }
     }
-    g_status.cal_due_ms = 0;
+    g_net.cal_due_ms = 0;
 
-    g_status.phase = PHASE_CALIBRATE;
-    evlog("Sweep started (%s), budget %d s", why, g_status.cal_budget_ms / 1000);
+    g_ctl.phase = PHASE_CALIBRATE;
+    evlog("Sweep started (%s), budget %d s", why, g_cfg.cal_budget_ms / 1000);
     memset(s_cal_e0, 0, sizeof(s_cal_e0));
     int64_t t0 = esp_timer_get_time();
-    g_status.cal_start_us = t0;          // publishes the live bar; cleared below
-    slave_calibrate_start(g_status.cal_budget_ms, sweep_segments());  // trigger first, then measure
-    calibrate_master(g_status.cal_budget_ms);
-    if (!g_status.abort_requested) slave_calibrate_wait(g_status.cal_budget_ms);
-    g_status.cal_ms = (int)((esp_timer_get_time() - t0) / 1000);
-    g_status.cal_start_us = 0;           // no sweep in flight
+    g_net.cal_start_us = t0;          // publishes the live bar; cleared below
+    slave_calibrate_start(g_cfg.cal_budget_ms, sweep_segments());  // trigger first, then measure
+    calibrate_master(g_cfg.cal_budget_ms);
+    if (!g_ctl.abort_requested) slave_calibrate_wait(g_cfg.cal_budget_ms);
+    g_net.cal_ms = (int)((esp_timer_get_time() - t0) / 1000);
+    g_net.cal_start_us = 0;           // no sweep in flight
     // Timed from the END of the sweep: the interval is dark time between
     // sweeps, and charging it from the start would make a slow sweep shorten
     // the gap to the next one.
     s_cal_last_us = esp_timer_get_time();
-    printf("calibration: %d ms for %d node(s)\n", g_status.cal_ms, g_status.node_ok);
-    if (g_status.abort_requested) { evlog("Sweep aborted"); return true; }
+    printf("calibration: %d ms for %d node(s)\n", g_net.cal_ms, g_net.node_ok);
+    if (g_ctl.abort_requested) { evlog("Sweep aborted"); return true; }
 
     /* Which nodes moved. A node that did not answer (cam_exp 0) is not a
      * change — it has no new rung to settle on. An unknown entry exposure
@@ -622,9 +639,9 @@ bool calibrate_all(const char *why)
      * minute too often is cheap, measuring on a drifting sensor is not. */
     char moved[EVLOG_TXT] = "";
     int  mpos = 0, n_moved = 0;
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
-        uint32_t now_e = g_status.nodes[i].cam_exp;
-        if (!g_status.nodes[i].ok || now_e == 0) continue;
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
+        uint32_t now_e = g_net.nodes[i].cam_exp;
+        if (!g_net.nodes[i].ok || now_e == 0) continue;
         if (s_cal_e0[i] == now_e) continue;
         n_moved++;
         int w = (s_cal_e0[i] == 0)
@@ -640,8 +657,8 @@ bool calibrate_all(const char *why)
      * leak or a failing sensor. */
     char unc[EVLOG_TXT] = "";
     int  upos = 0;
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
-        if (!g_status.nodes[i].ok || g_status.nodes[i].cam_cal_ok) continue;
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
+        if (!g_net.nodes[i].ok || g_net.nodes[i].cam_cal_ok) continue;
         int w = snprintf(unc + upos, sizeof(unc) - upos, "%s%s",
                          upos ? ", " : "", node_label(i));
         if (w > 0 && upos + w < (int)sizeof(unc)) upos += w;
@@ -651,28 +668,28 @@ bool calibrate_all(const char *why)
     /* Next interval: an ok sweep — every node certified, nothing
      * moved — doubles it, anything else puts it back to the minimum. */
     if (n_moved == 0 && upos == 0) {
-        int nx = g_status.cal_interval_ms * 2;
-        g_status.cal_interval_ms = nx > CAL_DYN_MAX_MS ? CAL_DYN_MAX_MS : nx;
+        int nx = g_net.cal_interval_ms * 2;
+        g_net.cal_interval_ms = nx > CAL_DYN_MAX_MS ? CAL_DYN_MAX_MS : nx;
     } else {
-        g_status.cal_interval_ms = CAL_DYN_MIN_MS;
+        g_net.cal_interval_ms = CAL_DYN_MIN_MS;
     }
-    g_status.cal_due_ms = g_status.cal_interval_ms;
+    g_net.cal_due_ms = g_net.cal_interval_ms;
 
     if (n_moved == 0) {
         evlog("Sweep done in %.1f s - every node kept its exposure, no settle; next in %d min",
-              g_status.cal_ms / 1000.0, g_status.cal_interval_ms / 60000);
+              g_net.cal_ms / 1000.0, g_net.cal_interval_ms / 60000);
         return true;
     }
     evlog("Sweep done in %.1f s - exposure changed: %s; next in %d min",
-          g_status.cal_ms / 1000.0, moved, g_status.cal_interval_ms / 60000);
+          g_net.cal_ms / 1000.0, moved, g_net.cal_interval_ms / 60000);
 
     evlog("Settling %d s - whole array waits, nothing measured", CAL_SETTLE_AFTER_MS / 1000);
     int64_t end = esp_timer_get_time() + (int64_t)CAL_SETTLE_AFTER_MS * 1000;
-    g_status.settle_end_us = end;
-    while (esp_timer_get_time() < end && !g_status.abort_requested)
+    g_net.settle_end_us = end;
+    while (esp_timer_get_time() < end && !g_ctl.abort_requested)
         vTaskDelay(pdMS_TO_TICKS(100));
-    g_status.settle_end_us = 0;
-    evlog(g_status.abort_requested ? "Settle aborted" : "Settle done - measuring resumes");
+    g_net.settle_end_us = 0;
+    evlog(g_ctl.abort_requested ? "Settle aborted" : "Settle done - measuring resumes");
     return true;
 }
 
@@ -681,7 +698,7 @@ void slave_trigger(int nseg)
     /* These hold ONE window. A node that does not answer this one, or voids it,
      * must read as "no value", not as its previous window again. */
     for (int i = 0; i < MAX_NODES; i++) {
-        NodeStatus *N = &g_status.nodes[i];
+        NodeStatus *N = &g_net.nodes[i];
         N->cam_wsig_now = N->cam_mau_now = N->cam_ser_now = N->cam_byt_now = NAN;
     }
     if (!s_slave_ok) return;
@@ -707,7 +724,7 @@ void slave_reboot(int k)
     for (int i = 0; i < 2; i++)
         sendto(s_sock, msg, n, 0, (struct sockaddr *)&s_link[k].addr,
                sizeof(s_link[k].addr));
-    printf("node %d (%s): reboot sent\n", k + 1, g_status.nodes[k + 1].ip);
+    printf("node %d (%s): reboot sent\n", k + 1, g_net.nodes[k + 1].ip);
 }
 
 void slave_abort(void)
@@ -747,11 +764,11 @@ bool node_take_z(int k, double *out_z)
      * the whole point of voiding one run is that it costs only that run. Only
      * flush timeouts in a row escalate (node_flush_result()). */
     if (resp[0] == 'V' && resp[1] == ':') {
-        if (strcmp(resp, EL_VOID_MISSED) == 0) g_status.net_missed++;
-        else                                   g_status.flush_timeouts++;
+        if (strcmp(resp, EL_VOID_MISSED) == 0) g_net.net_missed++;
+        else                                   g_net.flush_timeouts++;
         bool flush = strcmp(resp, EL_VOID_FLUSH) == 0;
         printf("node %d (%s): run voided -- %s" "\n", k + 1,
-               g_status.nodes[k + 1].ip, resp + 2);
+               g_net.nodes[k + 1].ip, resp + 2);
         if (flush) node_flush_result(k + 1, false);
         return false;
     }
@@ -770,33 +787,33 @@ bool node_take_z(int k, double *out_z)
      * after nodes_collect(), before anything else can trigger another run.
      * NAN means the node did not report one, which is not the same as a quiet
      * window. */
-    g_status.nodes[k + 1].cam_wsig_now = NAN;
+    g_net.nodes[k + 1].cam_wsig_now = NAN;
     const char *wsg = strstr(resp, ",wsig=");
     if (wsg) {
         double v = atof(wsg + 6);
-        if (isfinite(v) && v > 0.0) g_status.nodes[k + 1].cam_wsig_now = (float)v;
+        if (isfinite(v) && v > 0.0) g_net.nodes[k + 1].cam_wsig_now = (float)v;
     }
     /*,mau= — the node's Maurer universal-test z of this window.
      * Same handling as wsig: on the node, NAN when absent. */
-    g_status.nodes[k + 1].cam_mau_now = NAN;
+    g_net.nodes[k + 1].cam_mau_now = NAN;
     const char *mus = strstr(resp, ",mau=");
     if (mus) {
         double v = atof(mus + 5);
-        if (isfinite(v)) g_status.nodes[k + 1].cam_mau_now = (float)v;
+        if (isfinite(v)) g_net.nodes[k + 1].cam_mau_now = (float)v;
     }
     /*,ser= — the serial z of this window (lag-1..4 bit agreement). Same handling. */
-    g_status.nodes[k + 1].cam_ser_now = NAN;
+    g_net.nodes[k + 1].cam_ser_now = NAN;
     const char *srs = strstr(resp, ",ser=");
     if (srs) {
         double v = atof(srs + 5);
-        if (isfinite(v)) g_status.nodes[k + 1].cam_ser_now = (float)v;
+        if (isfinite(v)) g_net.nodes[k + 1].cam_ser_now = (float)v;
     }
     /*,byt= — the byte-frequency z of this window. Same handling. */
-    g_status.nodes[k + 1].cam_byt_now = NAN;
+    g_net.nodes[k + 1].cam_byt_now = NAN;
     const char *bys = strstr(resp, ",byt=");
     if (bys) {
         double v = atof(bys + 5);
-        if (isfinite(v)) g_status.nodes[k + 1].cam_byt_now = (float)v;
+        if (isfinite(v)) g_net.nodes[k + 1].cam_byt_now = (float)v;
     }
 
     return true;
@@ -812,7 +829,7 @@ void slaves_diag(void)
     nodes_send("D");
     nodes_collect(LINK_DIAG_MS, false);
     for (int k = 0; k < s_nslaves; k++) {
-        NodeStatus *N = &g_status.nodes[k + 1];
+        NodeStatus *N = &g_net.nodes[k + 1];
         N->cam_mbit = 0.0f;
         N->cam_cons_mbit = 0.0f;
         if (!s_link[k].replied) continue;

@@ -14,6 +14,156 @@
 
 #include <stdbool.h>
 #include "elotto_link.h"
+#include "sensor.h"
+
+// Per-node health, published so a node that quietly degraded is visible rather
+// than merely averaged in. `ok` is session-scoped participation: a node whose
+// camera failed is dropped from the combine and stays dropped for the rest of
+// the session — it is rebooted, and rejoins by discovery at the next one.
+typedef struct {
+    char     ip[16];        // discovered by broadcast; "" for the master
+    bool     ok;            // still contributing to the combined z
+    uint8_t  cam_fault;     // this node's camera stopped delivering bits. It was
+                            // dropped and rebooted; the flag stays set for the
+                            // rest of the session so the UI can say WHICH node
+                            // failed rather than only that the array shrank
+    uint8_t  flush_streak;  // windows in a row voided because the ring flush timed
+                            // out; NODE_FLUSH_LIMIT of them = camera fault
+    uint32_t reboots;       // times the master power-cycled this node's firmware
+                            // over the session. Repeated reboots mean the camera
+                            // is not coming back and the hardware needs a look
+    double   sigma;         // per-run σ over the session (ideal 1.0)
+    double   z_mean;        // online mean of this node's raw per-run z
+    uint32_t z_n;           // runs behind z_mean (for SE = 1/√n)
+    uint32_t lost;          // runs this node failed to answer in time
+    uint8_t  soft_down;     // 1 = excluded from combine after a block σ excursion
+                            // (quality collapse, not a hard camera stall). Cleared
+                            // when a later block is clean. Never reboots.
+    float    cam_mbit;      // PRODUCTION rate at the last per-loop 'D' query --
+                            // what extraction wrote into the ring, discarded
+                            // surplus included. Not device performance.
+    float    cam_cons_mbit; // CONSUMPTION rate: bits a measurement actually read,
+                            // per second SPENT READING (gaps excluded). This is
+                            // the number that compares nodes. 0 = the node did
+                            // not report it (slave older than 2026-08-30) or no
+                            // run has completed yet -- never "reads nothing".
+    uint32_t cam_stalls;
+    // What this node's camera calibration chose at the last sweep (round
+    // boundary). Nodes land on DIFFERENT settings and that is correct —
+    // the cameras are physically different units — which is exactly why the
+    // setting has to be published per node rather than as one session number.
+    uint32_t cam_exp;       // 0 = this node has not calibrated (yet, or at all)
+    uint16_t cam_gain;
+    uint8_t  cam_cal_ok;    // 1 = a candidate passed every gate; 0 = the node
+                            // kept its previous setting because none did
+    float    cam_bias;      // bias of the window that chose it
+    /* LSB health from the last 'D' query. 0 = this node did not
+     * report it, which is NOT the same as a raw bias of zero. */
+    float    cam_raw_bias;
+    float    cam_raw_sigma;
+    /* The LIVE operating point from that same 'D' query. ⚠ Not cam_exp: that is
+     * what the last SWEEP chose, and the two differ after a manual
+     * POST /expose or a sweep that certified nothing. */
+    uint32_t cam_exp_now;
+    uint16_t cam_gain_now;
+    /* The bias/sigma pair from the same 'D' query, i.e. this node's own /diag
+     * values. The wire always carried them; they were parsed and dropped
+     * until the collector needed them. Same bits as cam_raw_*. */
+    float    cam_bias_now;
+    float    cam_sigma_now;
+    /* The camera sigma of the LAST MEASUREMENT WINDOW on this node,
+     * from ,wsig= on the 'Z' reply — not from the 'D' query the two fields
+     * above come from.
+     * ⚠ cam_sigma_now spans everything since the last sweep, up to three
+     * blocks on this rig, and therefore cannot localise anything. This one
+     * covers exactly the bits one item was scored from, which is what makes a
+     * per-item jump meaningful.
+     * ⚠ NAN = the node did not report one, NOT a quiet window. */
+    float    cam_wsig_now;
+    /* The same window's Maurer universal-test z, ,mau= on the 'Z' reply.
+     * NAN = not reported. */
+    float    cam_mau_now;
+    /* The same window's serial z, ,ser= on the 'Z' reply: the Stouffer z of
+     * its lag-1..4 bit agreement, signed. NAN = not reported. */
+    float    cam_ser_now;
+    /* The same window's byte-frequency z, ,byt= on the 'Z' reply. NAN = not
+     * reported. */
+    float    cam_byt_now;
+    /* Mean raw pixel level from that same 'D' query (,px=). The one covariate
+     * that separates a light leak from a sensor change.
+     * ⚠ 0 = this node did not report it (firmware older than 2026-08-28), not
+     * a dark frame. */
+    float    cam_mean_px;
+    float    die_temp_c;    // this node's P4 die temperature; NAN = not reported
+    float    cam_cal_mbit;  // rate of that same window
+    /* First 8 bytes of the node's app elf sha256, hex — the same 16 characters
+     * /status publishes as fw_sha, so the two are directly comparable. From the
+     * node's 'D' reply.
+     * Empty for the master (its own identity comes from esp_app_get_description)
+     * and for a node whose firmware predates the field. /diagjson?all=1 shows
+     * it per node because "all four run the same code" is a policy, not a
+     * fact. */
+    char     fw_sha[17];
+    /* ",cam=" in the node's 'D' reply: "IMX219" / "OV5647". Empty = not
+     * reported (a slave image without the field). The master fills its own
+     * row from camera_sensor_name(). */
+    char     cam_sensor[8];
+} NodeStatus;
+
+/* Written by nodes.c, and by the session task for what it measures itself: the
+ * master's row nodes[0], a node's block σ, its soft-down, its own flush timeouts. Both run on
+ * elotto_task. ⚠ eth_* in g_eth are lifetime, everything here is per session. */
+typedef struct {
+    /* Runs voided because the pre-window ring flush did not finish in
+     * ONSET_SETTLE_MS. Published in /status: a silent
+     * safeguard that fires is indistinguishable from one that never had to. */
+    uint32_t         flush_timeouts;   /* per SESSION -- cleared at session start */
+    bool             slave_connected;     // at least one slave answered discovery
+    int              node_count;          // nodes discovered, master included (>= 1)
+    int              node_ok;             // of those, still contributing
+    NodeStatus       nodes[MAX_NODES];    // [0] = master
+    // UDP transport health. The rule it implements: "UDP loss must be
+    // handled explicitly, not assumed away"). Per session.
+    uint32_t         net_retries;         // commands resent because no reply came
+    uint32_t         net_lost;            // triggers with no reply even after the
+                                          // resend — the gate wants 0
+    uint32_t         net_missed;          // node runs voided because the node got
+                                          // only the resend of the 'M'
+    uint32_t         net_stale;           // replies dropped for a mismatched
+                                          // sequence number, i.e. answers that
+                                          // arrived after we stopped waiting.
+                                          // Silently accepting one would pair
+                                          // z_slave of run k with z_master of
+                                          // run k+1 — correlation dressed as
+                                          // physics, so they are counted, not used
+
+    /* Stamped by the FIRST node drop of a session and then left alone: the
+     * first one is the diagnostic, the rest are its consequences. Per session. */
+    int64_t          drop_uptime_ms;      // uptime at that drop, -1 = none yet
+    bool             drop_eth_up;         // master's own link at that moment
+    uint32_t         drop_eth_downs;      // eth_downs as of that moment, so a
+                                          // link bounce that already healed is
+                                          // still visible after the fact
+    int              drop_node;           // node index that went first, -1 none
+    int              cal_interval_ms;     // current dynamic interval 
+    int              cal_due_ms;          // until the next sweep is due, 0 = due
+                                          // (refreshed at every candidate point)
+    int              cal_ms;              // what the last sweep actually cost,
+                                          // master + ack wait —
+                                          // the sweep-cost gate is a measured number
+    volatile int64_t cal_start_us;        // when the sweep in flight began, 0 when
+                                          // none is. Published as cal_elapsed_ms so
+                                          // the UI can show a live bar: a silent
+                                          // ~25 s gap at the head of every loop
+                                          // reads as a crash otherwise. cal_ms is
+                                          // only written when the sweep ENDS, so it
+                                          // cannot drive progress while one runs
+    volatile int64_t settle_end_us;       // the post-sweep settle pause ends here,
+                                          // 0 when none is running.
+                                          // Published as settle_left_ms
+} ArrayStatus;
+
+extern ArrayStatus g_net;
 
 /* Reply window for one measurement round. Public rather than private because
  * sensor.c waits on the round itself, right after its own local run.
@@ -30,6 +180,7 @@
 
 /* ── Session lifecycle ─────────────────────────────────────────────── */
 
+void nodes_session_begin(void);   /* clears the per-session counters */
 // Broadcast for slaves and rebuild the node table. Called at every session
 // start: there is no IP table and no configured node count, so a node that
 // missed the last session rejoins simply by answering this one.
@@ -43,7 +194,7 @@ void slave_probe(void);
 bool nodes_have_slaves(void);
 
 // Slaves in the table (NOT counting the master). Slave index i is published as
-// g_status.nodes[i + 1].
+// g_net.nodes[i + 1].
 int  nodes_slave_count(void);
 
 /* ── A measurement round ───────────────────────────────────────────── */

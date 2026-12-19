@@ -20,6 +20,7 @@
 #include "camera.h"
 #include "elotto_ota.h"
 #include "web.h"
+#include "eth.h"
 
 static const char *TAG = "WEB";
 
@@ -226,15 +227,15 @@ esp_err_t status_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     const char *state_str =
-        g_status.state == ELOTTO_RUNNING ? "running" :
-        g_status.state == ELOTTO_DONE    ? "done"    :
-        g_status.state == ELOTTO_ABORTED ? "aborted" : "idle";
+        g_ctl.state == ELOTTO_RUNNING ? "running" :
+        g_ctl.state == ELOTTO_DONE    ? "done"    :
+        g_ctl.state == ELOTTO_ABORTED ? "aborted" : "idle";
     const char *mode_str =
-        g_status.mode == MODE_EUROJACKPOT ? "euro" : "649";
+        g_cfg.mode == MODE_EUROJACKPOT ? "euro" : "649";
 
     const char *phase_str =
-        g_status.phase == PHASE_SCORING      ? "scoring"     :
-        g_status.phase == PHASE_CALIBRATE    ? "calibrating" :
+        g_ctl.phase == PHASE_SCORING      ? "scoring"     :
+        g_ctl.phase == PHASE_CALIBRATE    ? "calibrating" :
                                                "measuring";
     pos = buf_append(buf, sizeof(buf), &pos,
         "{\"state\":\"%s\",\"mode\":\"%s\",\"phase\":\"%s\","
@@ -296,22 +297,22 @@ esp_err_t status_handler(httpd_req_t *req)
         "\"round_start_ms\":%lu,"
         "\"pool_need_main\":%d,\"pool_need_euro\":%d,",
         state_str, mode_str, phase_str,
-        g_status.slave_connected ? "true" : "false",
+        g_net.slave_connected ? "true" : "false",
         camera_sensor_name(),
-        g_status.noise_stalled ? "true" : "false", g_status.fault,
-        g_status.comparisons,
-        g_status.pass_mean, g_status.pass_sigma, g_status.pass_chi2,
-        g_status.pass_stouffer, g_status.pass_n_valid, g_status.pass_n_void,
-        g_status.pass_n_excl, g_status.pass_n_open,
-        g_status.v_eff, (unsigned long)g_status.flush_timeouts,
-        g_status.k_dn, g_status.k_mau, g_status.k_ser, g_status.k_disp, g_status.k_byt,
-        g_status.k_sync, g_status.k_z, g_status.pool_fix,
-        g_status.loop_sigma,
-        g_status.pair_r_max, g_status.pair_n,
-        g_status.pair_r_i, g_status.pair_r_j, g_status.pair_count,
-        g_status.node_count, g_status.node_ok,
-        (unsigned long)g_status.net_retries, (unsigned long)g_status.net_lost,
-        (unsigned long)g_status.net_missed, (unsigned long)g_status.net_stale,
+        g_ctl.noise_stalled ? "true" : "false", g_ctl.fault,
+        g_arch.comparisons,
+        g_arch.pass_mean, g_arch.pass_sigma, g_arch.pass_chi2,
+        g_arch.pass_stouffer, g_arch.pass_n_valid, g_arch.pass_n_void,
+        g_arch.pass_n_excl, g_arch.pass_n_open,
+        g_blocks.v_eff, (unsigned long)g_net.flush_timeouts,
+        g_cfg.k_dn, g_cfg.k_mau, g_cfg.k_ser, g_cfg.k_disp, g_cfg.k_byt,
+        g_cfg.k_sync, g_cfg.k_z, g_cfg.pool_fix,
+        g_blocks.loop_sigma,
+        g_blocks.pair_r_max, g_blocks.pair_n,
+        g_blocks.pair_r_i, g_blocks.pair_r_j, g_blocks.pair_count,
+        g_net.node_count, g_net.node_ok,
+        (unsigned long)g_net.net_retries, (unsigned long)g_net.net_lost,
+        (unsigned long)g_net.net_missed, (unsigned long)g_net.net_stale,
         (long long)(esp_timer_get_time() / 1000), reset_reason_name(),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -319,58 +320,58 @@ esp_err_t status_handler(httpd_req_t *req)
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
-        (unsigned)ELOTTO_TASK_STACK, (unsigned long)g_status.stack_free_min,
-        g_status.eth_up ? "true" : "false",
-        (unsigned long)g_status.eth_downs,
-        (unsigned long)g_status.eth_lost_ips,
-        (long long)g_status.eth_last_down_ms,
-        (long long)g_status.eth_last_up_ms,
-        g_status.drop_node, (long long)g_status.drop_uptime_ms,
-        g_status.drop_eth_up ? "true" : "false",
-        (unsigned long)g_status.drop_eth_downs,
-        g_status.paused ? "true" : "false", (long long)g_status.paused_ms,
-        g_status.focus_win_ms, g_status.focus_gap_ms,
-        g_status.run_target_ms / 1000.0, g_status.gap_ms / 1000.0,
-        g_status.run_segments,
-        g_status.score_target_ms / 1000.0, g_status.score_gap_ms / 1000.0,
-        g_status.score_segments,
-        (unsigned long)g_status.win_n_score, (unsigned long)g_status.win_n_pass,
-        g_status.cal_budget_ms, g_status.cal_ms,
+        (unsigned)ELOTTO_TASK_STACK, (unsigned long)g_run.stack_free_min,
+        g_eth.eth_up ? "true" : "false",
+        (unsigned long)g_eth.eth_downs,
+        (unsigned long)g_eth.eth_lost_ips,
+        (long long)g_eth.eth_last_down_ms,
+        (long long)g_eth.eth_last_up_ms,
+        g_net.drop_node, (long long)g_net.drop_uptime_ms,
+        g_net.drop_eth_up ? "true" : "false",
+        (unsigned long)g_net.drop_eth_downs,
+        g_ctl.paused ? "true" : "false", (long long)g_focus.paused_ms,
+        g_focus.focus_win_ms, g_focus.focus_gap_ms,
+        g_cfg.run_target_ms / 1000.0, g_cfg.gap_ms / 1000.0,
+        g_cfg.run_segments,
+        g_cfg.score_target_ms / 1000.0, g_cfg.score_gap_ms / 1000.0,
+        g_cfg.score_segments,
+        (unsigned long)g_run.win_n_score, (unsigned long)g_run.win_n_pass,
+        g_cfg.cal_budget_ms, g_net.cal_ms,
         /* Live sweep progress, 0 when none is in flight. cal_ms is only written
          * when a sweep ENDS, so it cannot drive a bar while one runs. */
-        g_status.cal_start_us
-            ? (int)((esp_timer_get_time() - g_status.cal_start_us) / 1000) : 0,
-        g_status.cal_did_sweep ? 1 : 0,
+        g_net.cal_start_us
+            ? (int)((esp_timer_get_time() - g_net.cal_start_us) / 1000) : 0,
+        g_run.cal_did_sweep ? 1 : 0,
         /* The post-sweep settle pause, counting down; 0 when none runs. */
-        g_status.settle_end_us > esp_timer_get_time()
-            ? (int)((g_status.settle_end_us - esp_timer_get_time()) / 1000) : 0,
+        g_net.settle_end_us > esp_timer_get_time()
+            ? (int)((g_net.settle_end_us - esp_timer_get_time()) / 1000) : 0,
         /* Moves when an event is logged; the page then fetches /loops?ev=1. */
         (unsigned long)evlog_seq(),
-        g_status.cal_interval_ms, g_status.cal_due_ms,
-        g_status.pool_used_n,
-        g_status.pool_used_round,
-        g_status.loops_done, g_status.drift_slope, g_status.drift_t,
-        g_status.off_first, g_status.off_last,
-        g_status.sigma_lo, g_status.sigma_hi,
-        g_status.scoring_done, g_status.scoring_total,
-        g_status.scoring_pass, g_status.scoring_passes, g_status.scoring_euro,
-        (unsigned long)g_status.scoring_start_ms,
-        g_status.score_sig_z,
-        g_status.score_span_n,
+        g_net.cal_interval_ms, g_net.cal_due_ms,
+        g_pool.pool_used_n,
+        g_pool.pool_used_round,
+        g_blocks.loops_done, g_blocks.drift_slope, g_blocks.drift_t,
+        g_blocks.off_first, g_blocks.off_last,
+        g_blocks.sigma_lo, g_blocks.sigma_hi,
+        g_run.scoring_done, g_run.scoring_total,
+        g_run.scoring_pass, g_cfg.scoring_passes, g_run.scoring_euro,
+        (unsigned long)g_run.scoring_start_ms,
+        g_pool.score_sig_z,
+        g_pool.score_span_n,
         /* PROGRESS is items_done, never runs_completed: after a compaction the
          * latter is the rows still held and would step backwards. */
-        g_status.items_done, g_status.runs_total,
-        (long long)g_status.elapsed_ms, g_status.compacted,
-        g_status.unlimited ? "true" : "false", g_status.runs_cap,
-        g_status.round, g_status.round_base,
+        g_run.items_done, g_run.runs_total,
+        (long long)g_run.elapsed_ms, g_arch.compacted,
+        g_cfg.unlimited ? "true" : "false", g_cfg.runs_cap,
+        g_run.round, g_run.round_base,
         /* round_ITEM_base, not round_base: the latter is an index into
          * results[] and compaction moves the two apart, which read as
          * "item 16184 / 378" on the page. */
-        g_status.items_done > g_status.round_item_base
-            ? g_status.items_done - g_status.round_item_base : 0,
-        g_status.round_total,
-        (unsigned long)g_status.round_start_ms,
-        g_status.pool_need_main, g_status.pool_need_euro);
+        g_run.items_done > g_run.round_item_base
+            ? g_run.items_done - g_run.round_item_base : 0,
+        g_run.round_total,
+        (unsigned long)g_run.round_start_ms,
+        g_pool.pool_need_main, g_pool.pool_need_euro);
 
     /* Served while RUNNING and only while a pool exists. sensor.c clears the
      * count while a scoring pass is choosing the next one, so a stale pool is
@@ -380,20 +381,20 @@ esp_err_t status_handler(httpd_req_t *req)
      * RUNNING is part of the test, not decoration: `phase` keeps its last value
      * after a session ends, so an ended session would otherwise keep serving
      * its last pool. */
-    if (g_status.state == ELOTTO_RUNNING && g_status.pool_n_main > 0) {
+    if (g_ctl.state == ELOTTO_RUNNING && g_pool.pool_n_main > 0) {
         buf_append(buf, sizeof(buf), &pos, "\"pool_main\":[");
-        for (int i = 0; i < g_status.pool_n_main; i++) {
+        for (int i = 0; i < g_pool.pool_n_main; i++) {
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
-                       i ? "," : "", g_status.pool_main[i],
-                       (double)g_status.pool_main_z[i]);
+                       i ? "," : "", g_pool.pool_main[i],
+                       (double)g_pool.pool_main_z[i]);
         }
         buf_append(buf, sizeof(buf), &pos, "],\"pool_euro\":[");
-        for (int i = 0; i < g_status.pool_n_euro; i++) {
+        for (int i = 0; i < g_pool.pool_n_euro; i++) {
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
-                       i ? "," : "", g_status.pool_euro[i],
-                       (double)g_status.pool_euro_z[i]);
+                       i ? "," : "", g_pool.pool_euro[i],
+                       (double)g_pool.pool_euro_z[i]);
         }
         buf_append(buf, sizeof(buf), &pos, "],");
     }
@@ -413,9 +414,9 @@ esp_err_t status_handler(httpd_req_t *req)
      * camera bits or it faulted and says so.
      */
     buf_append(buf, sizeof(buf), &pos, "\"nodes\":[");
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
         status_spill(req, buf, sizeof(buf), &pos, &err);
-        const NodeStatus *N = &g_status.nodes[i];
+        const NodeStatus *N = &g_net.nodes[i];
         /* ⚠ Row 0 is the master and slaves_diag() cannot fill it — it queries
          * the SLAVES. Its temperature comes from its own camera stats, or the
          * master would forever read null while happily reporting 48 °C in
@@ -451,22 +452,22 @@ esp_err_t status_handler(httpd_req_t *req)
      * WHICH pairs correlate is the question a maximum cannot answer. */
     buf_append(buf, sizeof(buf), &pos, "\"pairs\":[");
     bool first_pair = true;
-    for (int i = 0; i < g_status.node_count; i++)
-        for (int j = i + 1; j < g_status.node_count; j++) {
+    for (int i = 0; i < g_net.node_count; i++)
+        for (int j = i + 1; j < g_net.node_count; j++) {
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos,
                 "%s{\"i\":%d,\"j\":%d,\"r\":%.4f}",
-                first_pair ? "" : ",", i, j, g_status.pair_r[i][j]);
+                first_pair ? "" : ",", i, j, g_blocks.pair_r[i][j]);
             first_pair = false;
         }
     buf_append(buf, sizeof(buf), &pos, "],");
 
     // Largest / smallest Z*, fallback until /extremes lands.
     // Updated after EVERY measured item.
-    bool euro = (g_status.mode == MODE_EUROJACKPOT);
+    bool euro = (g_cfg.mode == MODE_EUROJACKPOT);
 
     buf_append(buf, sizeof(buf), &pos, "\"top\":[");
-    int tshow = g_status.result_count;
+    int tshow = g_arch.result_count;
     if (tshow < 0) tshow = 0;
     if (tshow > TOP_N) tshow = TOP_N;
     for (int i = 0; i < tshow; i++) {
@@ -474,16 +475,16 @@ esp_err_t status_handler(httpd_req_t *req)
         if (i) buf_append(buf, sizeof(buf), &pos, ",");
         pos = buf_advance(sizeof(buf), &pos,
                           emit_run(buf + pos, buf_room(pos, sizeof(buf)),
-                                   &g_status.top[i], euro));
+                                   &g_arch.top[i], euro));
     }
     buf_append(buf, sizeof(buf), &pos, "],");
     /* What each soft-down trip was made of. Empty when nothing tripped,
        and then the card is hidden -- unlike the jump board, an empty trip list
        says nothing the node table does not already show. */
     buf_append(buf, sizeof(buf), &pos, "\"trips\":[");
-    for (int i = 0; i < g_status.trip_n && i < TRIPX_MAX; i++) {
+    for (int i = 0; i < g_arch.trip_n && i < TRIPX_MAX; i++) {
         status_spill(req, buf, sizeof(buf), &pos, &err);
-        const TripRec *t = &g_status.trip_hist[i];
+        const TripRec *t = &g_arch.trip_hist[i];
         buf_append(buf, sizeof(buf), &pos,
             "%s{\"block\":%d,\"node\":%d,\"sigma\":%.3f,\"mean\":%.3f,"
             "\"t_ms\":%lld,\"items\":[",
@@ -515,14 +516,14 @@ esp_err_t status_handler(httpd_req_t *req)
     wsig_board_refresh_top();
     buf_append(buf, sizeof(buf), &pos,
         "\"wsig_sd\":%.4f,\"wsig_sd_n\":%d,\"wsig\":[",
-        g_status.wsig_sd, g_status.wsig_sd_n);
+        g_arch.wsig_sd, g_arch.wsig_sd_n);
     /* The camera-sigma jump board: biggest |jump| first, session-wide.
      * NOT a ranking -- these are the items whose bits were least quiet while
      * they were taken, i.e. the z that deserve the least trust. Only nodes
      * that were in the item's combine are on it; `t_ms` is master uptime. */
-    for (int i = 0; i < g_status.wsig_n && i < WSIG_TOP_N; i++) {
+    for (int i = 0; i < g_arch.wsig_n && i < WSIG_TOP_N; i++) {
         status_spill(req, buf, sizeof(buf), &pos, &err);
-        const WsigEvent *e = &g_status.wsig_top[i];
+        const WsigEvent *e = &g_arch.wsig_top[i];
         buf_append(buf, sizeof(buf), &pos,
             "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
             "\"prev\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,",
@@ -598,19 +599,19 @@ esp_err_t loops_handler(httpd_req_t *req)
         httpd_query_key_value(qry, "ev", val, sizeof(val)) == ESP_OK && val[0] == '1')
         return evlog_send(req);
 
-    int n = g_status.loop_hist ? g_status.loop_hist_n : 0;
+    int n = g_blocks.loop_hist ? g_blocks.loop_hist_n : 0;
     if (n > LOOP_HIST) n = LOOP_HIST;
     int len = snprintf(buf, sizeof(buf),
         "{\"loops_done\":%d,\"stored\":%d,\"cap\":%d,"
         "\"drift_slope\":%.5f,\"drift_t\":%.2f,"
         "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,\"loops\":[",
-        g_status.loops_done, n, LOOP_HIST,
-        g_status.drift_slope, g_status.drift_t,
-        g_status.sigma_lo, g_status.sigma_hi);
+        g_blocks.loops_done, n, LOOP_HIST,
+        g_blocks.drift_slope, g_blocks.drift_t,
+        g_blocks.sigma_lo, g_blocks.sigma_hi);
     send_chunk(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < n; i++) {
-        const LoopStat *L = &g_status.loop_hist[i];
+        const LoopStat *L = &g_blocks.loop_hist[i];
         int nn = L->nodes ? L->nodes : 1;
         if (nn > MAX_NODES) nn = MAX_NODES;
         /* clear_sig / quar / the per-node soft flag below are the block's own
@@ -725,7 +726,7 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
     int n = jb ? wsig_board_copy(jb, WSIG_KEEP_N) : 0;
     char sb[384];
     int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"wsig_sd\":%.4f,\"jumps\":[",
-                      n, g_status.wsig_sd);
+                      n, g_arch.wsig_sd);
     send_chunk(req, sb, sl, sizeof(sb));
     for (int i = 0; i < n; i++) {
         const WsigEvent *e = &jb[i];
@@ -769,7 +770,7 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
 #define FULL_PAGE 2000
 static esp_err_t extremes_full(httpd_req_t *req, int from)
 {
-    if (g_status.state == ELOTTO_RUNNING) {
+    if (g_ctl.state == ELOTTO_RUNNING) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_set_type(req, "text/plain");
         httpd_resp_sendstr(req, "session running - the full table is served once it is over");
@@ -894,11 +895,11 @@ esp_err_t extremes_handler(httpd_req_t *req)
     if (qsc < 0) goto bad;
     #undef QPARAM
     if (qsc > 0 && v[0] == '1') {
-        const ScoreItem *R = g_status.score_rows;
-        int nr = R ? g_status.score_rows_n : 0;
+        const ScoreItem *R = g_pool.score_rows;
+        int nr = R ? g_pool.score_rows_n : 0;
         char sb[448];
         int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"pass\":%d,\"extremes\":[",
-                          nr, g_status.scoring_pass);
+                          nr, g_run.scoring_pass);
         send_chunk(req, sb, sl, sizeof(sb));
         bool first = true;
         for (int i = 0; i < nr; i++) {
@@ -921,7 +922,7 @@ esp_err_t extremes_handler(httpd_req_t *req)
     int  held = 0, sc = SUM_KEY;
     bool low = false;
     int  n = results_extremes(ex, want, sort_ch, sort_low, &held, &sc, &low);
-    bool euro = (g_status.mode == MODE_EUROJACKPOT);
+    bool euro = (g_cfg.mode == MODE_EUROJACKPOT);
 
     char buf[256];
     int len = snprintf(buf, sizeof(buf),
@@ -983,7 +984,7 @@ esp_err_t focus_handler(httpd_req_t *req)
     int  pos = 0;
     buf_append(buf, sizeof(buf), &pos,
         "{\"seq\":%lu,\"on\":%d,\"p\":%d,\"k\":%d,\"n\":[",
-        (unsigned long)f.seq, f.active ? 1 : 0, g_status.paused ? 1 : 0, f.kind);
+        (unsigned long)f.seq, f.active ? 1 : 0, g_ctl.paused ? 1 : 0, f.kind);
     for (int i = 0; i < f.n && i < 6; i++)
         buf_append(buf, sizeof(buf), &pos, "%s%d", i ? "," : "", f.nums[i]);
     buf_append(buf, sizeof(buf), &pos, "],\"e\":[");
@@ -1031,7 +1032,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
                 httpd_query_key_value(q, "all", v, sizeof(v)) == ESP_OK &&
                 v[0] == '1');
     if (all) {
-        if (g_status.state == ELOTTO_RUNNING) {
+        if (g_ctl.state == ELOTTO_RUNNING) {
             httpd_resp_set_status(req, "409 Conflict");
             httpd_resp_set_type(req, "text/plain");
             httpd_resp_sendstr(req, "a session is measuring -- abort it first");
@@ -1099,8 +1100,8 @@ esp_err_t diagjson_handler(httpd_req_t *req)
          * four nodes are actually comparable — which is the whole point of a
          * collector. An unfilled row 0 read as a dead master. */
         buf_append(buf, sizeof(buf), &pos, ",\"nodes\":[");
-        for (int i = 0; i < g_status.node_count; i++) {
-            const NodeStatus *N = &g_status.nodes[i];
+        for (int i = 0; i < g_net.node_count; i++) {
+            const NodeStatus *N = &g_net.nodes[i];
             bool     me = (i == 0);
             double   mb   = me ? cam.mbit_per_sec : N->cam_mbit;
             double   cmb  = me ? cam.consume_mbit_per_sec : (double)N->cam_cons_mbit;
@@ -1139,7 +1140,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
                 me ? master_sha : (N->fw_sha[0] ? N->fw_sha : "?"));
         }
         buf_append(buf, sizeof(buf), &pos,
-            "],\"node_count\":%d,\"collected\":true", g_status.node_count);
+            "],\"node_count\":%d,\"collected\":true", g_net.node_count);
     }
     buf_append(buf, sizeof(buf), &pos, "}");
 

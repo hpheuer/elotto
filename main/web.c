@@ -46,7 +46,7 @@ static esp_err_t pause_handler(httpd_req_t *req)
      * Accepting one in idle would leave `paused` set into the NEXT session,
      * which then blocks at its first pause_gate() — a silent outage on a multi-
      * hour run. Same 409 contract as /pool and /update. */
-    if (g_status.state != ELOTTO_RUNNING) {
+    if (g_ctl.state != ELOTTO_RUNNING) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "no session running to pause");
         return ESP_OK;
@@ -56,7 +56,7 @@ static esp_err_t pause_handler(httpd_req_t *req)
     if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
         httpd_query_key_value(qry, "on", val, sizeof(val)) == ESP_OK)
         on = (val[0] == '1');
-    g_status.paused = on;
+    g_ctl.paused = on;
     httpd_resp_sendstr(req, on ? "paused" : "running");
     return ESP_OK;
 }
@@ -65,7 +65,7 @@ static esp_err_t pause_handler(httpd_req_t *req)
 static esp_err_t abort_handler(httpd_req_t *req)
 {
     if (!origin_ok(req)) return ESP_OK;
-    g_status.abort_requested = true;
+    g_ctl.abort_requested = true;
     httpd_resp_sendstr(req, "ok");
     return ESP_OK;
 }
@@ -83,14 +83,14 @@ static esp_err_t abort_handler(httpd_req_t *req)
 static esp_err_t probe_handler(httpd_req_t *req)
 {
     if (!origin_ok(req)) return ESP_OK;
-    if (g_status.state == ELOTTO_RUNNING) {
+    if (g_ctl.state == ELOTTO_RUNNING) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "cannot re-scan while a session is running");
         return ESP_OK;
     }
     slave_probe();
     char msg[64];
-    snprintf(msg, sizeof(msg), "ok: %d node(s)", g_status.node_count);
+    snprintf(msg, sizeof(msg), "ok: %d node(s)", g_net.node_count);
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr(req, msg);
     return ESP_OK;
@@ -119,7 +119,7 @@ static esp_err_t pool_handler(httpd_req_t *req)
 static esp_err_t expose_handler(httpd_req_t *req)
 {
     if (!lan_ok(req)) return ESP_OK;
-    return camera_expose_handle(req, g_status.state == ELOTTO_RUNNING);
+    return camera_expose_handle(req, g_ctl.state == ELOTTO_RUNNING);
 }
 
 /* GET /camtest -- the extraction self-test. Proves on THIS silicon that the
@@ -129,7 +129,7 @@ static esp_err_t expose_handler(httpd_req_t *req)
 static esp_err_t camtest_handler(httpd_req_t *req)
 {
     if (!lan_ok(req)) return ESP_OK;
-    return camera_selftest_handle(req, g_status.state == ELOTTO_RUNNING);
+    return camera_selftest_handle(req, g_ctl.state == ELOTTO_RUNNING);
 }
 
 /* GET /camlog — this node's own per-window camera log. Deliberately NOT
@@ -147,7 +147,7 @@ static esp_err_t camlog_handler(httpd_req_t *req)
 static esp_err_t linearity_handler(httpd_req_t *req)
 {
     if (!lan_ok(req)) return ESP_OK;
-    return camera_linearity_handle(req, g_status.state == ELOTTO_RUNNING);
+    return camera_linearity_handle(req, g_ctl.state == ELOTTO_RUNNING);
 }
 
 /* ── Webserver ────────────────────────────────────────────────────── */
@@ -155,7 +155,7 @@ static esp_err_t linearity_handler(httpd_req_t *req)
  * discards however many hours it had accumulated. /update answers 409 while
  * this returns true. The USB path had no such guard — only discipline and a
  * note in CLAUDE.md to check /status first. */
-static bool session_running(void) { return g_status.state == ELOTTO_RUNNING; }
+static bool session_running(void) { return g_ctl.state == ELOTTO_RUNNING; }
 
 void start_webserver(void)
 {

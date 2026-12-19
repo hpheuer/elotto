@@ -1,6 +1,6 @@
 #pragma once
 /* The parameters of POST /start: the whitelist, the ranges, the defaults and
- * what is derived from them. No HTTP and no g_status in here: the host tests
+ * what is derived from them. No HTTP and no published state in here: the host tests
  * run this file as it is. */
 #include <stddef.h>
 #include "sensor.h"

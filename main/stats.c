@@ -1,6 +1,6 @@
 /* The statistics: sigma estimators, the per-node span columns, Sync and Z*.
  * Pure functions of their arguments; only zstar_combine() reads the session's
- * weights (g_status.k_*). No locks, no I/O. tools/hosttest checks this file on
+ * weights (g_cfg.k_*). No locks, no I/O. tools/hosttest checks this file on
  * the PC against independent references: run it after every change here. */
 #include <stdlib.h>
 #include <math.h>
@@ -294,7 +294,7 @@ double dn_z(double nsd, int dfi)
 /* Z* = √max(0, (γ·Z/σ_z)² + (β·min(0,Mau))² + (ε·Ser)² + (ζ·max(0,Disp))² + (η·max(0,Byt))²
  *              ± (α·z_Δ)² ± (κ·Sync)²),   ± = the sign of z_Δ / Sync
  *
- * γ α β ε ζ η κ are g_status.k_z / k_dn / k_mau / k_ser / k_disp / k_byt /
+ * γ α β ε ζ η κ are g_cfg.k_z / k_dn / k_mau / k_ser / k_disp / k_byt /
  * k_sync, each 0..1; 0 drops that channel. Every channel is in σ of its own
  * block (z_Δ: a N(0,1) z, dn_z()), so a 3 weighs the same in any channel and
  * the squares add: one channel at 4 is 4, two at 3 are 4,24.
@@ -315,10 +315,10 @@ double dn_z(double nsd, int dfi)
 double zstar_combine(double zr, double zd, double mau, double ser,
                      double disp, double byt, double sync)
 {
-    const double w[7] = { zstar_w01(g_status.k_z),   zstar_w01(g_status.k_dn),
-                          zstar_w01(g_status.k_mau), zstar_w01(g_status.k_ser),
-                          zstar_w01(g_status.k_disp), zstar_w01(g_status.k_byt),
-                          zstar_w01(g_status.k_sync) };
+    const double w[7] = { zstar_w01(g_cfg.k_z),   zstar_w01(g_cfg.k_dn),
+                          zstar_w01(g_cfg.k_mau), zstar_w01(g_cfg.k_ser),
+                          zstar_w01(g_cfg.k_disp), zstar_w01(g_cfg.k_byt),
+                          zstar_w01(g_cfg.k_sync) };
     const double v[7] = { zr, zd, mau, ser, disp, byt, sync };
     double s2 = 0.0;
     for (int c = 0; c < 7; c++) {

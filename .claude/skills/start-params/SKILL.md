@@ -11,7 +11,7 @@ description: Every /start key, its range and default, the 400 refusals, the meas
 `START_VAL_MAX` 31 characters and a query string over 255 characters each answer **400** as well, so do `nan`/`inf`, a `%00` and any `mode`, `confirm`, `fakepool` other than exactly `0` or `1`
 — a truncated value or query must never read as "key absent" and resolve to the default.
 - ⚠ **A refused /start changes nothing**: parameters are parsed into locals and committed to
-  `g_status` only after every one validates, so a 400 leaves the finished session's `/status` —
+  `g_cfg` only after every one validates, so a 400 leaves the finished session's `/status` —
   the Z\* weights above all — describing that session. A 500 (task create failed) restores
   the snapshot, including `state`; `prefs_save()` runs only after the task exists. 100 % of the progress bar is the
   full combination space. `NUM_RUNS` 1400 is the hard cap on `results[]`.

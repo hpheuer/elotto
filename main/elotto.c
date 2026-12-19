@@ -18,6 +18,11 @@
 #include "camera.h"
 #include "elotto_ota.h"
 #include "web.h"
+#include "eth.h"
+
+/* -1, not 0: 0 is a legitimate uptime and would read as "the link dropped at
+ * boot" on a board whose link has been up the whole time. */
+EthStatus g_eth = { .eth_last_down_ms = -1, .eth_last_up_ms = -1 };
 
 static const char *TAG = "ELOTTO";
 
@@ -39,9 +44,9 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
         /* The lease went, the cable did not. Counted separately from a PHY
          * drop because it points somewhere else entirely: a DHCP server that
          * restarted, i.e. the router, not this board and not the wire. */
-        g_status.eth_lost_ips++;
+        g_eth.eth_lost_ips++;
         ESP_LOGW(TAG, "eth: lost IP (%lu so far)",
-                 (unsigned long)g_status.eth_lost_ips);
+                 (unsigned long)g_eth.eth_lost_ips);
     }
 }
 
@@ -55,15 +60,15 @@ static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *dat
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
     if (id == ETHERNET_EVENT_CONNECTED) {
-        g_status.eth_up          = true;
-        g_status.eth_last_up_ms  = now_ms;
+        g_eth.eth_up          = true;
+        g_eth.eth_last_up_ms  = now_ms;
         ESP_LOGI(TAG, "eth: link up at %lld ms", (long long)now_ms);
     } else if (id == ETHERNET_EVENT_DISCONNECTED) {
-        g_status.eth_up            = false;
-        g_status.eth_last_down_ms  = now_ms;
-        g_status.eth_downs++;
+        g_eth.eth_up            = false;
+        g_eth.eth_last_down_ms  = now_ms;
+        g_eth.eth_downs++;
         ESP_LOGW(TAG, "eth: link DOWN at %lld ms (%lu since boot)",
-                 (long long)now_ms, (unsigned long)g_status.eth_downs);
+                 (long long)now_ms, (unsigned long)g_eth.eth_downs);
     }
 }
 

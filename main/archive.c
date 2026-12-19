@@ -14,6 +14,9 @@
 #include "stats.h"
 #include "pool.h"
 #include "archive.h"
+#include "nodes.h"
+
+ArchiveStatus g_arch;
 
 /* The full table (see full_push()): rows, their Z*, rows in use. */
 /* In FULL_CHUNK-row pieces: one 12 MB block need not exist in a PSRAM heap
@@ -229,10 +232,10 @@ static void block_sig_compute(int block_idx, bool freeze)
 
     double psum = 0.0, psq = 0.0;
     int    pn   = 0;
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if ((int)r->block != block_idx || r->k == 0) continue;
         if (!result_centred(r)) continue;
         double z = rank_z(r);
@@ -331,7 +334,7 @@ static int rank_order(KeyIdx *ord, int ntot, bool need_centred, int ch, bool low
 {
     int m = 0;
     for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if (!result_ranked(r)) continue;
         if (need_centred && !result_centred(r)) continue;
         double a = sort_val((ch == SUM_KEY) ? ranked_key(r) : item_crit(r, ch), ch, low);
@@ -373,7 +376,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
     /* sel[] and every caller's buffer are this long. */
     if (max > PASS_KEEP_EXTREME) max = PASS_KEEP_EXTREME;
     archive_lock();
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     int m, total;
 
@@ -388,7 +391,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
     typedef struct { double a; int32_t id; } FullSel;
     static FullSel *sel;
     static int c_ch, c_low, c_max, c_n, c_total;
-    bool full = g_status.state != ELOTTO_RUNNING && s_full_n > 0;
+    bool full = g_ctl.state != ELOTTO_RUNNING && s_full_n > 0;
     if (full && !sel)
         sel = heap_caps_malloc((size_t)PASS_KEEP_EXTREME * sizeof(FullSel), MALLOC_CAP_SPIRAM);
     if (full && sel) {
@@ -422,12 +425,12 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
         m = c_n;
         total = c_total;
         for (int i = 0; i < m; i++)
-            out[i] = sel[i].id >= 0 ? g_status.results[sel[i].id] : FULL_ROW(~sel[i].id);
+            out[i] = sel[i].id >= 0 ? g_arch.results[sel[i].id] : FULL_ROW(~sel[i].id);
     } else {
         m = rank_order(ord, ntot, true, ch, low);
         total = m;
         if (m > max) m = max;
-        for (int i = 0; i < m; i++) out[i] = g_status.results[ord[i].j];
+        for (int i = 0; i < m; i++) out[i] = g_arch.results[ord[i].j];
     }
     if (held) *held = total;
     archive_unlock();
@@ -445,7 +448,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
 int results_full_span(void)
 {
     archive_lock();
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     int n = s_full_n + ntot;
     archive_unlock();
@@ -457,7 +460,7 @@ int results_full_rows(int from, int to, RunResult *out, double *key, int max, in
     int n = 0, i = from < 0 ? 0 : from;
     archive_lock();
     int nf = s_full_n;
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     if (to > nf + ntot) to = nf + ntot;
     for (; i < to && n < max; i++) {
@@ -465,7 +468,7 @@ int results_full_rows(int from, int to, RunResult *out, double *key, int max, in
         if (i < nf) {
             r = &FULL_ROW(i);
         } else {
-            r = &g_status.results[i - nf];
+            r = &g_arch.results[i - nf];
             if (r->k == 0 || !result_centred(r)) continue;
         }
         out[n] = *r;
@@ -527,22 +530,22 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
          * plain second moment is the spread. */
         s_wsig_jn++;
         s_wsig_jsq += (double)jump * (double)jump;
-        g_status.wsig_sd_n = s_wsig_jn;
-        g_status.wsig_sd   = (s_wsig_jn > 1) ? sqrt(s_wsig_jsq / (double)s_wsig_jn) : 0.0;
+        g_arch.wsig_sd_n = s_wsig_jn;
+        g_arch.wsig_sd   = (s_wsig_jn > 1) ? sqrt(s_wsig_jsq / (double)s_wsig_jn) : 0.0;
 
         /* No floor: the board keeps the largest of whatever happened, and
          * the x-sigma column says whether they matter. See WSIG_KEEP_N. */
         if (!(mask & (1u << i))) continue;        /* not in the combine */
 
-        if (!g_status.wsig_top) continue;
+        if (!g_arch.wsig_top) continue;
 
         /* Binary search on |jump|, biggest first, then one memmove. Under the
          * archive lock: wsig_board_copy() reads the whole board from the
          * HTTP task. /status reads the first WSIG_TOP_N unlocked — a torn row
          * shows mixed values for one poll, nothing else. */
         archive_lock();
-        WsigEvent *B = g_status.wsig_top;
-        int n = g_status.wsig_n, lo = 0, hi = n;
+        WsigEvent *B = g_arch.wsig_top;
+        int n = g_arch.wsig_n, lo = 0, hi = n;
         while (lo < hi) {
             int mid = (lo + hi) / 2;
             float e = B[mid].jump;
@@ -553,7 +556,7 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
         if (at >= WSIG_KEEP_N) { archive_unlock(); continue; }  /* smaller than every kept row */
         int tail = (n < WSIG_KEEP_N ? n : WSIG_KEEP_N - 1) - at;
         if (tail > 0) memmove(&B[at + 1], &B[at], (size_t)tail * sizeof(WsigEvent));
-        if (n < WSIG_KEEP_N) g_status.wsig_n = n + 1;
+        if (n < WSIG_KEEP_N) g_arch.wsig_n = n + 1;
 
         WsigEvent *e = &B[at];
         e->round   = r->round;
@@ -569,8 +572,8 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
         e->t_ms = esp_timer_get_time() / 1000;
         /* Values follow: a pass item from its results[] row (wsig_refresh),
          * a scoring run when its pass closes (wsig_fill_scoring). */
-        e->slot = (spass == 0 && r >= g_status.results && r < g_status.results + NUM_RUNS)
-                  ? (uint16_t)(r - g_status.results) : (uint16_t)WSIG_NO_SLOT;
+        e->slot = (spass == 0 && r >= g_arch.results && r < g_arch.results + NUM_RUNS)
+                  ? (uint16_t)(r - g_arch.results) : (uint16_t)WSIG_NO_SLOT;
         e->k = 0;
         e->z_raw = e->z_ctr = e->disp = e->nsd = e->ser = e->byt = e->mau = e->key = NAN;
         archive_unlock();
@@ -598,16 +601,16 @@ static void wsig_values(WsigEvent *e, const RunResult *r, float key)
  * closed by then, so they are final. */
 static void wsig_refresh(bool freeze, int limit)
 {
-    WsigEvent *B = g_status.wsig_top;
+    WsigEvent *B = g_arch.wsig_top;
     if (!B) return;
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    int n = g_status.wsig_n < limit ? g_status.wsig_n : limit;
+    int n = g_arch.wsig_n < limit ? g_arch.wsig_n : limit;
     for (int i = 0; i < n; i++) {
         WsigEvent *e = &B[i];
         if (e->spass != 0 || e->slot == WSIG_NO_SLOT) continue;
         if (e->slot < ntot) {
-            const RunResult *r = &g_status.results[e->slot];
+            const RunResult *r = &g_arch.results[e->slot];
             if (r->round == e->round && r->index == e->index) {
                 wsig_values(e, r, (r->k && result_centred(r)) ? (float)rank_key(r) : NAN);
             }
@@ -620,12 +623,12 @@ static void wsig_refresh(bool freeze, int limit)
  * which the ScoreItem row now holds for exactly this pass. */
 void wsig_fill_scoring(bool euro_pool, uint8_t spass)
 {
-    WsigEvent *B = g_status.wsig_top;
+    WsigEvent *B = g_arch.wsig_top;
     if (!B) return;
     archive_lock();
-    for (int i = 0; i < g_status.wsig_n; i++) {
+    for (int i = 0; i < g_arch.wsig_n; i++) {
         WsigEvent *e = &B[i];
-        if (e->spass != spass || e->round != (uint16_t)g_status.round) continue;
+        if (e->spass != spass || e->round != (uint16_t)g_run.round) continue;
         if ((e->euro[0] != 0) != euro_pool) continue;
         const ScoreItem *row = score_row(euro_pool, e->index);
         if (!row) continue;
@@ -638,7 +641,7 @@ void wsig_fill_scoring(bool euro_pool, uint8_t spass)
  * card's Z* is current without walking the whole board on every poll. */
 void wsig_board_refresh_top(void)
 {
-    if (!g_status.wsig_top) return;
+    if (!g_arch.wsig_top) return;
     archive_lock();
     wsig_refresh(false, WSIG_TOP_N);
     archive_unlock();
@@ -646,12 +649,12 @@ void wsig_board_refresh_top(void)
 
 int wsig_board_copy(WsigEvent *out, int max)
 {
-    if (!out || max <= 0 || !g_status.wsig_top) return 0;
+    if (!out || max <= 0 || !g_arch.wsig_top) return 0;
     archive_lock();
     wsig_refresh(false, max);
-    int n = g_status.wsig_n;
+    int n = g_arch.wsig_n;
     if (n > max) n = max;
-    memcpy(out, g_status.wsig_top, (size_t)n * sizeof(WsigEvent));
+    memcpy(out, g_arch.wsig_top, (size_t)n * sizeof(WsigEvent));
     archive_unlock();
     return n;
 }
@@ -669,11 +672,11 @@ int wsig_board_copy(WsigEvent *out, int max)
  * computed from. */
 void trip_record(int block_idx, int node, double mean, double sigma)
 {
-    if (g_status.trip_n >= TRIPX_MAX) return;   /* first trips are the ones worth having */
+    if (g_arch.trip_n >= TRIPX_MAX) return;   /* first trips are the ones worth having */
     if (!s_node_z || node < 0 || node >= MAX_NODES) return;
     if (!(sigma > 0.0)) return;
 
-    TripRec *t = &g_status.trip_hist[g_status.trip_n];
+    TripRec *t = &g_arch.trip_hist[g_arch.trip_n];
     memset(t, 0, sizeof(*t));
     t->block = (uint16_t)(block_idx + 1);
     t->node  = (uint8_t)node;
@@ -681,10 +684,10 @@ void trip_record(int block_idx, int node, double mean, double sigma)
     t->mean  = (float)mean;
     t->t_ms  = esp_timer_get_time() / 1000;
 
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if ((int)r->block != block_idx || r->k == 0) continue;
         float z = s_node_z[(size_t)j * MAX_NODES + node];
         if (!isfinite(z)) continue;                 /* node did not contribute */
@@ -711,7 +714,7 @@ void trip_record(int block_idx, int node, double mean, double sigma)
         e->dev = (float)dev;
     }
     if (t->n > 0) {
-        g_status.trip_n++;
+        g_arch.trip_n++;
         printf("trip origin: block %d node %d sigma %.3f — worst item %d/%d at %.2f sigma\n",
                (int)t->block, node, t->sigma, (int)t->it[0].index,
                (int)t->it[0].round, (double)t->it[0].dev);
@@ -722,15 +725,15 @@ void trip_record(int block_idx, int node, double mean, double sigma)
  * keeps the rows (skip_rank=1). Called when that block *triggered* a soft-down. */
 void quarantine_block(int block_idx)
 {
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     int n = 0;
     archive_lock();
     for (int j = 0; j < ntot; j++) {
-        if ((int)g_status.results[j].block == block_idx &&
-            g_status.results[j].k > 0 &&
-            !g_status.results[j].skip_rank) {
-            g_status.results[j].skip_rank = 1;
+        if ((int)g_arch.results[j].block == block_idx &&
+            g_arch.results[j].k > 0 &&
+            !g_arch.results[j].skip_rank) {
+            g_arch.results[j].skip_rank = 1;
             n++;
         }
     }
@@ -759,7 +762,7 @@ static int    s_drop_n, s_drop_void, s_drop_excl;
  * here rescales the tables — no session moments of the key exist. */
 void recompute_pass_ranks(void)
 {
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     block_sig_refresh_open();
 
@@ -786,7 +789,7 @@ void recompute_pass_ranks(void)
     double sum = s_drop_sum, sumsq = s_drop_sumsq;
     int    nv  = s_drop_n, nvoid = s_drop_void, nexcl = s_drop_excl, nopen = 0;
     for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if (r->k == 0) { nvoid++; continue; }
         if (r->skip_rank) { nexcl++; continue; }
         if (!result_centred(r)) { nopen++; continue; }
@@ -795,23 +798,23 @@ void recompute_pass_ranks(void)
         sumsq += z * z;
         nv++;
     }
-    g_status.pass_n_valid = nv;
-    g_status.pass_n_open  = nopen;
-    g_status.pass_n_void  = nvoid;
-    g_status.pass_n_excl  = nexcl;
-    g_status.pass_chi2    = sumsq;
+    g_arch.pass_n_valid = nv;
+    g_arch.pass_n_open  = nopen;
+    g_arch.pass_n_void  = nvoid;
+    g_arch.pass_n_excl  = nexcl;
+    g_arch.pass_chi2    = sumsq;
     if (nv <= 0) {
-        g_status.pass_mean = g_status.pass_sigma = g_status.pass_stouffer = 0.0;
-        g_status.result_count = 0;
-        g_status.comparisons = 0;
+        g_arch.pass_mean = g_arch.pass_sigma = g_arch.pass_stouffer = 0.0;
+        g_arch.result_count = 0;
+        g_arch.comparisons = 0;
         return;
     }
     double mean = sum / (double)nv;
     double ss = sumsq - (double)nv * mean * mean;
     double sigma = (nv > 1 && ss > 0.0) ? sqrt(ss / (double)(nv - 1)) : 0.0;
-    g_status.pass_mean     = mean;
-    g_status.pass_sigma    = sigma;
-    g_status.pass_stouffer = mean * sqrt((double)nv);
+    g_arch.pass_mean     = mean;
+    g_arch.pass_sigma    = sigma;
+    g_arch.pass_stouffer = mean * sqrt((double)nv);
 
     /* ── Two channels, two jobs ────────────────────────────────────────────
      * Everything ABOVE runs on rank_z() and stays there: pass mean/σ/χ² are
@@ -832,7 +835,7 @@ void recompute_pass_ranks(void)
     int       ltn = 0;
 
     for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if (!result_ranked(r) || !result_centred(r)) continue;
 
         double mag = fabs(ranked_key(r));   /* σ-free block → NaN, not a 0 row */
@@ -849,10 +852,10 @@ void recompute_pass_ranks(void)
 
     }
 
-    for (int i = 0; i < ltn; i++) g_status.top[i] = ltop[i];
-    g_status.result_count = ltn;
+    for (int i = 0; i < ltn; i++) g_arch.top[i] = ltop[i];
+    g_arch.result_count = ltn;
 
-    g_status.comparisons = nv;
+    g_arch.comparisons = nv;
 }
 
 /* ── Round-boundary compaction ─────────────────────────────────────────────
@@ -875,7 +878,7 @@ void recompute_pass_ranks(void)
  * caller ends the session. */
 bool pass_compact(void)
 {
-    int n = g_status.runs_completed;
+    int n = g_arch.runs_completed;
     if (n > NUM_RUNS) n = NUM_RUNS;
     if (n <= 0) return false;
 
@@ -918,7 +921,7 @@ bool pass_compact(void)
     wsig_refresh(true, WSIG_KEEP_N);   /* before any row moves: the board keeps the values */
     int w = 0, dropped = 0;
     for (int j = 0; j < n; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if (!keep[j]) {
             if (r->k == 0)          s_drop_void++;
             else if (r->skip_rank) {
@@ -939,20 +942,20 @@ bool pass_compact(void)
             continue;
         }
         if (w != j) {
-            g_status.results[w] = *r;
+            g_arch.results[w] = *r;
             node_z_move(j, w);
         }
         w++;
     }
-    g_status.runs_completed = w;   /* rows held; items_done is unchanged */
-    g_status.compacted     += dropped;
+    g_arch.runs_completed = w;   /* rows held; items_done is unchanged */
+    g_arch.compacted     += dropped;
     archive_unlock();
 
     heap_caps_free(keep);
 
     printf("pass: compacted at round boundary — %d of %d rows dropped, %d kept "
            "(%d items measured, mean %.6f σ %.6f unchanged)\n",
-           dropped, n, w, g_status.items_done, g_status.pass_mean, g_status.pass_sigma);
+           dropped, n, w, g_run.items_done, g_arch.pass_mean, g_arch.pass_sigma);
 
     /* One compaction merges at most UNLIM_RUNS_MAX rows (NUM_RUNS − the
      * survivors), so this much room guarantees the next one fits whole. */
@@ -988,11 +991,11 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
 {
     /* Contribution mask first: it comes from have_mask in results[], not from
      * the archive. */
-    int nt = g_status.runs_completed;
+    int nt = g_arch.runs_completed;
     if (nt > NUM_RUNS) nt = NUM_RUNS;
     node_mask_t contrib = 0;
     for (int j = 0; j < nt; j++) {
-        const RunResult *r = &g_status.results[j];
+        const RunResult *r = &g_arch.results[j];
         if ((int)r->block == block_idx && r->k > 0) contrib |= r->have_mask;
     }
 
@@ -1000,7 +1003,7 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
 
     double m[MAX_NODES] = {0};
     bool   ok[MAX_NODES] = {false};
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
         if (acc[i].n >= 2) {
             m[i]  = acc[i].s / (double)acc[i].n;
             ok[i] = true;
@@ -1015,7 +1018,7 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
      * runs it would then be used to standardise. */
     double sd[MAX_NODES] = {0};
     bool   sdok[MAX_NODES] = {false};
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
         if (acc[i].n < 3) continue;
         double n = (double)acc[i].n;
         double mm = acc[i].s / n;
@@ -1029,11 +1032,11 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
      * ⚠ And it costs the most: an effect CONSTANT across a block is removed
      * with that offset. What survives is variation between items inside one
      * block — which is the pre-registered bargain. */
-    int ntot = g_status.runs_completed;
+    int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
     int n = 0;
     for (int j = 0; j < ntot; j++) {
-        RunResult *r = &g_status.results[j];
+        RunResult *r = &g_arch.results[j];
         if ((int)r->block != block_idx || r->k == 0) continue;
         const float *row = s_node_z + (size_t)j * MAX_NODES;
         double sum = 0.0, rsum = 0.0;
@@ -1085,32 +1088,32 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
         static int     bdf[NUM_RUNS];
         int nb = 0;
         for (int j = 0; j < ntot; j++) {
-            const RunResult *r = &g_status.results[j];
+            const RunResult *r = &g_arch.results[j];
             if ((int)r->block != block_idx || r->k == 0) continue;
             bidx[nb] = j; bmask[nb] = r->have_mask; nb++;
         }
         if (s_node_mau) {
             node_span_col(s_node_mau, bidx, bmask, nb, bout, false);
-            for (int t = 0; t < nb; t++) g_status.results[bidx[t]].mau = (float)bout[t];
+            for (int t = 0; t < nb; t++) g_arch.results[bidx[t]].mau = (float)bout[t];
         }
         if (s_node_ser) {
             node_span_col(s_node_ser, bidx, bmask, nb, bout, false);
-            for (int t = 0; t < nb; t++) run_ser_set(&g_status.results[bidx[t]], bout[t]);
+            for (int t = 0; t < nb; t++) run_ser_set(&g_arch.results[bidx[t]], bout[t]);
         }
         if (s_node_byt) {
             node_span_col(s_node_byt, bidx, bmask, nb, bout, false);
-            for (int t = 0; t < nb; t++) run_byt_set(&g_status.results[bidx[t]], bout[t]);
+            for (int t = 0; t < nb; t++) run_byt_set(&g_arch.results[bidx[t]], bout[t]);
         }
         if (s_node_disp) {
             node_span_col(s_node_disp, bidx, bmask, nb, bout, false);
-            for (int t = 0; t < nb; t++) g_status.results[bidx[t]].disp = (float)bout[t];
+            for (int t = 0; t < nb; t++) g_arch.results[bidx[t]].disp = (float)bout[t];
         }
         {
             const float *cols[AGREE_COLS] = { s_node_z, s_node_mau, s_node_ser,
                                               s_node_disp, s_node_byt };
             node_span_agree(cols, bidx, bmask, nb, bout, bdf);
             for (int t = 0; t < nb; t++)
-                g_status.results[bidx[t]].node_sd = (float)bout[t];
+                g_arch.results[bidx[t]].node_sd = (float)bout[t];
         }
     }
     /* Sync: one value per item, centred and scaled on this block alone. */
@@ -1118,7 +1121,7 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
         double s = 0.0, ss = 0.0;
         int    ns = 0;
         for (int j = 0; j < ntot; j++) {
-            const RunResult *r = &g_status.results[j];
+            const RunResult *r = &g_arch.results[j];
             if ((int)r->block != block_idx || r->k == 0) continue;
             double v = (double)s_item_sync[j];
             if (isfinite(v)) { s += v; ss += v * v; ns++; }
@@ -1126,7 +1129,7 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
         double mu  = ns ? s / ns : 0.0;
         double sdv = ns >= 3 ? sample_sigma(ns, s, ss) : 0.0;
         for (int j = 0; j < ntot; j++) {
-            RunResult *r = &g_status.results[j];
+            RunResult *r = &g_arch.results[j];
             if ((int)r->block != block_idx || r->k == 0) continue;
             double v = (double)s_item_sync[j];
             run_sync_set(r, (sdv > 0.0 && isfinite(v)) ? (v - mu) / sdv : NAN);
@@ -1197,6 +1200,12 @@ static void col_begin(float **col, size_t n)
  * its column; archive_missing() says whether the session can live without. */
 void archive_session_begin(void)
 {
+    g_arch.runs_completed = 0;
+    g_arch.compacted      = 0;
+    g_arch.result_count   = 0;
+    g_arch.comparisons    = 0;
+    g_arch.pass_mean  = g_arch.pass_sigma = g_arch.pass_chi2 = g_arch.pass_stouffer = 0.0;
+    g_arch.pass_n_valid = g_arch.pass_n_open = g_arch.pass_n_void = g_arch.pass_n_excl = 0;
     s_drop_sum = s_drop_sumsq = 0.0;
     s_drop_n = s_drop_void = s_drop_excl = 0;
     archive_lock();
@@ -1219,15 +1228,15 @@ void archive_session_begin(void)
     col_begin(&s_item_sync, NUM_RUNS);
     /* The board and the per-node history behind it start empty every session:
      * a jump across a reboot or a parameter change is not an event. */
-    memset(g_status.trip_hist, 0, sizeof(g_status.trip_hist));
-    g_status.trip_n = 0;
-    if (!g_status.wsig_top)
-        g_status.wsig_top = heap_caps_calloc(WSIG_KEEP_N, sizeof(WsigEvent),
+    memset(g_arch.trip_hist, 0, sizeof(g_arch.trip_hist));
+    g_arch.trip_n = 0;
+    if (!g_arch.wsig_top)
+        g_arch.wsig_top = heap_caps_calloc(WSIG_KEEP_N, sizeof(WsigEvent),
                                              MALLOC_CAP_SPIRAM);
-    g_status.wsig_n = 0;
+    g_arch.wsig_n = 0;
     for (int i = 0; i < MAX_NODES; i++) s_prev_wsig[i] = NAN;
     s_wsig_jsq = 0.0; s_wsig_jn = 0;
-    g_status.wsig_sd = 0.0; g_status.wsig_sd_n = 0;
+    g_arch.wsig_sd = 0.0; g_arch.wsig_sd_n = 0;
 }
 
 /* The full table. Without it the session still runs and the Top-10 chooses
@@ -1269,13 +1278,13 @@ void archive_full_begin(void)
  * that is wrong. */
 const char *archive_missing(void)
 {
-    bool dn = g_status.k_dn > 0.0;   /* Δn pools all five channels */
+    bool dn = g_cfg.k_dn > 0.0;   /* Δn pools all five channels */
     return
         !s_node_z                                         ? "node z archive" :
         !s_bsig                                           ? "block sigma table" :
-        (!s_node_mau  && (dn || g_status.k_mau  > 0.0))   ? "Mau archive"  :
-        (!s_node_ser  && (dn || g_status.k_ser  > 0.0))   ? "Ser archive"  :
-        (!s_node_disp && (dn || g_status.k_disp > 0.0))   ? "Disp archive" :
-        (!s_node_byt  && (dn || g_status.k_byt  > 0.0))   ? "Byt archive"  :
-        (!s_item_sync && g_status.k_sync > 0.0)           ? "Sync archive" : NULL;
+        (!s_node_mau  && (dn || g_cfg.k_mau  > 0.0))   ? "Mau archive"  :
+        (!s_node_ser  && (dn || g_cfg.k_ser  > 0.0))   ? "Ser archive"  :
+        (!s_node_disp && (dn || g_cfg.k_disp > 0.0))   ? "Disp archive" :
+        (!s_node_byt  && (dn || g_cfg.k_byt  > 0.0))   ? "Byt archive"  :
+        (!s_item_sync && g_cfg.k_sync > 0.0)           ? "Sync archive" : NULL;
 }
