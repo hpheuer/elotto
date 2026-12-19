@@ -128,6 +128,8 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * ~56 ms idle and ~85 ms under load, so the wait is normally well under this;
  * the cap only bounds the damage if the camera has stopped delivering. */
 #define ONSET_SETTLE_MS        700   // two pairs now: one discarded 
+#define NODE_FLUSH_LIMIT         3   // flush timeouts in a row before a node's camera
+                                     // counts as failed (node_flush_result())
 
 #define RUN_S_MIN              0.2
 #define RUN_S_MAX               22
@@ -466,6 +468,8 @@ typedef struct {
                             // dropped and rebooted; the flag stays set for the
                             // rest of the session so the UI can say WHICH node
                             // failed rather than only that the array shrank
+    uint8_t  flush_streak;  // windows in a row voided because the ring flush timed
+                            // out; NODE_FLUSH_LIMIT of them = camera fault
     uint32_t reboots;       // times the master power-cycled this node's firmware
                             // over the session. Repeated reboots mean the camera
                             // is not coming back and the hardware needs a look

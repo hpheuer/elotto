@@ -267,7 +267,8 @@ A run that dies part-way produces **no z at all** (`gcp_zscore_raw()` returns fa
 The "Now:" card, `/focus` and `/pause`: skill `ui`. The session is always unattended.
 - **Every window starts on fresh bits** (`onset_settle()`, all nodes flush in parallel on `M`;
   the first pair after `M` is discarded unextracted)
-. ⚠ A flush that does not finish **voids the run** (`flush_timeouts`).
+. ⚠ A flush that does not finish **voids the run** (`flush_timeouts`); `NODE_FLUSH_LIMIT` 3 in a row on one
+  node are a camera fault: dropped and rebooted like a stall, the master only dropped.
 
 ---
 

@@ -26,6 +26,9 @@
   ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 1400.
+  ⚠ A session with a pass is aborted at its start (`fault`) when the z archive, the block-σ table or
+  the archive of a weighted channel cannot be had (`kdn` needs all of them). The full table is
+  optional, see the root CLAUDE.md.
 - ⚠ **The measurement path reads the ring in BLOCKS** — `camera_read_words()`, 112 words per call
   from `gcp_zscore_raw()`. `camera_read_word()` takes `s_mutex` and fences four times per
   32 bits; read that way, the reader — not PSRAM, not the camera — sets the session rate. Single words are for seeding only.

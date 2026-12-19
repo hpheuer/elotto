@@ -106,3 +106,8 @@ void slave_reboot(int k);
  * because a restart would destroy the /loops history the operator needs. The
  * session aborts only if the drop would leave fewer than two nodes. */
 void node_camera_failed(int node, const char *why);
+
+/* Outcome of one window's ring flush on a node (0 = master). One timeout only
+ * voids that window; NODE_FLUSH_LIMIT in a row mean the camera is dead between
+ * the windows, where no mid-run stall can be seen, and take the fault path. */
+void node_flush_result(int node, bool flushed);

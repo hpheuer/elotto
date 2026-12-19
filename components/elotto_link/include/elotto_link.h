@@ -98,6 +98,8 @@ bool el_slots_parse(const char *reply, float *z);
  */
 #define EL_RESEND_TAG            ",r"     /* "M<seg>,r" */
 #define EL_VOID_MISSED           "V:command missed"
+/* The pre-window ring flush did not settle. The master counts these in a row. */
+#define EL_VOID_FLUSH            "V:ring flush timeout"
 
 /* Slaves listen here for commands; the master binds the port below and sends to
  * the broadcast address, so a slave can simply answer the datagram's source. */

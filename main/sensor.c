@@ -582,7 +582,8 @@ static uint8_t s_soft_clean[MAX_NODES];
  * a camera fault: a pair costs 56 ms idle and 85 ms loaded, so ONSET_SETTLE_MS
  * (two pairs, one discarded) is a long stall but well short of
  * CAM_STALL_TIMEOUT_MS, and escalating a transient to a node drop would cost an
- * arm for the rest of the session. */
+ * arm for the rest of the session. NODE_FLUSH_LIMIT of them in a row are not a
+ * transient: node_flush_result() turns those into the camera fault. */
 static bool onset_settle(void)
 {
     camera_ring_flush(1);
@@ -1261,6 +1262,7 @@ static int measure_window(WindowMeas *w, bool scoring)
     if (zok) camera_win_slots(el_slot_us(nseg), sl[0], EL_SLOTS);
     focus_off();
     if (fresh && !zok) node_camera_failed(0, "stalled mid-run");
+    else               node_flush_result(0, fresh);
     if (nodes_have_slaves()) nodes_collect(LINK_MEAS_MS_FOR(nseg), true);
 
     w->z = 0.0; w->mask = 0;
@@ -2652,6 +2654,29 @@ static void drift_add(double x, double y)
     g_status.drift_t     = (var_b > 0.0) ? b / sqrt(var_b) : 0.0;
 }
 
+/* The floor of the soft-down: at least floor_n nodes stay active (ok, not soft,
+ * not tripping). Takes the least-bad tripping node(s) back out of want[].
+ * ⚠ Only a node that is still ACTIVE can be spared: un-wanting one that is
+ * already soft leaves it soft, and with no active node left the combine falls
+ * back to ALL of them (gather_and_combine()), the loud ones included. */
+static void soft_floor_keep(bool *want, const double *score, const bool *ok,
+                            const bool *soft, int n, int floor_n)
+{
+    int active = 0;
+    for (int i = 0; i < n; i++)
+        if (ok[i] && !soft[i] && !want[i]) active++;
+    while (active < floor_n) {
+        int best = -1;
+        for (int i = 0; i < n; i++) {
+            if (!want[i] || !ok[i] || soft[i]) continue;
+            if (best < 0 || score[i] < score[best]) best = i;
+        }
+        if (best < 0) return;
+        want[best] = false;
+        active++;
+    }
+}
+
 /* Append one closed block to the health table. Must run BEFORE
  * pairs_commit_block(), which clears the per-block sums this reads. */
 static void record_loop(double loop_mean, int loop_idx)
@@ -2808,33 +2833,14 @@ static void record_loop(double loop_mean, int loop_idx)
         }
     }
 
-    /* How many ok nodes would remain if every want[] were soft-downed? */
-    int n_ok = 0;
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++)
-        if (g_status.nodes[i].ok) n_ok++;
-    int n_want = 0;
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++)
-        if (want[i] && g_status.nodes[i].ok) n_want++;
-    int remain = n_ok - n_want;
-    /* Already-soft nodes that are not in want stay soft; count them out. */
-    for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
-        if (g_status.nodes[i].ok && g_status.nodes[i].soft_down && !want[i])
-            remain--;
-    }
-    if (remain < NODE_SOFT_MIN_COMBINE && n_want > 0) {
-        /* Keep the least-bad among want[] until remain >= floor. */
-        int need_keep = NODE_SOFT_MIN_COMBINE - remain;
-        while (need_keep > 0) {
-            int best = -1;
-            double best_sc = 1e300;
-            for (int i = 0; i < g_status.node_count && i < MAX_NODES; i++) {
-                if (!want[i]) continue;
-                if (score[i] < best_sc) { best_sc = score[i]; best = i; }
-            }
-            if (best < 0) break;
-            want[best] = false;
-            need_keep--;
+    {
+        bool ok[MAX_NODES] = {false}, soft[MAX_NODES] = {false};
+        int  nn = g_status.node_count < MAX_NODES ? g_status.node_count : MAX_NODES;
+        for (int i = 0; i < nn; i++) {
+            ok[i]   = g_status.nodes[i].ok;
+            soft[i] = g_status.nodes[i].soft_down != 0;
         }
+        soft_floor_keep(want, score, ok, soft, nn, NODE_SOFT_MIN_COMBINE);
     }
 
     /* The clear bars for THIS block, taken from the peers measured in it. A node
@@ -2964,14 +2970,13 @@ static void record_loop(double loop_mean, int loop_idx)
  * that a live re-centring cannot promote an open block to final.
  *
  * A node with fewer than 2 runs in the block gets no correction (its mean would
- * be the single value itself, which would zero that node's contribution). If
- * the PSRAM archive is missing there is nothing to recompute from, and z_ctr
- * simply stays at the provisional raw value. */
+ * be the single value itself, which would zero that node's contribution). A
+ * session with a pass never runs without the PSRAM archive: elotto_task() ends
+ * it before the opening sweep. */
 static void center_block(int block_idx)
 {
     /* Contribution mask first: it comes from have_mask in results[], not from
-     * the archive, so it is still correct when PSRAM was unavailable and no
-     * centring can happen. */
+     * the archive. */
     int nt = g_status.runs_completed;
     if (nt > NUM_RUNS) nt = NUM_RUNS;
     s_blk_contrib = 0;
@@ -3255,7 +3260,7 @@ void elotto_task(void *pvParam)
         for (size_t i = 0; i < (size_t)NUM_RUNS * MAX_NODES; i++)
             s_node_z[i] = NAN;
     }
-    /* Window σ per node (Disp), ~56 KB. Missing costs that column only. */
+    /* Window σ per node (Disp), ~56 KB. Missing costs that column; fatal if Z* weights it. */
     if (!s_node_disp)
         s_node_disp = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                        MALLOC_CAP_SPIRAM);
@@ -3263,7 +3268,7 @@ void elotto_task(void *pvParam)
         for (size_t i = 0; i < (size_t)NUM_RUNS * MAX_NODES; i++)
             s_node_disp[i] = NAN;
     }
-    /* Window Maurer z per node (Mau), ~10 KB. Missing costs that column only. */
+    /* Window Maurer z per node (Mau), ~10 KB. Missing costs that column; fatal if Z* weights it. */
     if (!s_node_mau)
         s_node_mau = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                       MALLOC_CAP_SPIRAM);
@@ -3271,7 +3276,7 @@ void elotto_task(void *pvParam)
         for (size_t i = 0; i < (size_t)NUM_RUNS * MAX_NODES; i++)
             s_node_mau[i] = NAN;
     }
-    /* Window serial z per node (Ser), the same size. Missing costs that column only. */
+    /* Window serial z per node (Ser), the same size. Missing costs that column; fatal if Z* weights it. */
     if (!s_node_ser)
         s_node_ser = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                       MALLOC_CAP_SPIRAM);
@@ -3279,7 +3284,7 @@ void elotto_task(void *pvParam)
         for (size_t i = 0; i < (size_t)NUM_RUNS * MAX_NODES; i++)
             s_node_ser[i] = NAN;
     }
-    /* Window byte-frequency z per node (Byt), the same size. Missing costs that column only. */
+    /* Window byte-frequency z per node (Byt), the same size. Missing costs that column; fatal if Z* weights it. */
     if (!s_node_byt)
         s_node_byt = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                       MALLOC_CAP_SPIRAM);
@@ -3287,7 +3292,7 @@ void elotto_task(void *pvParam)
         for (size_t i = 0; i < (size_t)NUM_RUNS * MAX_NODES; i++)
             s_node_byt[i] = NAN;
     }
-    /* Window synchrony per item (Sync), ~6 KB. Missing costs that column only. */
+    /* Window synchrony per item (Sync), ~6 KB. Missing costs that column; fatal if Z* weights it. */
     if (!s_item_sync)
         s_item_sync = heap_caps_malloc((size_t)NUM_RUNS * sizeof(float), MALLOC_CAP_SPIRAM);
     if (s_item_sync)
@@ -3441,6 +3446,33 @@ void elotto_task(void *pvParam)
     /* Block index of the pass. Declared HERE, before the first goto done, so
      * the abort path can centre the open block (see done:). */
     int block = 0;
+
+    /* ── Buffers a pass cannot do without ──────────────────────────────
+     * Without the z archive nothing is centred and the rows would rank NODES;
+     * without the block σ no row has a key; a weighted channel without its
+     * archive would drop out of Z* unseen. Each of them gives a plausible
+     * table that is wrong, so the session ends here instead. A scoring-only
+     * session uses none of them. */
+    if (!scoring_only) {
+        bool dn = g_status.k_dn > 0.0;   /* Δn pools all five channels */
+        const char *miss =
+            !s_node_z                                         ? "node z archive" :
+            !s_bsig                                           ? "block sigma table" :
+            (!s_node_mau  && (dn || g_status.k_mau  > 0.0))   ? "Mau archive"  :
+            (!s_node_ser  && (dn || g_status.k_ser  > 0.0))   ? "Ser archive"  :
+            (!s_node_disp && (dn || g_status.k_disp > 0.0))   ? "Disp archive" :
+            (!s_node_byt  && (dn || g_status.k_byt  > 0.0))   ? "Byt archive"  :
+            (!s_item_sync && g_status.k_sync > 0.0)           ? "Sync archive" : NULL;
+        if (miss) {
+            snprintf(g_status.fault, sizeof(g_status.fault),
+                     "no PSRAM for the %s - session aborted, reboot the master", miss);
+            printf("%s\n", g_status.fault);
+            evlog("No PSRAM for the %s - session aborted", miss);
+            g_status.abort_requested = true;
+            slave_abort();
+            goto done;
+        }
+    }
 
     /* ── Opening insertion: the camera sweep ───────────────────────────
      * Before anything is displayed, so every node has its operating point

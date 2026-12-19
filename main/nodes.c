@@ -72,6 +72,17 @@ void node_camera_failed(int node, const char *why)
     }
 }
 
+void node_flush_result(int node, bool flushed)
+{
+    if (node < 0 || node >= g_status.node_count) return;
+    NodeStatus *N = &g_status.nodes[node];
+    if (!N->ok) return;                    /* already out: one fault, one reboot */
+    if (flushed) { N->flush_streak = 0; return; }
+    if (++N->flush_streak < NODE_FLUSH_LIMIT) return;
+    N->flush_streak = 0;
+    node_camera_failed(node, "no frames between windows");
+}
+
 /* ── Slave link — UDP broadcast ───────────────────────────────────────
  *
  * Commands: 'P' discovery, 'M<seg>' measure, 'K<ms>,<segs>' calibrate,
@@ -727,12 +738,15 @@ bool node_take_z(int k, double *out_z)
      * only saw the resend) and is otherwise healthy. It
      * must not go down the 'E:' path, which reboots the node -- escalating a
      * transient to a reboot would cost an arm for the rest of the session, and
-     * the whole point of voiding one run is that it costs only that run. */
+     * the whole point of voiding one run is that it costs only that run. Only
+     * flush timeouts in a row escalate (node_flush_result()). */
     if (resp[0] == 'V' && resp[1] == ':') {
         if (strcmp(resp, EL_VOID_MISSED) == 0) g_status.net_missed++;
         else                                   g_status.flush_timeouts++;
+        bool flush = strcmp(resp, EL_VOID_FLUSH) == 0;
         printf("node %d (%s): run voided -- %s" "\n", k + 1,
                g_status.nodes[k + 1].ip, resp + 2);
+        if (flush) node_flush_result(k + 1, false);
         return false;
     }
     if (resp[0] == 'E' && resp[1] == ':') {
@@ -740,6 +754,7 @@ bool node_take_z(int k, double *out_z)
         return false;
     }
     if (resp[0] != 'Z' || resp[1] != ':') return false;
+    node_flush_result(k + 1, true);
     s_link[k].z = atof(resp + 2);
     if (out_z) *out_z = s_link[k].z;
 
