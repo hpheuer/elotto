@@ -10,6 +10,7 @@ Groups (--only api,camera,session,long,page; default: all but long)
 
 --nodes N                      nodes that must answer the discovery, master included (default 10)
 --save FILE / --compare FILE   store the api answers of one firmware, compare them with another's
+                               (field names; run both right after a reboot of the master)
 --source IP                    local address to send from (a VPN may route the LAN away)
 
 WARNING: starts sessions, so the results in the master's RAM are lost. Refuses to run while a
