@@ -1470,7 +1470,7 @@ EL_STR(CYCLE_FIXED_MS) "+gapS*1000;}"
 "if(d.nodes_total>1){"
 "var nl=d.net_lost||0;"
 "var s5='link: UDP \\u00b7 lost triggers '+nl+(nl?' \\u26a0':' \\u2713')"
-"+' \\u00b7 resends '+(d.net_retries||0)+' \\u00b7 stale replies '+(d.net_stale||0);"
+"+' \\u00b7 resends '+(d.net_retries||0)+' \\u00b7 missed commands '+(d.net_missed||0)+' \\u00b7 stale replies '+(d.net_stale||0);"
 "sl.innerHTML+='<br>'+s5;}"
 // Cross-block drift. v3 publishes raw z, so a trend across blocks lands
 // directly in the numbers — this line is the first thing to read on a v3
@@ -2186,7 +2186,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         "\"pair_r\":%.4f,\"pair_n\":%d,"
         "\"pair_i\":%d,\"pair_j\":%d,\"pair_count\":%d,"
         "\"nodes_total\":%d,\"nodes_ok\":%d,"
-        "\"net_retries\":%lu,\"net_lost\":%lu,\"net_stale\":%lu,"
+        "\"net_retries\":%lu,\"net_lost\":%lu,\"net_missed\":%lu,\"net_stale\":%lu,"
         /* Which side went quiet. uptime_ms is what makes the stamps
          * readable: there is no RTC, so wall time of an event is
          * now - (uptime_ms - stamp), computed by whoever polls. */
@@ -2241,7 +2241,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         g_status.pair_r_i, g_status.pair_r_j, g_status.pair_count,
         g_status.node_count, g_status.node_ok,
         (unsigned long)g_status.net_retries, (unsigned long)g_status.net_lost,
-        (unsigned long)g_status.net_stale,
+        (unsigned long)g_status.net_missed, (unsigned long)g_status.net_stale,
         (long long)(esp_timer_get_time() / 1000), s_reset_reason,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),

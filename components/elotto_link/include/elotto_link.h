@@ -86,9 +86,18 @@ bool el_slots_parse(const char *reply, float *z);
  *
  * The master resends under the SAME sequence number, and a slave answers a
  * repeat of a command it has already completed from its one-entry reply cache.
- * So a lost *reply* costs a round trip rather than a second measurement, while a
- * lost *command* is re-executed exactly once.
+ * So a lost *reply* costs a round trip rather than a second measurement.
+ *
+ * A lost *command* depends on which one. 'K', 'D' and 'P' are executed on the
+ * resend. An 'M' is not: the resend comes after the master's window is over, and
+ * a run started then would not be the window its z is combined with. The resend
+ * of an 'M' therefore carries EL_RESEND_TAG, and a slave that never saw the
+ * original answers EL_VOID_MISSED instead of measuring.
+ * ⚠ A slave without this rule ignores the tag and measures late, with no sign
+ * of it on the wire: flash every node together.
  */
+#define EL_RESEND_TAG            ",r"     /* "M<seg>,r" */
+#define EL_VOID_MISSED           "V:command missed"
 
 /* Slaves listen here for commands; the master binds the port below and sends to
  * the broadcast address, so a slave can simply answer the datagram's source. */

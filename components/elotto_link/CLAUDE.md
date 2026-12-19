@@ -10,6 +10,9 @@ addresses outside the session. Attaching a camera needs a node reboot to take ef
 UDP loss is handled explicitly: every frame carries the sequence it answers, mismatches are dropped
 and counted (`net_stale`), a timed-out command is resent under the same sequence so a node replies
 from a one-entry cache instead of measuring twice.
+⚠ The resend of an `M` is `M<seg>,r`: a node that never got the original answers `V:command missed`
+and does not measure — its window would lie after everyone else's. Counted in `/status` `net_missed`,
+not in `flush_timeouts`. `K`, `D` and `P` are resent unchanged and executed.
 ⚠ All receive timeouts go through `link_arm_timeout()` — its comment in `nodes.c` says why the
 floor is load-bearing.
 ⚠ A receiver refuses an out-of-range segment count (`V:`, the run is void on that node);

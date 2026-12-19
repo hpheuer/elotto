@@ -967,6 +967,8 @@ typedef struct {
     uint32_t         net_retries;         // commands resent because no reply came
     uint32_t         net_lost;            // triggers with no reply even after the
                                           // resend — the gate wants 0
+    uint32_t         net_missed;          // node runs voided because the node got
+                                          // only the resend of the 'M'
     uint32_t         net_stale;           // replies dropped for a mismatched
                                           // sequence number, i.e. answers that
                                           // arrived after we stopped waiting.

@@ -3328,6 +3328,7 @@ void elotto_task(void *pvParam)
     // so it has to be a counted number rather than an impression.
     g_status.net_retries     = 0;
     g_status.net_lost        = 0;
+    g_status.net_missed      = 0;
     g_status.net_stale       = 0;
     /* Per session: the first drop of THIS run is the diagnostic. The eth_*
      * counters above it are lifetime and are deliberately not cleared. */

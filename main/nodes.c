@@ -267,6 +267,8 @@ static void nodes_send(const char *cmd)
  * The resend is a broadcast, which sounds wasteful at n=4 but is not: a node
  * that already answered this sequence number replies from its cache without
  * measuring again, so only the node that actually missed it pays anything.
+ * An 'M' is resent with EL_RESEND_TAG: a node that missed the original voids its
+ * run instead of measuring a later window (see elotto_link.h).
  *
  * A node that stays silent is dropped FOR THIS RUN — at n>=3
  * that is a degraded run over √(n−1), not a reason to end the session. After
@@ -284,7 +286,10 @@ int nodes_collect(int timeout_ms, bool critical)
     for (int attempt = 0; attempt < 2 && got < want; attempt++) {
         if (attempt) {
             g_status.net_retries++;
-            link_send(s_pending.seq, s_pending.cmd);
+            char cmd[sizeof(s_pending.cmd) + sizeof(EL_RESEND_TAG)];
+            snprintf(cmd, sizeof(cmd), "%s%s", s_pending.cmd,
+                     s_pending.cmd[0] == 'M' ? EL_RESEND_TAG : "");
+            link_send(s_pending.seq, cmd);
         }
         int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
         while (got < want) {
@@ -718,12 +723,14 @@ bool node_take_z(int k, double *out_z)
     const char *resp = s_link[k].reply;
 
     /* ⚠ 'V:' is a VOID, not a fault: the node withheld this run's z on purpose
-     * (its pre-window ring flush did not settle) and is otherwise healthy. It
+     * (its pre-window ring flush did not settle, or it never got the 'M' and
+     * only saw the resend) and is otherwise healthy. It
      * must not go down the 'E:' path, which reboots the node -- escalating a
      * transient to a reboot would cost an arm for the rest of the session, and
      * the whole point of voiding one run is that it costs only that run. */
     if (resp[0] == 'V' && resp[1] == ':') {
-        g_status.flush_timeouts++;
+        if (strcmp(resp, EL_VOID_MISSED) == 0) g_status.net_missed++;
+        else                                   g_status.flush_timeouts++;
         printf("node %d (%s): run voided -- %s" "\n", k + 1,
                g_status.nodes[k + 1].ip, resp + 2);
         return false;
