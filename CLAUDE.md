@@ -84,14 +84,9 @@ How each works in full — the pool pick, Σ Z\* records, pool sizing, compactio
   ⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
   ⛔ Never repeat a target in place, in any form.
 - **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
-  ⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not
-  disabled.
 - **Results accumulate** across rounds; every statistic runs on the union of all rounds. At each
   round boundary the 1000 items with the largest Z\* stay as rows, the rest merges into exact moments
-  and the full table. ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors,
-  not a sample — never compute a distribution from its rows.
-- ⚠ `/status` `completed` is session-wide, `total` the CURRENT round: a progress bar must use
-  `round_done/round_total`.
+  and the full table.
 - **Fixed numbers** `?fix=`: skill `start-params`. **Runs per round** preview: skill `ui`.
 
 ---

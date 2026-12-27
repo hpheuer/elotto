@@ -19,6 +19,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   compaction archive (the 1000 largest Z\*) plus the open round, so while the session runs
   another column's extremes are those of that archive, not of the session; after the session the
   set is every ranked pass item (the full table). Without `?sort=` the set is the largest Z\*.
+  ⚠ `/status` `top` is not this list: it holds only the `TOP_N` 5 rows with the largest Z\*, and the page
+  shows them until the first `/extremes` reply.
   `dir=` without `sort=`, an unknown value and a truncated value or query (> 95
   characters) answer **400**. A row without a value in the sorted column is not listed. The sort
   never changes the compaction archive or the pool.
