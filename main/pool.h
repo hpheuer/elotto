@@ -146,5 +146,6 @@ void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate);
  * filled. dropped is scorings past SCORE_SNAP_MAX (or an alloc failure). */
 int score_snap_count(void);
 int score_snap_dropped(void);
-const ScoreSnap *score_snap_at(int i);
+/* A copy, whole: never the sums of two passes. */
+bool score_snap_copy(int i, ScoreSnap *out);
 

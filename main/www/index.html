@@ -1305,7 +1305,8 @@ s3+='<tr style="opacity:'+(N.ok?1:.55)+'"><td>'+nm+st+'</td>'
 s3+='</table>';
 // The fault string is the primary channel: there is no substitute source, so a
 // camera failure ends that node's participation and the operator must see why.
-if(d.fault)s3='<div style="color:#ff9c6e;font-weight:600;margin:4px 0">\u26a0 '+d.fault+'</div>'+s3;
+if(d.fault)s3='<div style="color:#ff9c6e;font-weight:600;margin:4px 0">\u26a0 '
++String(d.fault).replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</div>'+s3;
 // A drop with no fault string is the ambiguous case: the node simply stopped
 // answering. Say which side the master's own link was on at that moment, or
 // the operator is left holding a router log against a guess.

@@ -220,7 +220,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
     const int ix = euro_pool ? 1 : 0;
     if (reset) score_acc_begin(ix, max_val, pool_size);
     ScoreAcc *A = score_acc(ix);
-    /* Per-node archive for ONE scoring pass. Function-static: ~1,6 KB. */
+    /* Per-node archive for ONE scoring pass. Function-static: ~10 KB of internal RAM. */
     static float zn[51][MAX_NODES];
     static float sg[51][MAX_NODES];   /* window σ per node (Disp) */
     static float mn[51][MAX_NODES];   /* window Maurer z per node (Mau) */

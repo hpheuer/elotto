@@ -669,23 +669,23 @@ static esp_err_t extremes_sums(httpd_req_t *req)
         nsnap, drop);
     elotto_chunk_buf(req, sb, sl, sizeof(sb));
     for (int i = 0; i < nsnap; i++) {
-        const ScoreSnap *S = score_snap_at(i);
-        if (!S) continue;
+        ScoreSnap S;
+        if (!score_snap_copy(i, &S)) break;
         if (i) elotto_chunk(req, ",", 1);
-        int mv = S->nnum;
+        int mv = S.nnum;
         if (mv > 50) mv = 50;
         sl = snprintf(sb, sizeof(sb),
                       "{\"round\":%u,\"euro\":%u,\"passes\":%u,\"rows\":[",
-                      (unsigned)S->round, (unsigned)S->euro, (unsigned)S->passes);
+                      (unsigned)S.round, (unsigned)S.euro, (unsigned)S.passes);
         elotto_chunk_buf(req, sb, sl, sizeof(sb));
         for (int k = 1; k <= mv; k++) {
             if (k > 1) elotto_chunk(req, ",", 1);
             /* Σ Z* and the passes that added to it; null/0 = nothing added. */
-            if (S->cnt[k] == 0)
+            if (S.cnt[k] == 0)
                 sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":null,\"k\":0}", k);
             else
                 sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":%.4f,\"k\":%u}", k,
-                              (double)S->sum[k], (unsigned)S->cnt[k]);
+                              (double)S.sum[k], (unsigned)S.cnt[k]);
             elotto_chunk_buf(req, sb, sl, sizeof(sb));
         }
         elotto_chunk(req, "]}", 2);

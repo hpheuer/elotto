@@ -13,6 +13,20 @@
 
 static const char *TAG_CAM = "cam";
 
+/* Query value as a number: 1 = there and in lo..hi, 0 = not there, -1 = there but
+ * not that. Digits only: strtoul() would take "-5" and wrap it. */
+static int query_u32(const char *qry, const char *key, uint32_t lo, uint32_t hi, uint32_t *out)
+{
+    char val[16];
+    esp_err_t e = httpd_query_key_value(qry, key, val, sizeof(val));
+    if (e == ESP_ERR_NOT_FOUND) return 0;
+    if (e != ESP_OK || !val[0] || val[strspn(val, "0123456789")]) return -1;
+    unsigned long v = strtoul(val, NULL, 10);
+    if (v < lo || v > hi) return -1;
+    *out = (uint32_t)v;
+    return 1;
+}
+
 /* ── POST /expose payload, shared by master and slave ───────────────────
  *
  * See camera.h for why this lives here rather than in either firmware.
@@ -48,7 +62,8 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
     uint32_t want_e = exp_now, want_g = gain_now;
 
     char qry[96] = "", val[16] = "";
-    bool have_q = httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK;
+    esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
+    bool have_q = qe == ESP_OK;
 
     /* OV5647 boot settings and register reads: no exposure write, no stats reset.
      *   ?rd=<reg>              read one sensor register (hex or decimal)
@@ -63,19 +78,16 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
         return ov_boot_handle(req, qry);
     }
 
-    if (have_q) {
-        if (httpd_query_key_value(qry, "exp", val, sizeof(val)) == ESP_OK)
-            want_e = (uint32_t)strtoul(val, NULL, 10);
-        if (httpd_query_key_value(qry, "gain", val, sizeof(val)) == ESP_OK)
-            want_g = (uint32_t)strtoul(val, NULL, 10);
+    /* Exposure 0 would stop integration altogether. A gain past the chip's
+     * ceiling is set to the ceiling, and the reply shows it. */
+    if ((!have_q && qe != ESP_ERR_NOT_FOUND) ||
+        (have_q && (query_u32(qry, "exp", 1, 0xFFFF, &want_e) < 0 ||
+                    query_u32(qry, "gain", 0, 1023, &want_g) < 0))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req,
+            "{\"ok\":false,\"err\":\"exp= must be 1..65535, gain= 0..1023\"}");
+        return ESP_OK;
     }
-
-    /* Same limits the Kconfig entries carry: 20-bit exposure, 10-bit gain, and
-     * exposure 0 would stop integration altogether. camera_set_exposure() also
-     * clamps the gain, but a rejected value should be visible in the reply
-     * rather than silently corrected two layers down. */
-    if (want_e < 1)       want_e = 1;
-    if (want_e > 0xFFFF)  want_e = 0xFFFF;
     if (want_g > cam_gain_max()) want_g = cam_gain_max();
 
     bool applied = camera_set_exposure(want_e, want_g);

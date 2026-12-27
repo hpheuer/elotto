@@ -142,15 +142,20 @@ static double cal_bias_bar(uint64_t bits)
  * bias wanders WITHIN a block the residual after centring is larger too. If
  * block σ gets WORSE after this change rather than better, the bias was doing
  * work this reasoning does not credit it with — replay against `/loops`. */
+static bool cal_key_is_raw(const camera_cal_step_t *s)
+{
+    return s->raw_bits > 0 && s->raw_sigma > 0.0;
+}
+
 static double cal_key(const camera_cal_step_t *s)
 {
-    return (s->raw_bits > 0 && s->raw_sigma > 0.0) ? s->raw_sigma : s->sigma;
+    return cal_key_is_raw(s) ? s->raw_sigma : s->sigma;
 }
 
 static double cal_key_se(const camera_cal_step_t *s)
 {
     double k = cal_key(s);
-    int    m = s->minirun_n;
+    int    m = cal_key_is_raw(s) ? s->raw_minirun_n : s->minirun_n;
     if (!(k > 0.0) || m < 2) return k > 0.0 ? k : 1.0;   /* unmeasurable: never decisive */
     return k / sqrt(2.0 * (double)(m - 1));
 }
@@ -235,6 +240,7 @@ static bool cal_step(camera_cal_step_t *st, uint32_t exposure, uint32_t gain,
     st->raw_sigma        = cs.raw_sigma;
     st->raw_runs_z       = cs.raw_runs_z;
     st->raw_bits         = cs.raw_bits;
+    st->raw_minirun_n    = cs.raw_sigma_samples;
     st->stuck_frames     = cs.stuck_frame_count;
     double amax = 0.0;
     for (int L = 0; L < 4; L++)

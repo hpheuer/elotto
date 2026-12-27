@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "freertos/FreeRTOS.h"
 #include "esp_heap_caps.h"
 #include "focus.h"
 #include "stats.h"
@@ -282,6 +283,9 @@ ScoreItem *score_row(bool euro_pool, int k)
 static ScoreSnap     *s_snaps;
 static volatile int   s_snap_n;
 static volatile int   s_snap_drop;
+/* Around one snap's copy, in and out: the continuous scoring rewrites its snap
+ * every pass, and Save must not get the sums of two passes. */
+static portMUX_TYPE   s_snap_mux = portMUX_INITIALIZER_UNLOCKED;
 
 _Static_assert(SCORE_PASSES_MAX <= 255, "WsigEvent.spass and ScoreItem.passes are one byte");
 _Static_assert(sizeof(ScoreSnap) <= 2048, "ScoreSnap");
@@ -299,6 +303,25 @@ static void score_snap_reset(void)
     __sync_synchronize();
 }
 
+static void score_snap_write(int slot, const ScoreAcc *A, bool euro, int passes)
+{
+    int mv = A->max_val > 50 ? 50 : A->max_val;
+    ScoreSnap S = {
+        .round  = (uint16_t)g_run.round,
+        .euro   = euro ? 1 : 0,
+        .nnum   = (uint8_t)mv,
+        .passes = (uint16_t)(passes > UINT16_MAX ? UINT16_MAX : passes),
+    };
+    for (int k = 1; k <= mv; k++) {
+        S.cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
+        S.sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
+    }
+    portENTER_CRITICAL(&s_snap_mux);
+    s_snaps[slot] = S;
+    if (s_snap_n < slot + 1) s_snap_n = slot + 1;
+    portEXIT_CRITICAL(&s_snap_mux);
+}
+
 /* passes = closed passes already added to A. 0 stores nothing. */
 static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
 {
@@ -306,21 +329,8 @@ static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
     if (!s_snaps) { s_snap_drop++; return; }
     int n = s_snap_n;
     if (n >= SCORE_SNAP_MAX) { s_snap_drop++; return; }
-    int mv = A->max_val;
-    if (mv < 1) return;
-    if (mv > 50) mv = 50;
-    if (passes > UINT16_MAX) passes = UINT16_MAX;
-    ScoreSnap *S = &s_snaps[n];
-    S->round  = (uint16_t)g_run.round;
-    S->euro   = euro ? 1 : 0;
-    S->nnum   = (uint8_t)mv;
-    S->passes = (uint16_t)passes;
-    for (int k = 1; k <= mv; k++) {
-        S->cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
-        S->sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
-    }
-    __sync_synchronize();
-    s_snap_n = n + 1;
+    if (A->max_val < 1) return;
+    score_snap_write(n, A, euro, passes);
 }
 
 /* Scoring-only accumulate mode (maxruns=0, passes=0) is ONE growing scoring,
@@ -332,33 +342,21 @@ void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate)
 {
     if (!accumulate) { score_snap_store(A, euro, passes); return; }
     if (!A || passes <= 0 || !s_snaps) return;
-    int mv = A->max_val;
-    if (mv < 1) return;
-    if (mv > 50) mv = 50;
-    if (passes > UINT16_MAX) passes = UINT16_MAX;
-    int slot = euro ? 1 : 0;
-    ScoreSnap *S = &s_snaps[slot];
-    S->round  = (uint16_t)g_run.round;
-    S->euro   = euro ? 1 : 0;
-    S->nnum   = (uint8_t)mv;
-    S->passes = (uint16_t)passes;
-    for (int k = 1; k <= mv; k++) {
-        S->cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
-        S->sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
-    }
-    __sync_synchronize();
-    if (s_snap_n < slot + 1) s_snap_n = slot + 1;
+    if (A->max_val < 1) return;
+    score_snap_write(euro ? 1 : 0, A, euro, passes);
 }
 
 int score_snap_count(void)   { return s_snap_n; }
 int score_snap_dropped(void) { return s_snap_drop; }
 
-const ScoreSnap *score_snap_at(int i)
+bool score_snap_copy(int i, ScoreSnap *out)
 {
-    int n = s_snap_n;
-    __sync_synchronize();
-    if (!s_snaps || i < 0 || i >= n) return NULL;
-    return &s_snaps[i];
+    if (!s_snaps || i < 0) return false;
+    portENTER_CRITICAL(&s_snap_mux);
+    bool ok = i < s_snap_n;
+    if (ok) *out = s_snaps[i];
+    portEXIT_CRITICAL(&s_snap_mux);
+    return ok;
 }
 
 /* Session start: the scoring table is allocated once, emptied here and again

@@ -190,6 +190,7 @@ for rep in range(60):
             if fin(a[c]): inv[c]=max(inv[c],abs(a[c]-b[c]))
 nm='z_ctr dn mau ser disp byt sync key'.split(); tol=[1e-5,1e-5,1e-5,6e-4,1e-5,6e-4,5.1e-3]; print('     key: worst |diff|, firmware, exact =',worst,' max |diff of Z*^2| =',round(q2,4))
 ck('rank_key from its stored columns',ks<1e-5,f'max err of Z*^2 {ks:.1e}')
+ck('rank_key vs brute force',q2<.05,f'max err of Z*^2 {q2:.1e}')
 ck('center_block columns vs brute force',all(a<t for a,t in zip(mx,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,mx)}))
 ck('block: node offsets drop out',all(a<2.1*t+1e-5 for a,t in zip(inv,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,inv)}))
 # 6b compaction: no row may disappear

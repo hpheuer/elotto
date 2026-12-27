@@ -259,6 +259,8 @@ def group_camera():
             bad.append('bitscan')
         bad += ['dump=' + v for v in ('-6', 'x', '99999999')
                 if request(ip, 'GET', '/camtest?dump=' + v)[0] != 400]
+        bad += ['exp=' + v for v in ('abc', '-5', '0', '65536')
+                if post('/expose?exp=' + v, ip)[0] != 400]
         return bad
     r = on_all(one, nodes)
     check('camera: self-test, exposure and bit scan on %d nodes' % len(nodes),
@@ -277,12 +279,15 @@ def group_session():
     time.sleep(2)
     d = status()
     check('session: pause holds', d['paused'] and d['completed'] == held, held)
+    refused = [q for q in ('on=2', 'on=', 'on=00000000', 'x=1') if post('/pause?' + q)[0] != 400]
+    check('session: bad /pause requests refused', not refused, refused)
     post('/pause?on=0')
     d = wait(lambda d: d['completed'] >= held + 3 or ended(d), 60, 1)
     check('session: goes on after the pause', not ended(d))
-    locked = {p: post(p)[0] for p in ('/start?mode=1', '/probe', '/update')}
+    locked = {p: post(p)[0] for p in ('/start?mode=1', '/probe', '/update', '/reboot')}
     for ip in (nodes[0], nodes[-1]):
-        for method, p in (('GET', '/camtest'), ('GET', '/linearity'), ('POST', '/expose?exp=1600')):
+        for method, p in (('GET', '/camtest'), ('GET', '/linearity'), ('POST', '/expose?exp=1600'),
+                          ('POST', '/reboot')):
             locked[ip + p] = request(ip, method, p)[0]
     check('session: locks commands and cameras', set(locked.values()) == {409}, locked)
     abort()

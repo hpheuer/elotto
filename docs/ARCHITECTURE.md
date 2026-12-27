@@ -156,7 +156,8 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `POST /update` | write a new image to the other slot and reboot |
 | `POST /boot?slot=0\|1\|factory`, `POST /reboot` | choose the next slot; reboot |
 
-`/camtest`, `/linearity`, `/expose` and `/update` answer `409` for the whole session, on the slaves too.
+`/camtest`, `/linearity`, `/expose`, `/update`, `/boot` and `/reboot` answer `409` for the whole session, on
+the slaves too. `/boot` and `/reboot` take `force=1` for a session that hangs.
 
 ### Parameters of `/start`
 

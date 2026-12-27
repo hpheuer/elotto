@@ -293,7 +293,7 @@ timestamps. Fields, ring and `rec` record: skill `camlog` — read it before int
 the master. The slave has no session state of its own and derives one from the master's traffic:
 `M`/`K` latch it (and the end of a sweep re-stamps it), `A` releases it, 120 s of silence
 releases it — ⚠ `SESSION_IDLE_MS` must stay above the 60 s settle pause, which sends nothing.
-- ⚠ **OTA uses the same session predicate**: `/update` answers 409 for the whole session on every
+- ⚠ **OTA uses the same session predicate**: `/update`, `/boot` and `/reboot` (these two not with `?force=1`) answer 409 for the whole session on every
   node (slave: `slave_busy()`, master: `session_running()`). "Abort, then flash" works because `A`
   releases the slave latch.
 - ⚠ **The idle release is a deliberate hole**: a long parked phase leaves the latch to expire

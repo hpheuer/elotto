@@ -1262,6 +1262,7 @@ static bool read_words(uint32_t *out, uint32_t *out_raw, uint32_t n)
             __sync_synchronize();
             continue;                       // honour the flush, wait again
         }
+        __sync_synchronize();               // head first, then the words it published
 
         /* The contiguous stretch from t: up to head, or to the array's end
          * when head has wrapped (the next pass starts at slot 0). */

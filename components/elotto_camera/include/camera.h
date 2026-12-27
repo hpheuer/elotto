@@ -260,6 +260,7 @@ typedef struct {
     uint32_t exposure, gain;
     uint64_t bits;              // bits in this window (0 = never measured)
     int      minirun_n;         // mini-runs behind `sigma`
+    int      raw_minirun_n;     // mini-runs behind `raw_sigma`
     double   bias, sigma, mbit_per_sec;
     double   autocorr_max;      // max |lag 1..4|
     double   mean_pixel_level, zero_diff_frac;

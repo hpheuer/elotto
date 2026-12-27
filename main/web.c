@@ -51,11 +51,21 @@ static esp_err_t pause_handler(httpd_req_t *req)
         httpd_resp_sendstr(req, "no session running to pause");
         return ESP_OK;
     }
+    /* No query pauses. Any other query than on=0 or on=1 is refused: a cut or
+     * mistyped "continue" must not pause. */
     bool on = true;
-    char qry[32] = "", val[8] = "";
-    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
-        httpd_query_key_value(qry, "on", val, sizeof(val)) == ESP_OK)
+    char qry[32] = "", val[4] = "";
+    esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
+    if (qe != ESP_ERR_NOT_FOUND) {
+        if (qe != ESP_OK ||
+            httpd_query_key_value(qry, "on", val, sizeof(val)) != ESP_OK ||
+            (strcmp(val, "0") != 0 && strcmp(val, "1") != 0)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "on= must be 0 or 1");
+            return ESP_OK;
+        }
         on = (val[0] == '1');
+    }
     g_ctl.paused = on;
     httpd_resp_sendstr(req, on ? "paused" : "running");
     return ESP_OK;

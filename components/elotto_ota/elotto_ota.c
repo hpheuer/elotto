@@ -126,9 +126,14 @@ void elotto_ota_boot_check(void)
         if (fac) {
             ESP_LOGE(TAG, "%u boots without a healthy run — falling back to the "
                           "factory updater", attempts);
-            nvs_set_u8_commit(NVS_KEY_BOOTS, 0);
-            esp_ota_set_boot_partition(fac);
-            esp_restart();
+            /* Only a switch that worked clears the counter: otherwise the same
+             * image would boot again with a fresh budget, for ever. */
+            esp_err_t err = esp_ota_set_boot_partition(fac);
+            if (err == ESP_OK) {
+                nvs_set_u8_commit(NVS_KEY_BOOTS, 0);
+                esp_restart();
+            }
+            ESP_LOGE(TAG, "cannot select the factory slot: %s", esp_err_to_name(err));
         }
     }
 }
@@ -288,6 +293,19 @@ static bool origin_ok(httpd_req_t *req)
     return false;
 }
 
+/* A reboot ends a session as surely as a flash does. ?force=1 is the way out of
+ * a session that hangs and does not end on /abort. */
+static bool reboot_refused(httpd_req_t *req)
+{
+    char qry[48], val[4];
+    if (!s_busy || !s_busy()) return false;
+    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
+        httpd_query_key_value(qry, "force", val, sizeof(val)) == ESP_OK &&
+        strcmp(val, "1") == 0) return false;
+    refuse_409(req, "busy: a session is running - abort it first, or add force=1\n");
+    return true;
+}
+
 static esp_err_t update_post_handler(httpd_req_t *req)
 {
     if (!origin_ok(req)) return ESP_OK;
@@ -389,7 +407,7 @@ static esp_err_t update_post_handler(httpd_req_t *req)
 
 static esp_err_t boot_post_handler(httpd_req_t *req)
 {
-    if (!origin_ok(req)) return ESP_OK;
+    if (!origin_ok(req) || reboot_refused(req)) return ESP_OK;
     const esp_partition_t *p = slot_from_query(req);
     if (!p) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no such slot"); return ESP_FAIL; }
     esp_err_t err = esp_ota_set_boot_partition(p);
@@ -407,7 +425,7 @@ static esp_err_t boot_post_handler(httpd_req_t *req)
 
 static esp_err_t reboot_post_handler(httpd_req_t *req)
 {
-    if (!origin_ok(req)) return ESP_OK;
+    if (!origin_ok(req) || reboot_refused(req)) return ESP_OK;
     httpd_resp_sendstr(req, "ok: rebooting\n");
     reboot_soon();
     return ESP_OK;
