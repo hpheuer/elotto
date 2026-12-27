@@ -6,13 +6,13 @@ description: Every /start key, its range and default, the 400 refusals, the meas
 # /start — keys, ranges, refusals
 
 `/start` is a **whitelist**: an unknown key answers **400**. Deleted keys (`loops`, `runs`, `rank`, `focus`, `went`, `wruns`,
-`baseline`, `calint`, `unlimited=0`, `wpre`) keep a specific 400. Allowed: `mode`, `run`, `srun`, `gap`, `gappct`,
-`kdn`, `kmau`, `kser`, `kdisp`, `kbyt`, `ksync`, `kz`, `fix`, `maxruns`, `passes`, `confirm`, `cal`, `unlimited`, `fakepool` (TEST: `1` skips the scoring and draws a random pool). An empty key (`?=x`), a value over
+`baseline`, `calint`, `unlimited=0`, `wpre`, `kdn`) keep a specific 400. Allowed: `mode`, `run`, `srun`, `gap`, `gappct`,
+`lam`, `kmau`, `kser`, `kdisp`, `kbyt`, `ksync`, `kz`, `fix`, `maxruns`, `passes`, `confirm`, `cal`, `unlimited`, `fakepool` (TEST: `1` skips the scoring and draws a random pool). An empty key (`?=x`), a value over
 `START_VAL_MAX` 31 characters and a query string over 255 characters each answer **400** as well, so do `nan`/`inf`, a `%00` and any `mode`, `confirm`, `fakepool` other than exactly `0` or `1`
 — a truncated value or query must never read as "key absent" and resolve to the default.
 - ⚠ **A refused /start changes nothing**: parameters are parsed into locals and committed to
   `g_cfg` only after every one validates, so a 400 leaves the finished session's `/status` —
-  the Z\* weights above all — describing that session. A 500 (task create failed) restores
+  the R weights above all — describing that session. A 500 (task create failed) restores
   the snapshot, including `state`; `prefs_save()` runs only after the task exists. 100 % of the progress bar is the
   full combination space. `NUM_RUNS` 1400 is the hard cap on `results[]`.
 - ⚠ **A combination space larger than `NUM_RUNS` aborts** rather than compacting mid-round.
@@ -34,6 +34,7 @@ The start form sends `?gappct=` (field **Gap (%)**, starts at `GAP_PCT_FORM_DEFA
 The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring window.
 - ⚠ z is normalised by √segments, so a number's scoring z and an item's z are comparable in unit;
   the scoring sums and the pass blocks are never mixed anyway.
+- Channel weights `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` 0..1, default 1, all 0 → **400**; `lam` 0..1, default 0,5.
 - `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 10..400** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
 - **`?maxruns=0` is scoring-only**: no combination pass, the session just scores numbers round after round,
   until Abort or the 72 h limit — `results[]`, blocks, compaction, drift and the pairwise matrix are
@@ -48,10 +49,10 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
 
 ## Fixed numbers
 - **Fixed numbers** `?fix=x` (form "Fixed numbers", 0 = off, remembered): the x main numbers
-  with the largest Σ Z\* are in **every** combination of the pass; the other nm−x come from
+  with the largest ΣR are in **every** combination of the pass; the other nm−x come from
   the next-best numbers, sized like any pool (main space C(p−x, nm−x) · C(q,2) ≤ `?maxruns=`, the
   free part may grow to every remaining number). 6 of 49: x = 3..6, Eurojackpot: x = 2..5; the
   bonus pool is sized as always. Needs `?maxruns=` ≥ 10, else **400**; a value outside the mode's
   range **400**. `/status` `pool_fix`; `pool_main` lists the fixed numbers first.
   ⚠ x = nm is ONE main combination: 6 of 49 x = 6 measures a single item per round, so its block
-  has no σ and every Z\* of it is 0.
+  has no R and nothing is ranked.

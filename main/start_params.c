@@ -118,15 +118,20 @@ static bool start_parse_w01(const char *val, double *dst, StartErr *e,
     char msg[96];
     if (!parse_double_all(val, &p) || p < 0.0 || p > 1.0) {
         snprintf(msg, sizeof(msg),
-                 "%s= is a Z* channel weight and must be 0..1 (0 = off)", name);
+                 "%s= is a channel weight of R and must be 0..1 (0 = off)", name);
         start_refuse(e, msg);
         return false;
     }
     *dst = p;
     return true;
 }
-static bool start_parse_kdn(const char *val, StartReq *r, StartErr *e)
-{ return start_parse_w01(val, &r->k_dn, e, "kdn"); }
+static bool start_parse_lam(const char *val, StartReq *r, StartErr *e)
+{
+    if (!parse_double_all(val, &r->lam) || !(r->lam >= 0.0 && r->lam <= 1.0))
+        return start_refuse(e, "lam= is the weight of node agreement in R and must "
+                            "be 0..1 (0 = strength of each node only, 1 = agreement only)");
+    return true;
+}
 static bool start_parse_kmau(const char *val, StartReq *r, StartErr *e)
 { return start_parse_w01(val, &r->k_mau, e, "kmau"); }
 static bool start_parse_kser(const char *val, StartReq *r, StartErr *e)
@@ -138,16 +143,7 @@ static bool start_parse_kbyt(const char *val, StartReq *r, StartErr *e)
 static bool start_parse_ksync(const char *val, StartReq *r, StartErr *e)
 { return start_parse_w01(val, &r->k_sync, e, "ksync"); }
 static bool start_parse_kz(const char *val, StartReq *r, StartErr *e)
-{
-    double p;
-    if (!parse_double_all(val, &p) || p < 0.0 || p > 1.0) {
-        start_refuse(e, "kz= is the weight of Z/sigma in Z* and must be 0..1 "
-                     "(1 = full, 0 = left out)");
-        return false;
-    }
-    r->k_z = p;
-    return true;
-}
+{ return start_parse_w01(val, &r->k_z, e, "kz"); }
 /* The mode-dependent range (6 of 49: 3..6, Eurojackpot: 2..5) is checked
  * after the walk, once mode= is known. */
 static bool start_parse_fix(const char *val, StartReq *r, StartErr *e)
@@ -285,13 +281,13 @@ static const StartKey start_keys[] = {
     { "rank",      START_GONE_V3, NULL },
     { "focus",     START_GONE_V3, NULL },
     { "went",
-      "went= no longer exists -- ranking is Z* "
-      "(kz=, kdn=, kmau=, kser=, kdisp=, kbyt=, ksync=)", NULL },
+      "went= no longer exists -- ranking is R "
+      "(lam=, kz=, kmau=, kser=, kdisp=, kbyt=, ksync=)", NULL },
     { "wruns",
-      "wruns= no longer exists -- ranking is Z* "
-      "(kz=, kdn=, kmau=, kser=, kdisp=, kbyt=, ksync=)", NULL },
+      "wruns= no longer exists -- ranking is R "
+      "(lam=, kz=, kmau=, kser=, kdisp=, kbyt=, ksync=)", NULL },
     { "wpre",
-      "wpre= no longer exists -- Z* combines z/sigma with kdn=, kmau=, "
+      "wpre= no longer exists -- R combines the channels kz=, kmau=, "
       "kser=, kdisp=, kbyt= and ksync= (each 0..1, 0 = that channel off)", NULL },
     { "baseline",
       "baseline= no longer exists -- the baseline phase was deleted; "
@@ -307,8 +303,11 @@ static const StartKey start_keys[] = {
     { "gappct",    NULL, start_parse_gappct },
     { "score",
       "score= no longer exists -- the pool is always the numbers with the "
-      "largest sum of Z*", NULL },
-    { "kdn",       NULL, start_parse_kdn },
+      "largest sum of R", NULL },
+    { "kdn",
+      "kdn= no longer exists -- node agreement is part of every channel, "
+      "weighed by lam= (0..1)", NULL },
+    { "lam",       NULL, start_parse_lam },
     { "kmau",      NULL, start_parse_kmau },
     { "kser",      NULL, start_parse_kser },
     { "kdisp",     NULL, start_parse_kdisp },
@@ -420,13 +419,13 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
         .gap_ms    = -1,
         .gap_pct   = -1,
         .cal_ms    = CAL_BUDGET_DEFAULT_MS,
-        .k_dn      = ZSTAR_W_DEFAULT,
-        .k_mau     = ZSTAR_W_DEFAULT,
-        .k_ser     = ZSTAR_W_DEFAULT,
-        .k_disp    = ZSTAR_W_DEFAULT,
-        .k_byt     = ZSTAR_W_DEFAULT,
-        .k_sync    = ZSTAR_W_DEFAULT,
-        .k_z       = ZSTAR_KZ_DEFAULT,
+        .lam       = RANK_LAM_DEFAULT,
+        .k_mau     = RANK_W_DEFAULT,
+        .k_ser     = RANK_W_DEFAULT,
+        .k_disp    = RANK_W_DEFAULT,
+        .k_byt     = RANK_W_DEFAULT,
+        .k_sync    = RANK_W_DEFAULT,
+        .k_z       = RANK_W_DEFAULT,
         .fix       = 0,
         .from_form = false,
     };
@@ -440,6 +439,10 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
             "passes=0 (continuous scoring) needs maxruns=0; otherwise "
             "passes must be " EL_STR(SCORE_PASSES_MIN) ".."
             EL_STR(SCORE_PASSES_MAX));
+
+    if (!(r->k_z > 0.0 || r->k_mau > 0.0 || r->k_ser > 0.0 || r->k_disp > 0.0 ||
+          r->k_byt > 0.0 || r->k_sync > 0.0))
+        return start_refuse(&e, "every channel weight is 0 -- nothing would be ranked");
 
     /* fix= needs a pass (maxruns >= 1) and the mode's range. */
     if (r->fix != 0) {

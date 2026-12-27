@@ -18,18 +18,16 @@
 
 ArchiveStatus g_arch;
 
-/* The full table (see full_push()): rows, their Z*, rows in use. */
+/* The full table (see full_push()): rows, their R, rows in use. */
 /* In FULL_CHUNK-row pieces: one 12 MB block need not exist in a PSRAM heap
  * the camera buffers have already cut up. s_full_cap is the rows there is
  * room for (0 = no table), s_full_n the rows in use. */
 #define FULL_CHUNK  25000
 #define FULL_CHUNKS (FULL_MAX / FULL_CHUNK)
 static RunResult *s_full[FULL_CHUNKS];
-static float     *s_full_key[FULL_CHUNKS];
 static int        s_full_cap;
 static int        s_full_n;
 #define FULL_ROW(i) (s_full[(i) / FULL_CHUNK][(i) % FULL_CHUNK])
-#define FULL_KEY(i) (s_full_key[(i) / FULL_CHUNK][(i) % FULL_CHUNK])
 static bool       s_sel_valid;   /* results_extremes() keeps its selection */
 
 /* Per-item node-z archive (PSRAM). results[j] stays lean; centring needs the
@@ -170,22 +168,6 @@ static int s_blocks_centred;
  * will change, not that they are meaningless. */
 static bool s_open_centred;
 
-/* Per-block ranking σ. Indexed by results[].block. Frozen at close_block
- * so compaction can drop the rows and rank_key() still divides by the σ of the
- * WHOLE block, not of the surviving extremes. The open block is recomputed
- * from the live rows each time the tables refresh. PSRAM: BSIG_MAX × 12 B.
- * BSIG_MAX is every block a 72 h session can close (the shortest legal round
- * is ~60 runs), far past the LOOP_HIST rows /loops keeps — a row of the full
- * table must still find its σ.
- * ⚠ NOT loops_done / loop_hist: an aborted block is centred and ranked without
- * a /loops row, and still needs a σ. */
-typedef struct {
-    float    sig_p;    // sample σ of z_ctr over the block; 0 = unknown
-    uint8_t  frozen;   // 1 = closed (or aborted-and-centred); do not recompute
-} BlockRankSig;
-#define BSIG_MAX 8192
-static BlockRankSig *s_bsig;
-
 /* True if this row enters pass mean/σ and the ranking tables. Void and quarantined
  * trigger-block rows stay in results[] but not in the ranking. */
 /* The value every pass statistic and every ranking runs on: the block-centred
@@ -208,7 +190,7 @@ static bool result_ranked(const RunResult *r)
  *
  * ⚠ This is the whole gate. An item that fails it is not "slightly rough" —
  * uncentred it carries its nodes' raw offsets, which on the LSB channel
- * run 20..95 sigma, and one of them in a σ or a Z* scale swamps everything the
+ * run 20..95 sigma, and one of them in a σ or an R swamps everything the
  * session actually measured. */
 static bool result_centred(const RunResult *r)
 {
@@ -216,72 +198,18 @@ static bool result_centred(const RunResult *r)
     return b < s_blocks_centred || (s_open_centred && b == s_blocks_centred);
 }
 
-/* Sample σ of z_ctr over one block's centred items. Frozen at close so
- * compaction can drop the rows. skip_rank items still enter: the σ describes
- * the instrument of that span, not the ranking set.
- *
- * ⚠ Sample σ, not MAD — unlike the scoring span. Every item of a block shares
- * this σ, so it never changes the order inside the block; at 252..400 items a
- * lone extreme barely inflates it, and MAD, the noisier estimate, would put
- * more null items above 3 σ. */
-static void block_sig_compute(int block_idx, bool freeze)
-{
-    if (block_idx < 0 || block_idx >= BSIG_MAX || !s_bsig) return;
-    BlockRankSig *B = &s_bsig[block_idx];
-    if (B->frozen && !freeze) return;
-
-    double psum = 0.0, psq = 0.0;
-    int    pn   = 0;
-    int ntot = g_arch.runs_completed;
-    if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    for (int j = 0; j < ntot; j++) {
-        const RunResult *r = &g_arch.results[j];
-        if ((int)r->block != block_idx || r->k == 0) continue;
-        if (!result_centred(r)) continue;
-        double z = rank_z(r);
-        psum += z; psq += z * z;
-        pn++;
-    }
-
-    B->sig_p = (float)sample_sigma(pn, psum, psq);
-    if (freeze) B->frozen = 1;
-}
-
-static void block_sig_refresh_open(void)
-{
-    if (!s_open_centred) return;
-    int b = s_blocks_centred;
-    if (b < 0 || b >= BSIG_MAX || !s_bsig) return;
-    if (s_bsig[b].frozen) return;
-    block_sig_compute(b, false);
-}
-
-static double block_sig_of(const RunResult *r)
-{
-    int b = r ? (int)r->block : -1;
-    return (s_bsig && b >= 0 && b < BSIG_MAX) ? (double)s_bsig[b].sig_p : 0.0;
-}
-
-/* ⚠ A row has no room for Δn's degrees of freedom: they are taken as
- * (archived channels) · (k − 1). Exact when every combined node reported
- * every channel and has ≥ 3 items in the block — the normal case. */
+/* R of a row, the ranking key; NaN = not ranked. */
 double rank_key(const RunResult *r)
 {
-    if (!r) return 0.0;
-    int nc = (s_node_z != NULL) + (s_node_mau != NULL) + (s_node_ser != NULL)
-           + (s_node_disp != NULL) + (s_node_byt != NULL);
-    int df = r->k >= 2 ? nc * ((int)r->k - 1) : 0;
-    return zstar_of((double)r->z_ctr, block_sig_of(r), (double)r->node_sd,
-                    df, (double)r->mau, (double)run_ser(r),
-                    (double)r->disp, (double)run_byt(r), (double)run_sync(r));
+    return r ? (double)r->key : NAN;
 }
 
 /* ── Ranking of the held rows on one column ───────────────────────────────
- * Compaction ranks on Z* (SUM_KEY), largest |Z*| first — the key the pool was
- * picked on. The Top-10 may sort on any column and direction for display: Z*
+ * Compaction ranks on R (SUM_KEY), largest R first — the key the pool was
+ * picked on. The Top-10 may sort on any column and direction for display: R
  * by magnitude, every other column signed (`low` turns the order round).
  * The value is the item's own column as the table shows it; a row without one
- * (NaN: Z* of a block without σ, Δn with k < 2, Mau or Ser uncentred) is not
+ * (NaN: R of an uncentred block, Δn with k < 2, Mau or Ser uncentred) is not
  * ranked and never kept.
  * rank_key() is soft-float double work, and with PASS_KEEP_EXTREME in the
  * thousands a per-slot scan (K × n calls) costs seconds, so each value is
@@ -310,23 +238,12 @@ static double item_crit(const RunResult *r, int ch)
     }
 }
 
-/* Z* as a RANKING value: NaN when the row's block has no σ — rank_key()
- * gives 0 there, which would top the low end without having been measured
- * as quiet. The one place that rule lives: rank_order(), the full table's
- * frozen key and its scan all go through it. */
-static double ranked_key(const RunResult *r)
-{
-    return block_sig_of(r) > 0.0 ? rank_key(r) : NAN;
-}
-
 /* A column value as the sort key of rank_order() and of the full-table scan,
- * larger = better: Z* by magnitude (the row's key is not rewritten), every
- * other column signed; `low` turns the order round. NaN in, NaN out = the
+ * larger = better, every column signed; `low` turns the order round. NaN in, NaN out = the
  * row is not ranked on that column. */
-static double sort_val(double v, int ch, bool low)
+static double sort_val(double v, bool low)
 {
     if (!isfinite(v)) return NAN;
-    if (ch == SUM_KEY) v = fabs(v);
     return low ? -v : v;
 }
 
@@ -337,7 +254,7 @@ static int rank_order(KeyIdx *ord, int ntot, bool need_centred, int ch, bool low
         const RunResult *r = &g_arch.results[j];
         if (!result_ranked(r)) continue;
         if (need_centred && !result_centred(r)) continue;
-        double a = sort_val((ch == SUM_KEY) ? ranked_key(r) : item_crit(r, ch), ch, low);
+        double a = sort_val(item_crit(r, ch), low);
         if (!isfinite(a)) continue;
         ord[m].a = a;
         ord[m].j = (uint16_t)j;
@@ -350,13 +267,13 @@ static int rank_order(KeyIdx *ord, int ntot, bool need_centred, int ch, bool low
 /* ── The live extreme set: the Top-10 and Save  ───────────────────────
  * The up-to `max` ranked & centred rows that rank best on column `ch` in
  * direction `low` (see rank_order), copied into out[0..return) under the
- * archive lock, best first. ch < 0 = largest Z*, i.e. the live form of
+ * archive lock, best first. ch < 0 = largest R, i.e. the live form of
  * the compaction survivors (Save); the Top-10 passes the column the operator
  * clicked, so its ten are the best of every row held, not of a pre-cut set.
  * *held (optional) receives how many rows carried a value at all;
  * *used_ch / *used_low (optional) the column and direction actually used.
  *
- * ⚠ It can only choose from what compaction kept — the 1000 largest Z*
+ * ⚠ It can only choose from what compaction kept — the 1000 largest R
  * plus the open round. Runs once per results-page poll, not per item, on the
  * HTTP task — hence its own scratch (the sensor task's compaction may be
  * selecting at the same moment). result_ranked / result_centred gate it to the
@@ -403,8 +320,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
             for (; c < m; c++) { sel[c].a = ord[c].a; sel[c].id = (int32_t)ord[c].j; }
             for (int i = 0; i < s_full_n; i++) {
                 if (FULL_ROW(i).skip_rank) continue;   /* quarantined: Save only */
-                double a = sort_val((ch == SUM_KEY) ? (double)FULL_KEY(i)
-                                                    : item_crit(&FULL_ROW(i), ch), ch, low);
+                double a = sort_val(item_crit(&FULL_ROW(i), ch), low);
                 if (!isfinite(a)) continue;
                 total++;
                 if (c >= max && !(a > sel[c - 1].a)) continue;
@@ -440,7 +356,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
 /* ── The full table, row by row (Save) ────────────────────────────────────
  * results_full_span() is the index space: the full table's rows, then the
  * rows still in results[]. results_full_rows() copies the ranked, centred
- * items of slots [from, to) — at most `max` — with their Z* (rank_key(), the
+ * items of slots [from, to) — at most `max` — with their R (rank_key(), the
  * cell every table prints) under ONE lock, quarantined rows included (the
  * caller flags them by skip_rank), skips a void row still in results[], and
  * sets *next to the slot to go on from. Meant for a
@@ -483,16 +399,13 @@ int results_full_rows(int from, int to, RunResult *out, double *key, int max, in
 /* ── The full table (FULL_MAX, sensor.h) ─────────────────────────────────
  * Every ranked row pass_compact() merges, in the order it left results[],
  * and every QUARANTINED one (skip_rank — never selected, written by Save
- * with its flag), with its ranked_key() frozen beside it for the scan (the block is closed,
- * its σ and the session's weights are fixed). The CELL is never read from it:
- * every table and Save print rank_key() of the row. A row is here or in
+ * with its flag). A row carries its own R, final since its block closed. It is here or in
  * results[], never both. Written by the sensor task under the archive lock,
  * read by results_extremes() once the session is over. */
 static void full_push(const RunResult *r)
 {
     if (s_full_n >= s_full_cap) return;
     FULL_ROW(s_full_n) = *r;
-    FULL_KEY(s_full_n) = (float)ranked_key(r);
     s_full_n++;
 }
 
@@ -581,7 +494,7 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
 }
 
 /* A board row takes its measurement's values. `key` is that measurement's
- * Z*, NaN while it has none. A void run (k = 0) has no z of any kind. */
+ * R, NaN while it has none. A void run (k = 0) has no z of any kind. */
 static void wsig_values(WsigEvent *e, const RunResult *r, float key)
 {
     e->k     = r->k;
@@ -638,7 +551,7 @@ void wsig_fill_scoring(bool euro_pool, uint8_t spass)
 }
 
 /* /status: refresh only the rows it publishes (the first WSIG_TOP_N), so the
- * card's Z* is current without walking the whole board on every poll. */
+ * card's R is current without walking the whole board on every poll. */
 void wsig_board_refresh_top(void)
 {
     if (!g_arch.wsig_top) return;
@@ -758,7 +671,7 @@ static double s_drop_sum, s_drop_sumsq;
 static int    s_drop_n, s_drop_void, s_drop_excl;
 
 /* Recompute pass mean/σ/χ² and Top-N / Bottom-N from the ranked prefix.
- * O(n·TOP_N) after each valid item. Z* is rank_key() itself, so nothing
+ * O(n·TOP_N) after each valid item. R is rank_key() itself, so nothing
  * here rescales the tables — no session moments of the key exist. */
 void recompute_pass_ranks(void)
 {
@@ -821,12 +734,9 @@ void recompute_pass_ranks(void)
      * Everything ABOVE runs on rank_z() and stays there: pass mean/σ/χ² are
      * instrument health on the LSB stream.
      *
-     * Everything BELOW — the published tables — runs on rank_key() in units
-     * of the item's own block σ. top[] is the largest rank_key (≥ 0).
-     * No session moments of
-     * the key are kept: Z* is already standardised, and over a compacted
-     * results[] such a mean/σ would describe the surviving EXTREMES, not
-     * the session. */
+     * Everything BELOW — the published tables — runs on rank_key(), largest
+     * first. No session moments of R are kept: over a compacted results[]
+     * they would describe the surviving EXTREMES, not the session. */
     /* Built into LOCAL lists and published at the end: /status reads
      * top[] from the HTTP task, and zeroing the counts
      * before refilling them let a poll land on an empty or half-built table.
@@ -840,12 +750,12 @@ void recompute_pass_ranks(void)
         const RunResult *r = &g_arch.results[j];
         if (!result_ranked(r) || !result_centred(r)) continue;
 
-        double mag = fabs(ranked_key(r));   /* σ-free block → NaN, not a 0 row */
+        double mag = rank_key(r);
         if (!isfinite(mag)) continue;
-        if (ltn < TOP_N || mag > fabs(rank_key(&ltop[ltn - 1]))) {
+        if (ltn < TOP_N || mag > rank_key(&ltop[ltn - 1])) {
             if (ltn < TOP_N) ltn++;
             int p = ltn - 1;
-            while (p > 0 && fabs(rank_key(&ltop[p - 1])) < mag) {
+            while (p > 0 && rank_key(&ltop[p - 1]) < mag) {
                 ltop[p] = ltop[p - 1];
                 p--;
             }
@@ -861,7 +771,7 @@ void recompute_pass_ranks(void)
 }
 
 /* ── Round-boundary compaction ─────────────────────────────────────────────
- * Merge everything except the K largest Z* into moments, so
+ * Merge everything except the K largest R into moments, so
  * an unlimited session runs until it is aborted instead of stopping at
  * NUM_RUNS.
  *
@@ -870,7 +780,7 @@ void recompute_pass_ranks(void)
  * A second call before a round starts if the next space would not fit in the
  * remaining buffer. Compaction costs rows that can never be recovered.
  *
- * Survivors: the PASS_KEEP_EXTREME items with the largest Z* (rank_order). Kept in MEASUREMENT ORDER, and s_node_z moves
+ * Survivors: the PASS_KEEP_EXTREME items with the largest R (rank_order). Kept in MEASUREMENT ORDER, and s_node_z moves
  * with them.
  *
  * ⚠ results[] stops being a complete prefix here. Nothing may infer "the
@@ -897,7 +807,7 @@ bool pass_compact(void)
         return false;
     }
 
-    /* Keep the K largest Z* (rank_order). The
+    /* Keep the K largest R (rank_order). The
      * scratch is the sensor task's own — the HTTP
      * task's results_extremes() may select concurrently, outside the lock.
      *
@@ -941,8 +851,6 @@ bool pass_compact(void)
                 s_drop_sum   += z;
                 s_drop_sumsq += z * z;
                 s_drop_n++;
-                /* 0 means "no value for this item", the same convention
-                 * rank_key() uses — it must not be counted as one. */
                 full_push(r);
             }
             dropped++;
@@ -987,7 +895,7 @@ bool pass_compact(void)
  * it whether a trip could have contaminated anything.
  *
  * ⚠ Call it with archive_lock() held, together with the s_blocks_centred /
- * s_open_centred and block σ update that belongs to it: /extremes ranks the
+ * s_open_centred update that belongs to it: /extremes ranks the
  * same rows on the HTTP task and must see all of it or none.
  *
  * A node with fewer than 2 runs in the block gets no correction (its mean would
@@ -1080,7 +988,7 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
             n++;
         } else if (rk > 0) {
             /* No node of this item can be centred (a block of one item): the
-             * raw combine stands. Such a block has no σ, so its Z* is 0. */
+             * raw combine stands. Such a block has no R. */
             r->z_ctr = (float)(rsum / sqrt((double)rk));
             n++;
         }
@@ -1121,6 +1029,10 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
             node_span_agree(cols, bidx, bmask, nb, bout, bdf);
             for (int t = 0; t < nb; t++)
                 g_arch.results[bidx[t]].node_sd = (float)bout[t];
+            /* R, from the per-node values themselves, not from the columns. */
+            static float rout[NUM_RUNS];
+            rank_span(cols, s_item_sync, bidx, bmask, nb, rout);
+            for (int t = 0; t < nb; t++) g_arch.results[bidx[t]].key = rout[t];
         }
     }
     /* Sync: one value per item, centred and scaled on this block alone. */
@@ -1155,16 +1067,13 @@ node_mask_t archive_center_open(int block_idx, const NodeAcc *acc)
     archive_lock();
     node_mask_t contrib = center_block(block_idx, acc);
     s_open_centred = true;
-    block_sig_refresh_open();
     archive_unlock();
     return contrib;
 }
 
 /* Centre a block for the last time: at its close, or the open one on an abort.
- * ⚠ Before pairs_commit_block(), which clears `acc`: afterwards its z_ctr cannot
- * change again. The ranking σ is frozen here, while every row of the block is
- * still in results[] — compaction at the round boundary would otherwise leave
- * rank_key() dividing by the σ of the survivors.
+ * ⚠ Before pairs_commit_block(), which clears `acc`: afterwards its z_ctr and its R cannot
+ * change again.
  * ⚠ An aborted block gets no /loops row, so loops_done does not move — if the
  * ranking gate read loops_done, an abort in round 1 would rank nothing at all
  * over a complete, correctly centred pass. */
@@ -1174,7 +1083,6 @@ node_mask_t archive_close_block(int block_idx, const NodeAcc *acc)
     node_mask_t contrib = center_block(block_idx, acc);
     if (block_idx + 1 > s_blocks_centred) s_blocks_centred = block_idx + 1;
     s_open_centred = false;              // the next block starts with nothing in it
-    block_sig_compute(block_idx, true);
     archive_unlock();
     return contrib;
 }
@@ -1221,10 +1129,6 @@ void archive_session_begin(void)
     archive_unlock();
     s_blocks_centred = 0;   /* with loops_done: both count blocks, differently */
     s_open_centred   = false;
-    if (!s_bsig)
-        s_bsig = heap_caps_calloc(BSIG_MAX, sizeof(BlockRankSig), MALLOC_CAP_SPIRAM);
-    else
-        memset(s_bsig, 0, BSIG_MAX * sizeof(BlockRankSig));
     /* results[] stays internal; these do not. ~56 KB per node archive. */
     const size_t cells = (size_t)NUM_RUNS * MAX_NODES;
     col_begin(&s_node_z,    cells);
@@ -1257,16 +1161,7 @@ void archive_full_begin(void)
         if (!s_full[c])
             s_full[c] = heap_caps_malloc((size_t)FULL_CHUNK * sizeof(RunResult),
                                          MALLOC_CAP_SPIRAM);
-        if (!s_full_key[c])
-            s_full_key[c] = heap_caps_malloc((size_t)FULL_CHUNK * sizeof(float),
-                                             MALLOC_CAP_SPIRAM);
-        if (!s_full[c] || !s_full_key[c]) {
-            heap_caps_free(s_full[c]);
-            heap_caps_free(s_full_key[c]);
-            s_full[c]     = NULL;
-            s_full_key[c] = NULL;
-            break;
-        }
+        if (!s_full[c]) break;
         full_cap += FULL_CHUNK;
     }
     s_full_cap = full_cap;
@@ -1280,18 +1175,15 @@ void archive_full_begin(void)
 
 /* The buffer a session WITH A PASS cannot do without and does not have, or
  * NULL. Without the z archive nothing is centred and the rows would rank
- * NODES; without the block σ no row has a key; a weighted channel without its
- * archive would drop out of Z* unseen. Each of them gives a plausible table
- * that is wrong. */
+ * NODES; a weighted channel without its archive would drop out of R unseen.
+ * Each of them gives a plausible table that is wrong. */
 const char *archive_missing(void)
 {
-    bool dn = g_cfg.k_dn > 0.0;   /* Δn pools all five channels */
     return
-        !s_node_z                                         ? "node z archive" :
-        !s_bsig                                           ? "block sigma table" :
-        (!s_node_mau  && (dn || g_cfg.k_mau  > 0.0))   ? "Mau archive"  :
-        (!s_node_ser  && (dn || g_cfg.k_ser  > 0.0))   ? "Ser archive"  :
-        (!s_node_disp && (dn || g_cfg.k_disp > 0.0))   ? "Disp archive" :
-        (!s_node_byt  && (dn || g_cfg.k_byt  > 0.0))   ? "Byt archive"  :
-        (!s_item_sync && g_cfg.k_sync > 0.0)           ? "Sync archive" : NULL;
+        !s_node_z                              ? "node z archive" :
+        (!s_node_mau  && g_cfg.k_mau  > 0.0)   ? "Mau archive"  :
+        (!s_node_ser  && g_cfg.k_ser  > 0.0)   ? "Ser archive"  :
+        (!s_node_disp && g_cfg.k_disp > 0.0)   ? "Disp archive" :
+        (!s_node_byt  && g_cfg.k_byt  > 0.0)   ? "Byt archive"  :
+        (!s_item_sync && g_cfg.k_sync > 0.0)   ? "Sync archive" : NULL;
 }

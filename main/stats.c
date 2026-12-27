@@ -1,5 +1,5 @@
-/* The statistics: sigma estimators, the per-node span columns, Sync and Z*.
- * Pure functions of their arguments; only zstar_combine() reads the session's
+/* The statistics: sigma estimators, the per-node span columns, Sync and R.
+ * Pure functions of their arguments; only rank_span() reads the session's
  * weights (g_cfg.k_*). No locks, no I/O. tools/hosttest checks this file on
  * the PC against independent references: run it after every change here. */
 #include <stdlib.h>
@@ -149,7 +149,7 @@ void node_span_agree(const float *const cols[AGREE_COLS], const int *idx,
  * ½((Σz)² − Σz²) = ½((k−1)·χ²₁ − χ²_{k−1}): a quadratic form with one weight
  * (k−1)/2 and k−1 weights −½, so c is right-skewed (skew 0,75 at 10 nodes ×
  * 10 slots), bounded far less on the − side than on the +. Squared with its
- * sign in Z* that skew would make + Sync outweigh every other channel; the
+ * sign in R that skew would make + Sync outweigh every other channel; the
  * other channels are normal. The map is the saddlepoint r* of that exact
  * null (Barndorff-Nielsen): K(s) = −½ Σ_t [ln(1 − m_t s) + m_t ln(1 + s)],
  * m_t = k_t − 1, K'(ŝ) = c, ŵ = sign(ŝ)√(2(ŝc − K(ŝ))), û = ŝ√K''(ŝ),
@@ -222,123 +222,129 @@ double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
     return nt > 0 ? sync_rstar(c, m, nt) : NAN;
 }
 
-/* Weight as used by Z*: NaN and anything outside (0, 1] becomes 0 (off)
+/* Weight as used by R: NaN and anything outside (0, 1] becomes 0 (off)
  * or 1 (full). The /start parser already refuses values outside 0..1. */
-static double zstar_w01(double w)
+static float rank_w01(double w)
 {
-    if (!(w > 0.0)) return 0.0;
-    return w > 1.0 ? 1.0 : w;
+    if (!(w > 0.0)) return 0.0f;
+    return w > 1.0 ? 1.0f : (float)w;
 }
 
-/* Standard normal quantile Φ⁻¹(p), 0 < p < 1 (Acklam, |rel. error| < 1,2e-9). */
-static double norm_quantile(double p)
+/* One value against the OTHER n − 1 values of its span, as a N(0,1) z.
+ * e = value − mean and ss = Σe², both over all n values: the leave-one-out t
+ * follows from them exactly, t² = e²(n−2) / (ss(1−1/n) − e²), n − 2 degrees
+ * of freedom, then Wallace's map from t to z. The value never enters its own
+ * mean or σ, so an extreme one does not shrink itself: no (n−1)/√n bound.
+ * The floor under the denominator only keeps a constant rest finite. */
+static float loo_z(float e, float ss, int n)
 {
-    static const double a[6] = { -3.969683028665376e+01, 2.209460984245205e+02,
-        -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01,
-         2.506628277459239e+00 };
-    static const double b[5] = { -5.447609879822406e+01, 1.615858368580409e+02,
-        -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01 };
-    static const double c[6] = { -7.784894002430293e-03, -3.223964580411365e-01,
-        -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00,
-         2.938163982698783e+00 };
-    static const double d[4] = { 7.784695709041462e-03, 3.224671290700398e-01,
-         2.445134137142996e+00, 3.754408661907416e+00 };
-    const double plow = 0.02425;
-    if (p < plow) {
-        double q = sqrt(-2.0 * log(p));
-        return (((((c[0]*q + c[1])*q + c[2])*q + c[3])*q + c[4])*q + c[5]) /
-               ((((d[0]*q + d[1])*q + d[2])*q + d[3])*q + 1.0);
-    }
-    if (p > 1.0 - plow) {
-        double q = sqrt(-2.0 * log(1.0 - p));
-        return -(((((c[0]*q + c[1])*q + c[2])*q + c[3])*q + c[4])*q + c[5]) /
-                ((((d[0]*q + d[1])*q + d[2])*q + d[3])*q + 1.0);
-    }
-    double q = p - 0.5, r = q * q;
-    return (((((a[0]*r + a[1])*r + a[2])*r + a[3])*r + a[4])*r + a[5]) * q /
-           (((((b[0]*r + b[1])*r + b[2])*r + b[3])*r + b[4])*r + 1.0);
+    float df  = (float)(n - 2);
+    float den = ss * (1.0f - 1.0f / (float)n) - e * e;
+    if (den < 1e-6f * ss) den = 1e-6f * ss;
+    float z = sqrtf(df * log1pf(e * e / den)) * (8.0f * df + 1.0f) / (8.0f * df + 3.0f);
+    return e < 0.0f ? -z : z;
 }
 
-/* Δn as a z, its degrees of freedom counted (node_span_agree(): df =
- * Σ over the channels of nodes − 1). With independent cameras df·Δn² is χ²
- * with df degrees of freedom. p = its LOWER tail, z_Δ = Φ⁻¹(1 − p): + = the
- * cameras agreed more closely than independent cameras would, − = they
- * disagreed more. N(0,1) under independence for every df.
- * df = 45 (10 nodes, 5 channels), Δn = 0,8 → 28,8, p ≈ 0,03, z_Δ ≈ +1,9.
- * Clamped to ±DN_Z_CAP: Δn = 0 would otherwise be infinite. NaN = no Δn. */
-#define DN_Z_CAP 5.0
-double dn_z(double nsd, int dfi)
+/* Mean and σ of Q = (1−λ)·Σa² + λ·(Σa)² over k independent nodes, a = u for a
+ * two-sided channel, a = max(0, u) for a one-sided one (u ~ N(0,1)).
+ * Q = Σa² + 2λ·Σ_{i<j} a_i a_j, so both moments are exact. */
+static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd)
 {
-    if (!isfinite(nsd) || nsd < 0.0 || dfi < 1) return NAN;
-    double df = (double)dfi;
-    double x  = df * nsd * nsd;
-    if (!(x > 0.0)) return DN_Z_CAP;
-    if (x > df + 10.0 * sqrt(2.0 * df) + 15.0) return -DN_Z_CAP;
-    /* Regularised lower incomplete gamma P(df/2, x/2), power series. */
-    double a = 0.5 * df, h = 0.5 * x;
-    double t = 1.0, s = 1.0;
-    for (int n = 1; n < 400; n++) {
-        t *= h / (a + (double)n);
-        s += t;
-        if (t < 1e-12 * s) break;
+    double n = k, l = lam, pr = n * (n - 1.0);
+    if (!one_sided) {
+        *mean = (float)n;
+        *sd   = (float)sqrt(2.0 * n + 2.0 * l * l * pr);
+        return;
     }
-    double p = exp(a * log(h) - h - lgamma(a + 1.0)) * s;
-    if (!(p > 0.0)) return DN_Z_CAP;
-    if (p >= 1.0)   return -DN_Z_CAP;
-    double z = -norm_quantile(p);
-    if (z >  DN_Z_CAP) z =  DN_Z_CAP;
-    if (z < -DN_Z_CAP) z = -DN_Z_CAP;
-    return z;
+    const double p2 = 1.0 / (2.0 * M_PI);                     /* E[a]² */
+    double vp = 0.5 * pr * (0.25 - p2 * p2) + pr * (n - 2.0) * p2 * (0.5 - p2);
+    *mean = (float)(0.5 * n + l * pr * p2);
+    *sd   = (float)sqrt(1.25 * n + 4.0 * l * l * vp + 6.0 * l * pr * p2);
 }
 
-/* Z* = √max(0, (γ·Z/σ_z)² + (β·min(0,Mau))² + (ε·Ser)² + (ζ·max(0,Disp))² + (η·max(0,Byt))²
- *              ± (α·z_Δ)² ± (κ·Sync)²),   ± = the sign of z_Δ / Sync
+/* R — the ranking key of every item of one centring span (a block, or a
+ * scoring pass).
  *
- * γ α β ε ζ η κ are g_cfg.k_z / k_dn / k_mau / k_ser / k_disp / k_byt /
- * k_sync, each 0..1; 0 drops that channel. Every channel is in σ of its own
- * block (z_Δ: a N(0,1) z, dn_z()), so a 3 weighs the same in any channel and
- * the squares add: one channel at 4 is 4, two at 3 are 4,24.
- * ⛔ Unusual means the cameras saw something TOGETHER. z_Δ > 0 (they agreed)
- * and Sync > 0 (they moved together) raise Z*; z_Δ < 0 (they contradicted)
- * and Sync < 0 (they moved against each other) LOWER it, down to 0:
- * Mau 4 with z_Δ −3 is √(16 − 9) = 2,65; a lone camera glitch at z_Δ −5
- * takes Z* to 0 unless the other channels exceed 5. Mau counts only − (more
- * compressible), Byt only + (more uneven bytes), Disp only + (ones-rate
- * wandered more): the low-entropy side; Z and Ser count either sign. A
- * missing channel (NaN) adds nothing. Z* ≥ 0 — the sign of each channel stays
- * in its own column.
- * ⛔ Nothing here truncates an extreme; only z_Δ stops at DN_Z_CAP.
- * ⚠ In the pass every channel arrives divided by the SAMPLE σ of its block
- * (Z/σ_z, node_span_col(), center_block()), so |value| ≤ (n−1)/√n there. In
- * the scoring every channel — Z/σ_z, Mau, Ser, Disp, Byt and Sync
- * (sync_scale()) — is divided by the MAD span σ and has no such bound. */
-double zstar_combine(double zr, double zd, double mau, double ser,
-                     double disp, double byt, double sync)
+ *   u   = a node's value against its own OTHER values of the span (loo_z())
+ *   Q   = (1−λ)·Σu² + λ·(Σu)² over the k combined nodes, per channel
+ *   q   = (Q − mean)/σ of Q for k independent nodes (rank_q_null())
+ *   R   = (Σ_c w_c·q_c + w_sync·Sync) / √(Σ w²) over the channels present
+ *
+ * Σu² is how unusual the nodes are one by one, (Σu)² grows only when they
+ * deviate the SAME way; λ = g_cfg.lam weighs agreement. λ 0,5, ten nodes:
+ * all at +1 → Q 55, q +5,58; one node at 3,16 → Q 10, q 0; five at +1 and
+ * five at −1 → Q 5, q −0,62; all at 0 → q −1,24.
+ * ⛔ Mau counts only −, Disp and Byt only + (the low-entropy side), per NODE:
+ * the other side is 0. Z and Ser count either sign.
+ * R is signed and never clamped: 0 is an ordinary item, there is no tie group.
+ * cols = Z, Mau, Ser, Disp, Byt (as node_span_agree()); sync = one raw value
+ * per item or NULL. A node with fewer than 4 values in the span stays out.
+ * NaN where no weighted channel has a value.
+ * Single precision on purpose: the FPU has no double, and the open block is
+ * re-ranked after every item. */
+void rank_span(const float *const cols[AGREE_COLS], const float *sync,
+               const int *idx, const node_mask_t *mask, int n, float *out)
 {
-    const double w[7] = { zstar_w01(g_cfg.k_z),   zstar_w01(g_cfg.k_dn),
-                          zstar_w01(g_cfg.k_mau), zstar_w01(g_cfg.k_ser),
-                          zstar_w01(g_cfg.k_disp), zstar_w01(g_cfg.k_byt),
-                          zstar_w01(g_cfg.k_sync) };
-    const double v[7] = { zr, zd, mau, ser, disp, byt, sync };
-    double s2 = 0.0;
-    for (int c = 0; c < 7; c++) {
-        if (!(w[c] > 0.0) || !isfinite(v[c])) continue;
-        /* Mau (c = 2) counts only −, Disp (c = 4) and Byt (c = 5) only +. */
-        if ((c == 2 && v[c] >= 0.0) || ((c == 4 || c == 5) && v[c] <= 0.0)) continue;
-        double t = w[c] * v[c];
-        /* z_Δ (c = 1) and Sync (c = 6): disagreement subtracts. */
-        s2 += ((c == 1 || c == 6) && t < 0.0) ? -t * t : t * t;
+    static const int side[AGREE_COLS] = { 0, -1, 0, 1, 1 };
+    const float w[AGREE_COLS] = { rank_w01(g_cfg.k_z),    rank_w01(g_cfg.k_mau),
+                                  rank_w01(g_cfg.k_ser),  rank_w01(g_cfg.k_disp),
+                                  rank_w01(g_cfg.k_byt) };
+    const float wy = rank_w01(g_cfg.k_sync), lam = rank_w01(g_cfg.lam);
+    float m[AGREE_COLS + 1][MAX_NODES], ss[AGREE_COLS + 1][MAX_NODES];
+    int   cn[AGREE_COLS + 1][MAX_NODES];
+    float qm[2][MAX_NODES + 1], qs[2][MAX_NODES + 1];
+    for (int k = 1; k <= MAX_NODES; k++) {
+        rank_q_null(k, lam, false, &qm[0][k], &qs[0][k]);
+        rank_q_null(k, lam, true,  &qm[1][k], &qs[1][k]);
     }
-    return s2 > 0.0 ? sqrt(s2) : 0.0;
-}
-
-/* One item or one scoring pass of a number. dfdn = Δn's degrees of freedom.
- * No σ_z (a block without σ) → 0, never a fallback. */
-double zstar_of(double z, double sz, double nsd, int dfdn, double mau,
-                double ser, double disp, double byt, double sync)
-{
-    if (!(sz > 0.0) || !isfinite(z)) return 0.0;
-    return zstar_combine(z / sz, dn_z(nsd, dfdn), mau, ser, disp, byt, sync);
+    /* Sums in double: a raw value carries its node's offset, up to ~100 σ. */
+    for (int c = 0; c <= AGREE_COLS; c++) {
+        const bool   sy = c == AGREE_COLS;      /* Sync: one series, "node" 0 */
+        const float *v  = sy ? sync : cols[c];
+        for (int i = 0; i < (sy ? 1 : MAX_NODES); i++) {
+            double s = 0.0, q = 0.0;
+            int    k = 0;
+            cn[c][i] = 0;
+            if (!v || !((sy ? wy : w[c]) > 0.0f)) continue;
+            #define VAL(t) (sy ? v[idx[t]] : v[(size_t)idx[t] * MAX_NODES + i])
+            #define HAS(t) ((sy || (mask[t] & (1u << i))) && isfinite(VAL(t)))
+            for (int t = 0; t < n; t++) if (HAS(t)) { s += (double)VAL(t); k++; }
+            if (k < 4) continue;
+            const float mu = (float)(s / k);
+            for (int t = 0; t < n; t++)
+                if (HAS(t)) { float e = VAL(t) - mu; q += (double)(e * e); }
+            if (!(q > 1e-12)) continue;         /* a constant series has no σ */
+            m[c][i] = mu; ss[c][i] = (float)q; cn[c][i] = k;
+            #undef HAS
+            #undef VAL
+        }
+    }
+    for (int t = 0; t < n; t++) {
+        float r = 0.0f, w2 = 0.0f;
+        for (int c = 0; c < AGREE_COLS; c++) {
+            float s1 = 0.0f, s2 = 0.0f;
+            int   k  = 0;
+            if (!cols[c] || !(w[c] > 0.0f)) continue;
+            const float *row = cols[c] + (size_t)idx[t] * MAX_NODES;
+            for (int i = 0; i < MAX_NODES; i++) {
+                if (!cn[c][i] || !(mask[t] & (1u << i)) || !isfinite(row[i])) continue;
+                float u = loo_z(row[i] - m[c][i], ss[c][i], cn[c][i]);
+                k++;
+                if (side[c] && u * (float)side[c] <= 0.0f) continue;
+                s1 += u; s2 += u * u;
+            }
+            if (!k) continue;
+            const int o = side[c] != 0;
+            r  += w[c] * ((1.0f - lam) * s2 + lam * s1 * s1 - qm[o][k]) / qs[o][k];
+            w2 += w[c] * w[c];
+        }
+        if (cn[AGREE_COLS][0] && isfinite(sync[idx[t]])) {
+            r  += wy * loo_z(sync[idx[t]] - m[AGREE_COLS][0], ss[AGREE_COLS][0],
+                             cn[AGREE_COLS][0]);
+            w2 += wy * wy;
+        }
+        out[t] = w2 > 0.0f ? r / sqrtf(w2) : NAN;
+    }
 }
 
 /* Sync over one scoring pass, in place: centred on the pass mean and divided

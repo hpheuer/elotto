@@ -94,7 +94,7 @@ typedef struct {
     float    ser;        // Ser
     float    byt;        // Byt
     float    mau;        // Mau
-    float    key;        // Z*
+    float    key;        // R
 } WsigEvent;
 #define WSIG_NO_SLOT 0xffffu
 
@@ -168,7 +168,7 @@ typedef struct {
     double           wsig_sd;
     int              wsig_sd_n;           // node-items behind wsig_sd
     int              result_count;       // valid entries in top[] (published)
-    RunResult        top[TOP_N];          // largest |rank_key|, row keeps its sign
+    RunResult        top[TOP_N];          // largest R first
     /* The pass, in MEASUREMENT order: results[j] is the j-th item measured
      * (its combination id is results[j].index). Compact by construction, so
      * the prefix [0 .. runs_completed) is always the complete record — an
@@ -207,15 +207,12 @@ typedef struct {
  * poll. Idempotent. */
 void results_archive_init(void);
 
-/* Z* of one row: z_ctr / block σ with the Δn, Mau, Ser, Disp, Byt and Sync
- * channels at g_cfg.k_dn / k_mau / k_ser / k_disp / k_byt / k_sync. 0 when
- * that block has no σ.
- * The ONE accessor every table and every survivor choice goes through. */
+/* R of one row, the ranking key (rank_span()); NaN = not ranked yet, or never. */
 double rank_key(const RunResult *r);
 
 /* The up-to `max` ranked & centred rows best on column `ch` (a ScoreSum) in
  * direction `low`, best first, copied into out[0..return) under the archive
- * lock. ch < 0 = largest Z* (the compaction rule, Save).
+ * lock. ch < 0 = largest R (the compaction rule, Save).
  * *held, if given, receives how many rows carried a value in that column;
  * *used_ch / *used_low the column and direction actually used. */
 int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
@@ -225,7 +222,7 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
  * table): the index space is the full table's rows, then those still in
  * results[]. results_full_rows() copies the ranked, centred items of slots
  * [from, to) and the quarantined ones (skip_rank set), at most `max`, with
- * their Z* (rank_key()) under one lock;
+ * their R (rank_key()) under one lock;
  * *next is the slot to go on from. Returns the rows copied. */
 int results_full_span(void);
 int results_full_rows(int from, int to, RunResult *out, double *key, int max, int *next);

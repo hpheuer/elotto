@@ -18,6 +18,7 @@
 #include "camera.h"
 #include "elotto_ota.h"
 #include "web.h"
+#include "scorelog.h"
 #include "eth.h"
 
 /* -1, not 0: 0 is a legitimate uptime and would read as "the link dropped at
@@ -147,6 +148,7 @@ void app_main(void)
      * readers. Eager so a heap failure is a loud startup error, not a silent
      * return to unlocked behaviour (see results_archive_init). */
     results_archive_init();
+    scorelog_init();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());

@@ -85,7 +85,7 @@ background:#0a2e0a;color:#fff;font-size:1em;text-align:center}
 .wgrid .frow{grid-column:auto;grid-template-columns:1fr;justify-items:start;gap:2px}
 .wgrid .frow>label{text-align:left;font-size:.82em}
 .wgrid .fin{width:100%;max-width:96px;box-sizing:border-box}
-/* The Z* weights are typed as whole percents. The % sits outside the
+/* The R weights are typed as whole percents. The % sits outside the
    box; doStart divides by 100 before /start, which still wants 0..1. */
 .wpct{display:flex;align-items:center;gap:4px}
 .wgrid .wpct .fin{width:64px;max-width:none;flex:0 0 auto}
@@ -118,7 +118,7 @@ th,td{padding:6px 3px}
 target='_blank' style='color:inherit;text-decoration:none;border-bottom:1px dashed #90ee90'>GCP</a></h1>
 <div id='subtitle'>ESP32-P4 &bull; Camera dark-frame entropy &bull; GCP Analysis</div>
 <div id='slaveBadge' style='display:none;text-align:center;color:#a0e8ff;font-size:.88em;margin:-18px 0 12px'></div>
-<div id='formulaBar' style='text-align:center;font-size:.92em;line-height:1.45;color:#e8f5e8;margin:0 auto 14px;max-width:980px;padding:8px 12px;border:1px solid rgba(240,192,64,.35);border-radius:8px;background:rgba(0,0,0,.25)'>Z* = &#8730;[ (1.00&#183;Z/&#963;)&#178; ]<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>channels with weight 0 are left out</div></div>
+<div id='formulaBar' style='text-align:center;font-size:.92em;line-height:1.45;color:#e8f5e8;margin:0 auto 14px;max-width:980px;padding:8px 12px;border:1px solid rgba(240,192,64,.35);border-radius:8px;background:rgba(0,0,0,.25)'>R<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>channels with weight 0 are left out</div></div>
 <div class='card'>
 <div id='runsRow' style='display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-bottom:10px'>
 <div class='frow'>
@@ -170,57 +170,57 @@ value='{{SCORE_PASSES_DEFAULT}}' min='0'
 max='{{SCORE_PASSES_MAX}}' step='1' oninput='unlimHint()'>
 </div>
 <div class='frow'>
-<label for='numFix' title='Numbers fixed in EVERY combination of the pass: the best-scored ones on the sum of Z*. The rest of each combination comes from the next-best numbers, as many as fit Runs per round. 6 of 49: 3 to 6, Euro-Lotto: 2 to 5 main numbers; the bonus pool is sized as always. 0 = off. Needs Runs per round above 0.'>Fixed numbers:</label>
+<label for='numFix' title='Numbers fixed in EVERY combination of the pass: the best-scored ones on the sum of R. The rest of each combination comes from the next-best numbers, as many as fit Runs per round. 6 of 49: 3 to 6, Euro-Lotto: 2 to 5 main numbers; the bonus pool is sized as always. 0 = off. Needs Runs per round above 0.'>Fixed numbers:</label>
 <input id='numFix' class='fin' type='number' value='0' min='0' max='6' step='1'
 oninput='unlimHint()'>
 </div>
 <div class='wgrid'>
 <div class='frow'>
-<label for='numKz' title='Weight of Z / sigma in Z* in percent, 0 to 100. 100 = Z / sigma counts in full, 0 leaves it out of Z*.'>Z</label>
+<label for='numKz' title='Weight of Z in R in percent, 0 to 100. Z = more or fewer ones than usual, either side counts. 0 leaves it out of R.'>Z</label>
 <span class='wpct'>
 <input id='numKz' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKdisp' title='Weight of Disp in Z* in percent, 0 to 100. Disp enters squared, only its + side (ones-rate wandered more) counts. 0 leaves it out of Z*.'>Disp</label>
+<label for='numKdisp' title='Weight of Disp in R in percent, 0 to 100. Only its + side (ones-rate wandered more) counts. 0 leaves it out of R.'>Disp</label>
 <span class='wpct'>
-<input id='numKdisp' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numKdisp' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKdn' title='Weight of camera agreement in Z* in percent, 0 to 100. delta-n (pooled over Z, Mau, Ser, Disp, Byt) is turned into a z and enters squared: agreement (delta-n below 1) raises Z*, contradiction (above 1) lowers it. 0 leaves it out of Z*.'>&#916;n</label>
+<label for='numLam' title='How much the agreement of the cameras counts in R, in percent, 0 to 100. 0 = only how unusual each camera is on its own, 100 = only what the cameras show in the same direction.'>Agreement &#955;</label>
 <span class='wpct'>
-<input id='numKdn' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numLam' class='fin' type='number' min='0' max='100' step='1' value='50'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKser' title='Weight of Ser in Z* in percent, 0 to 100. Ser enters squared, either sign counts. 0 leaves it out of Z*.'>Ser</label>
+<label for='numKser' title='Weight of Ser in R in percent, 0 to 100. Either side counts. 0 leaves it out of R.'>Ser</label>
 <span class='wpct'>
-<input id='numKser' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numKser' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKmau' title='Weight of Mau in Z* in percent, 0 to 100. Mau enters squared, only its \u2212 side (less entropy) counts. 0 leaves it out of Z*.'>Mau</label>
+<label for='numKmau' title='Weight of Mau in R in percent, 0 to 100. Only its &#8722; side (less entropy) counts. 0 leaves it out of R.'>Mau</label>
 <span class='wpct'>
-<input id='numKmau' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numKmau' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKbyt' title='Weight of Byt in Z* in percent, 0 to 100. Byt enters squared, only its + side (more uneven bytes) counts. 0 leaves it out of Z*.'>Byt</label>
+<label for='numKbyt' title='Weight of Byt in R in percent, 0 to 100. Only its + side (more uneven bytes) counts. 0 leaves it out of R.'>Byt</label>
 <span class='wpct'>
-<input id='numKbyt' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numKbyt' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKsync' title='Weight of Sync in Z* in percent, 0 to 100. Sync is how much the cameras moved together inside the window; it enters squared: moving together raises Z*, moving against each other lowers it. 0 leaves it out of Z*.'>Sync</label>
+<label for='numKsync' title='Weight of Sync in R in percent, 0 to 100. Sync is how much the cameras moved together inside the window: moving together raises R, moving against each other lowers it. 0 leaves it out of R.'>Sync</label>
 <span class='wpct'>
-<input id='numKsync' class='fin' type='number' min='0' max='100' step='1' value='0'
+<input id='numKsync' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
@@ -242,8 +242,8 @@ oninput='onW(this)' onblur='onW(this,1)'>
 <button class='btn' id='btnPause' onclick='doPause()'
 style='background:#a08030;color:#fff'>&#9208; Pause</button>
 <button class='btn btn-abort' id='btnAbort' onclick='doAbort()'>&#9632; Abort</button>
-<!-- Save: four files. /extremes?n=1000 is the 1000 items with the largest -->
-<!-- Z*; /extremes?sums=1 is every number's sum of Z*; the third -->
+<!-- Save: up to five files. /extremes?n=1000 is the 1000 items with the largest -->
+<!-- R; /extremes?sums=1 is every number's sum of R; the third -->
 <!-- file is the parameters that ran; the fourth is the whole camera-jump -->
 <!-- board (/extremes?jumps=1). They are downloaded as one ZIP. Stays on -->
 <!-- screen after Done/Abort, when Pause and Abort are hidden. -->
@@ -342,6 +342,12 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <tbody id='resBody'></tbody></table>
 </div>
 <!-- One sortable Top-10; the low end is a header click away (direction flip). -->
+<!-- The number scoring's own ranking: its single measurements. -->
+<div class='card' id='resCardMeas' style='display:none'>
+<h3 id='resTitleMeas' style='color:#6ab0e8;margin-bottom:4px'></h3>
+<div class='tblwrap'><table><thead><tr><th>#</th><th>Round/Pass</th><th title='R of this one scoring measurement'>R</th><th>Z</th><th>Disp</th><th>&#916;n</th><th>Ser</th><th>Mau</th><th>Byt</th><th>Sync</th><th>Number</th></tr></thead>
+<tbody id='resBodyMeas'></tbody></table></div>
+</div>
 <!-- The camera-sigma jump board. Deliberately the LAST card and in a
    different colour from the ranking table: it is a suspicion list, not a ranking.
    What stands at the top is the item whose bits were least quiet while they
@@ -531,25 +537,23 @@ function fmtW(x){return (Math.round(x*100)/100).toFixed(2);}
 function paintFormula(d){
 var live=d&&(d.state==='running'||((d.state==='done'||d.state==='aborted')&&!formulaDirty));
 var a,b,e,g,h,y,kz;
-if(live){a=+d.k_dn||0;b=+d.k_mau||0;e=+d.k_ser||0;g=+d.k_disp||0;h=+d.k_byt||0;y=+d.k_sync||0;kz=kzOf(d);}
-else{a=wShow('numKdn');b=wShow('numKmau');e=wShow('numKser');g=wShow('numKdisp');h=wShow('numKbyt');y=wShow('numKsync');kz=wShow('numKz');}
+if(live){a=+d.lam||0;b=+d.k_mau||0;e=+d.k_ser||0;g=+d.k_disp||0;h=+d.k_byt||0;y=+d.k_sync||0;kz=kzOf(d);}
+else{a=wShow('numLam');b=wShow('numKmau');e=wShow('numKser');g=wShow('numKdisp');h=wShow('numKbyt');y=wShow('numKsync');kz=wShow('numKz');}
 var el=document.getElementById('formulaBar');if(!el)return;
 /* A channel whose weight prints as 0.00 is left out. Save's params file
    keeps all of them. */
 function on(w){return fmtW(w)!=='0.00';}
 var t=[];
-if(on(kz))t.push('('+fmtW(kz)+'\u00b7Z/\u03c3)\u00b2');
-if(on(g))t.push('('+fmtW(g)+'\u00b7max(0,Disp))\u00b2');
-if(on(e))t.push('('+fmtW(e)+'\u00b7Ser)\u00b2');
-if(on(b))t.push('('+fmtW(b)+'\u00b7min(0,Mau))\u00b2');
-if(on(h))t.push('('+fmtW(h)+'\u00b7max(0,Byt))\u00b2');
-var u=t.length?t.join(' + '):'0';
-if(on(a))u+=' \u00b1 ('+fmtW(a)+'\u00b7z\u0394)\u00b2';
-if(on(y))u+=' \u00b1 ('+fmtW(y)+'\u00b7Sync)\u00b2';
-var s='Z* = \u221a max(0, '+u+' )';
-el.innerHTML=s+"<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>channels with weight 0 are left out \u00b7 z\u0394 = \u0394n as z over its node count \u00b7 \u00b1 = the sign of z\u0394 / Sync: cameras agreeing or moving together raise Z*, contradicting lowers it</div>";
+if(on(kz))t.push(fmtW(kz)+'\u00b7Z');
+if(on(g))t.push(fmtW(g)+'\u00b7Disp\u207a');
+if(on(e))t.push(fmtW(e)+'\u00b7Ser');
+if(on(b))t.push(fmtW(b)+'\u00b7Mau\u207b');
+if(on(h))t.push(fmtW(h)+'\u00b7Byt\u207a');
+if(on(y))t.push(fmtW(y)+'\u00b7Sync');
+el.innerHTML='R = ( '+(t.length?t.join(' + '):'0')+' ) / \u221a\u03a3w\u00b2'
++"<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>each channel: Q = "+fmtW(1-a)+"\u00b7\u03a3u\u00b2 + "+fmtW(a)+"\u00b7(\u03a3u)\u00b2 over the cameras, scaled to mean 0 and \u03c3 1 for chance \u00b7 u = one camera against its other measurements \u00b7 \u207a\u207b = only that side counts</div>";
 }
-function zW(d){return {a:+d.k_dn||0,b:+d.k_mau||0,e:+d.k_ser||0,g:+d.k_disp||0,h:+d.k_byt||0,y:+d.k_sync||0,z:kzOf(d)};}
+function zW(d){return {a:+d.lam||0,b:+d.k_mau||0,e:+d.k_ser||0,g:+d.k_disp||0,h:+d.k_byt||0,y:+d.k_sync||0,z:kzOf(d)};}
 /* k_z missing (older firmware) reads as weight 1. */
 function kzOf(d){return (d&&d.k_z!=null)?+d.k_z:1;}
 window.onload=function(){
@@ -657,7 +661,7 @@ q.push(pItem('Runs/round',d.runs_cap===0?'0 (scoring only)':d.runs_cap));
 q.push(pItem('Passes',d.scoring_passes===0?'0 (continuous)':d.scoring_passes));
 q.push(pItem('Fixed',d.pool_fix>0?d.pool_fix:'off'));
 q.push(pItem('Z',fmtW(kzOf(d))));
-q.push(pItem('\u0394n',fmtW(+d.k_dn||0)));
+q.push(pItem('\u03bb',fmtW(+d.lam||0)));
 q.push(pItem('Disp',fmtW(+d.k_disp||0)));
 q.push(pItem('Ser',fmtW(+d.k_ser||0)));
 q.push(pItem('Mau',fmtW(+d.k_mau||0)));
@@ -715,11 +719,12 @@ var gpct=formGapPct();document.getElementById('numGapPct').value=gpct;
 function clampW(id){var e=document.getElementById(id);var v=parseFloat(e.value);
 if(!(v>=0)||!isFinite(v))v=0;if(v>100)v=100;v=Math.round(v);e.value=String(v);
 return (v/100).toFixed(2);}
-var kdn=clampW('numKdn'),kmau=clampW('numKmau'),kser=clampW('numKser'),kdisp=clampW('numKdisp'),kbyt=clampW('numKbyt'),ksync=clampW('numKsync'),kz=clampW('numKz');
+var lam=clampW('numLam'),kmau=clampW('numKmau'),kser=clampW('numKser'),kdisp=clampW('numKdisp'),kbyt=clampW('numKbyt'),ksync=clampW('numKsync'),kz=clampW('numKz');
 var fix=formFix();document.getElementById('numFix').value=fix;
 if(fix>0&&mxr===0){document.getElementById('runsErr').textContent='\u26a0 Fixed numbers need Runs per round above 0';return;}
 if(!fixOk(mode===0,fix)){document.getElementById('runsErr').textContent=
 '\u26a0 Fixed numbers: '+(mode===0?'Euro-Lotto 2\u20135':'6 of 49 3\u20136')+' (0 = off)';return;}
+if(![kz,kmau,kser,kdisp,kbyt,ksync].some(function(w){return +w>0;})){document.getElementById('runsErr').textContent='\u26a0 At least one channel weight must be above 0';return;}
 paintFormula();
 document.getElementById('runsErr').textContent='';
 document.getElementById('pfScore').style.width='0%';
@@ -728,7 +733,7 @@ document.getElementById('measArea').style.display='none';
 document.getElementById('stats2').style.display='none';
 fetch('/start?mode='+mode
 +'&run='+runS+'&srun='+srunS
-+'&kdn='+kdn+'&kmau='+kmau+'&kser='+kser+'&kdisp='+kdisp+'&kbyt='+kbyt+'&ksync='+ksync+'&kz='+kz+'&fix='+fix
++'&lam='+lam+'&kmau='+kmau+'&kser='+kser+'&kdisp='+kdisp+'&kbyt='+kbyt+'&ksync='+ksync+'&kz='+kz+'&fix='+fix
 +'&maxruns='+mxr+'&passes='+passes+'&gappct='+gpct+'&confirm=1',{method:'POST'})
 .then(function(r){if(!r.ok){
 document.getElementById('runsErr').textContent=
@@ -749,6 +754,7 @@ pausePendUntil=0;setPauseBtn(false);
 startFocus();
 document.getElementById('resCard').style.display='none';
 document.getElementById('nodeCard').style.display='none';
+document.getElementById('resCardMeas').style.display='none';
 document.getElementById('resCardWsig').style.display='none';
 document.getElementById('resCardTrip').style.display='none';
 document.getElementById('msg').textContent='';
@@ -760,23 +766,25 @@ function showRunBtns(run){
 document.getElementById('runBtns').style.display='flex';
 document.getElementById('btnPause').style.display=run?'':'none';
 document.getElementById('btnAbort').style.display=run?'':'none';}
-/* One ZIP with up to four files in one folder, elotto_<date>_<time>. The
+/* One ZIP with up to five files in one folder, elotto_<date>_<time>. The
    CSVs are for a German Excel: ';' separator, decimal
    comma, UTF-8 BOM. First, the pass items: once the session is over
    elotto_all<n>_….csv, every ranked pass item (the full table,
    /extremes?full=1 in pages, by round and combination); while it runs
-   elotto_top, the held items with the largest Z* — the full table is
+   elotto_top, the held items with the largest R — the full table is
    not served then.
    ⚠ In scoring-only mode (Runs 0) there is no pass; the first file is
    instead the scoring numbers ranked by the selected criterion
-   (elotto_scored), ranked on Σ Z*. Second: every number's Σ Z*
+   (elotto_scored), ranked on ΣR. Second: every number's ΣR
    (elotto_sums). Third: elotto_params_….txt, the parameters
    that ran, from /status at the click. Fourth: elotto_jumps_….csv, the
    whole camera-jump board from /extremes?jumps=1 (up to WSIG_KEEP_N rows,
-   each with the node's camera and its measurement's Z*, Z, Z_raw, Disp, Δn,
+   each with the node's camera and its measurement's R, Z, Z_raw, Disp, Δn,
    Ser, Mau, Byt, k), the card's labels with the round in a column of its
    own (wsigWhat(): a scoring window is "scoring <X> pass <pass>"); the node
    is named from its address. ×σ is empty when wsig_sd is not positive.
+   elotto_scoremeas<n>_….csv: every single scoring measurement ranked on its R
+   (while the session runs the best 100).
    ⚠ A ZIP, because the browsers offer the folder dialog
    (showDirectoryPicker) only on a secure page, which the master's http
    address is not. */
@@ -811,7 +819,7 @@ var end=rec([4,0x06054b50,2,0,2,0,2,files.length,2,files.length,4,dlen,4,off,2,0
 return new Blob(out.concat(dir,[end]),{type:'application/zip'});}
 function w3(x){return (Math.round((+x||0)*1000)/1000).toFixed(3);}
 function paramsOf(st){
-var a=+st.k_dn||0,b=+st.k_mau||0,e=+st.k_ser||0,g=+st.k_disp||0,h=+st.k_byt||0,y=+st.k_sync||0,kz=kzOf(st);
+var a=+st.lam||0,b=+st.k_mau||0,e=+st.k_ser||0,g=+st.k_disp||0,h=+st.k_byt||0,y=+st.k_sync||0,kz=kzOf(st);
 var runs=st.runs_cap,passes=st.scoring_passes;
 var L=[];
 L.push('Mode: '+(st.mode==='euro'?'Eurojackpot 5+2':(st.mode?'6 of 49':'')));
@@ -823,39 +831,33 @@ L.push('Runs per round: '+(runs===0?'0 (scoring only)':(runs==null?'':String(run
 L.push('Scoring passes: '+(passes===0?'0 (continuous)':(passes==null?'':String(passes))));
 L.push('Fixed numbers: '+(st.pool_fix>0?st.pool_fix:'0 (off)'));
 L.push('Sweep: '+(st.cal_budget_ms>0?(st.cal_budget_ms/1000)+' s':'off'));
-L.push('Pool: the numbers with the largest sum of Z*');
+L.push('Pool: the numbers with the largest sum of R');
 L.push('Z: '+w3(kz));
 L.push('Disp: '+w3(g));
-L.push('\u0394n: '+w3(a));
+L.push('Agreement \u03bb: '+w3(a));
 L.push('Ser: '+w3(e));
 L.push('Mau: '+w3(b));
 L.push('Byt: '+w3(h));
 L.push('Sync: '+w3(y));
-L.push('Z* = sqrt(max(0, ('+w3(kz)+'\u00b7Z/\u03c3)^2'
-+' + ('+w3(g)+'\u00b7max(0,Disp))^2'
-+' + ('+w3(e)+'\u00b7Ser)^2'
-+' + ('+w3(b)+'\u00b7min(0,Mau))^2'
-+' + ('+w3(h)+'\u00b7max(0,Byt))^2'
-+' +- ('+w3(a)+'\u00b7z\u0394)^2'
-+' +- ('+w3(y)+'\u00b7Sync)^2 ))');
-L.push('+- = the sign of z\u0394 / Sync: agreement and moving together add, contradiction and moving against each other subtract');
-L.push('\u0394n pooled over Z, Mau, Ser, Disp, Byt; z\u0394 = Phi^-1(1 - P_chi2(df)(df\u00b7\u0394n^2)), df = sum over channels of (nodes - 1), clamped to +-5');
+L.push('R = sum(w\u00b7q) / sqrt(sum(w^2)) over the channels; Sync enters as its z');
+L.push('q = (Q - mean) / sigma for independent cameras, Q = (1-\u03bb)\u00b7sum(u^2) + \u03bb\u00b7(sum u)^2');
+L.push('u = one camera against its other measurements of the block (leave-one-out); Mau only -, Disp and Byt only +');
 L.push('0 leaves that channel out');
 return L;}
 var d=new Date(),p=function(n){return (n<10?'0':'')+n;};
 var stamp=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes());
-/* The held items with the largest Z* (a running session), and every
+/* The held items with the largest R (a running session), and every
    ranked pass item by round and combination (a finished one). */
 function topFile(x){
 var R=x.extremes||[];
 var cr=x.crit?x.crit+'_'+x.dir:'';
-var L=['Rank;Round;Comb;Numbers;Euro;Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
+var L=['Rank;Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
 R.forEach(function(r,i){L.push([i+1,r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
 f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync)].join(';'));});
 return {name:'elotto_top'+R.length+(cr?'_'+cr:'')+'_'+stamp+'.csv',body:textOf(L)};}
 function allFile(all){
 all.sort(function(a,b){return (a.round-b.round)||(a.run-b.run);});
-var La=['Round;Comb;Numbers;Euro;Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync'];
+var La=['Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync'];
 all.forEach(function(r){La.push([r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
 f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync)].join(';'));});
 return {name:'elotto_all'+all.length+'_'+stamp+'.csv',body:textOf(La)};}
@@ -865,12 +867,12 @@ var snaps=(s&&s.snaps)?s.snaps:[];
 var scoreOnly=(st.runs_cap===0);
 var files=[];
 if(scoreOnly){
-var L=['Rank;Kind;Number;Passes;Z*;nZ*'];
+var L=['Rank;Kind;Number;Passes;SumR;nR'];
 snaps.forEach(function(sn){var pc=sn.passes;
 var rows=(sn.rows||[]).slice();
 rows.sort(function(a,b){var av=a.sum,bv=b.sum;
 if(av==null&&bv==null)return 0;if(av==null)return 1;if(bv==null)return -1;
-return Math.abs(bv)-Math.abs(av);});
+return bv-av;});
 rows.forEach(function(row,i){
 L.push([i+1,sn.euro?'euro':'main',row.n,pc,row.k?f(row.sum):'',row.k?String(row.k):''].join(';'));});});
 files.push({name:'elotto_scored_'+stamp+'.csv',body:textOf(L)});
@@ -878,18 +880,24 @@ files.push({name:'elotto_scored_'+stamp+'.csv',body:textOf(L)});
 files.push(topFile(x));
 }
 if(s&&snaps.length){
-var L2=['Round;Kind;Number;Passes;Z*;nZ*'];
+var L2=['Round;Kind;Number;Passes;SumR;nR'];
 snaps.forEach(function(sn){(sn.rows||[]).forEach(function(row){
 var c=[sn.round,sn.euro?'euro':'main',row.n,sn.passes,
 row.k?f(row.sum):'',row.k?String(row.k):''];
 L2.push(c.join(';'));});});
 files.push({name:'elotto_sums_'+stamp+'.csv',body:textOf(L2)});}
+var M=pair[4];
+if(M&&M.length){
+M.sort(function(a,b){return b.key-a.key;});
+var Lm=['Rank;Round;Pass;Kind;Number;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
+M.forEach(function(r,i){Lm.push([i+1,r.round,r.pass,r.euro?'euro':'main',r.num,f(r.key),f(r.z_ctr),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync)].join(';'));});
+files.push({name:'elotto_scoremeas'+M.length+'_'+stamp+'.csv',body:textOf(Lm)});}
 files.push({name:'elotto_params_'+stamp+'.txt',body:textOf(paramsOf(st))});
 /* The whole board from /extremes?jumps=1; if that fetch failed, the ten
    /status rows without the measurement columns. */
 var J=(j&&Array.isArray(j.jumps))?j.jumps:(Array.isArray(st.wsig)?st.wsig:[]);
 var Lj=['Rank;Round;Item;Node;Camera;Time;Was;Now;Jump;\u00d7\u03c3;Numbers'+(st.mode==='euro'?';Euro':'')
-+';Z*;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k'];
++';R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k'];
 function n3(v){return (typeof v==='number')?f(v.toFixed(3)):'';}
 J.forEach(function(e,i){
 var itm=wsigWhat(st,e),when=wsigWhen(st,e);
@@ -923,8 +931,19 @@ return fetch('/status').then(function(r){return r.json();}).catch(function(){ret
 return Promise.all([st,
 st.state==='running'?fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}):null,
 fetch('/extremes?sums=1').then(function(r){return r.json();}).catch(function(){return null;}),
-fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;})
+fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;}),
+st.state==='running'?fetch('/extremes?meas=1&n=100').then(function(r){return r.json();}).then(function(x){return x.rows;}).catch(function(){return null;})
+:fetchMeasAll().catch(function(){return null;})
 ]);});}
+/* Every single scoring measurement of a finished session, page by page. */
+function fetchMeasAll(){
+var R=[];
+function page(from){
+return fetch('/extremes?meas=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
+if(!x)return null;
+(x.rows||[]).forEach(function(r){R.push(r);});
+return x.next<x.held?page(x.next):R;});}
+return page(0);}
 /* The pass items of a finished session are the full table, which can take a
    while to load. If it cannot be had, the held extremes are saved instead;
    without those either, the other files are still saved. */
@@ -1162,6 +1181,7 @@ if(d.paused_ms>0)s+=' \u00b7 paused '+fmt(d.paused_ms)+' (excluded)';
 document.getElementById('focusInfo').textContent=s;
 }
 function showResults(d){
+fetchMeas(d);
 var isEuro=d.mode==='euro';
 var sl=document.getElementById('sigLine');
 /* Pass health is the GCP primary endpoint; ranking is secondary. */
@@ -1355,10 +1375,11 @@ document.getElementById('resTitle').innerHTML='\uD83C\uDFC6 Top 10';
 document.getElementById('resHead').innerHTML='';
 document.getElementById('resBody').innerHTML=
 '<tr><td style="color:#d0b0b0;padding:10px">No items measured yet.</td></tr>';
+document.getElementById('resCardMeas').style.display='none';
 document.getElementById('resCardWsig').style.display='none';
 document.getElementById('resCardTrip').style.display='none';
 return;}
-// Z* IS the ranking key (block-σ units) and the cell prints it as it
+// R IS the ranking key (block-σ units) and the cell prints it as it
 // stands — there is no session moment of the key to rescale it with.
 // The Top-10 is built by renderExtremeTables() from the master's ten on the
 // clicked column (/extremes?sort=); d.top is the fallback until the first
@@ -1368,7 +1389,7 @@ fetchExtremes();
 showWsig(d);
 showTrip(d);
 }
-// One column of numbers: Z*, the ranking key in block-σ units. Z and
+// One column of numbers: R, the ranking key in block-σ units. Z and
 // uncorrected p live in the hover text built below.
 /* ⚠ The cell has TWO sources and they refresh at different rates: the
    /status poll re-renders the whole table every second, while the per-node
@@ -1405,7 +1426,7 @@ return 'used: bits entering z per second of session time'
    The table is the ten held rows that rank best on the clicked column
    (/extremes?sort=&dir=, chosen on the master). A second click flips the
    direction (largest-first <-> smallest-first), shown by the arrow. Rows held
-   = what compaction kept (largest Z*) plus the open round; the sort
+   = what compaction kept (largest R) plus the open round; the sort
    never changes that archive or the pool. */
 var EX=[],SORTK='key',SORTD=-1,LD=null;
 /* The scoring table keeps its own sort: it opens on the running sum, the key
@@ -1424,17 +1445,14 @@ else if(k==='byt')v=r.byt;
 else if(k==='sync')v=r.sync;
 else v=r.nsd;
 return (v===undefined||v===null||v!==v)?null:v;}
-/* Scoring table only. Z* and Σ Z* compare |value|; the cell still prints the
-   sign. ▾ (SSD<0) is the larger magnitude, ▴ the smaller. Every other column
-   stays signed. */
+/* Scoring table only. ▾ (SSD<0) = larger first, every column signed. */
 function scCmp(a,b){var x=colVal(a,SSK),y=colVal(b,SSK);
 if(x===null&&y===null)return 0;if(x===null)return 1;if(y===null)return -1;
-if(SSK==='key'||SSK==='sum'){x=Math.abs(x);y=Math.abs(y);}
 return SSD<0?y-x:x-y;}
-/* Visible under the Top-10 while that table is ordered on Z* (≥ 0).
+/* Visible under the Top-10 while that table is ordered on R.
    lo = smallest first. */
 function absRankNote(sum,lo){
-return (sum?'Ranked by \u03a3 Z*':'Ranked by Z*')
+return (sum?'Ranked by \u03a3R':'Ranked by R')
 +(lo?', smallest first \u2014 the most ordinary items.'
 :' \u2014 the most unusual items first.');}
 function exArrow(k){var K=SCM?SSK:SORTK,D=SCM?SSD:SORTD;
@@ -1452,6 +1470,23 @@ if(now-lastSc<5000){renderScoreTable();return;}
 lastSc=now;
 fetch('/extremes?score=1').then(function(r){return r.json();}).then(function(x){
 SC=(x&&x.extremes)?x.extremes:[];renderScoreTable();}).catch(function(){});}
+/* The scoring's own ranking: the ten single measurements with the largest R
+   (/extremes?meas=1). Every 10 s; once after the session. */
+var lastMs=0,msOver=false;
+function fetchMeas(d){
+var now=Date.now(),over=d.state!=='running';
+if(over&&msOver)return;if(now-lastMs<10000&&!over)return;
+lastMs=now;msOver=over;
+fetch('/extremes?meas=1&n=10').then(function(r){return r.json();}).then(function(x){
+var c=document.getElementById('resCardMeas'),R=(x&&x.rows)||[];
+c.style.display=R.length?'block':'none';if(!R.length)return;
+document.getElementById('resTitleMeas').textContent='\uD83C\uDFAF Number scoring \u2014 top '+R.length+' of '+x.total+' single measurements';
+function n2(v){return v==null?'\u2014':v.toFixed(2);}
+document.getElementById('resBodyMeas').innerHTML=R.map(function(r,i){
+return '<tr><td>'+(i+1)+'</td><td>'+r.round+'/'+r.pass+'</td><td>'+r.key.toFixed(4)+'</td><td>'
++[n2(r.z_ctr),n2(r.disp),n2(r.nsd)+' ('+r.k+')',n2(r.ser),n2(r.mau),n2(r.byt),n2(r.sync)].join('</td><td>')
++'</td><td><span class="num'+(r.euro?' euro':'')+'">'+r.num+'</span></td></tr>';}).join('');
+}).catch(function(){msOver=false;});}
 function renderScoreTable(){
 if(!LD)return;var d=LD,isEuro=d.mode==='euro';
 var s=SC.slice().sort(scCmp);
@@ -1468,7 +1503,7 @@ var ranked=s.some(function(r){return r.passes>0;});
 document.getElementById('resTitle').innerHTML=
 (ranked?'\uD83C\uDFC6 Top '+top.length+' of '+SC.length:SC.length+' numbers measured, not ranked until the pass closes')+' \u2014 scoring '
 +(d.scoring_pass>0?scoreSect(d)+'pass '+d.scoring_pass+((d.runs_cap===0&&d.scoring_passes===0)?'':'/'+(d.scoring_passes||{{SCORE_PASSES_DEFAULT}})):'done, round '+(d.round||1))
-+' \u00b7 pool: largest \u03a3 Z*';
++' \u00b7 pool: largest \u03a3R';
 var byAbs=SSK==='key'||SSK==='sum';
 document.getElementById('resSub').textContent=(byAbs&&ranked)?absRankNote(SSK!=='key',SSD>0):'';
 renderRunTable('resHead','resBody',top,isEuro,d,zW(d),{pool:pool});
@@ -1497,19 +1532,19 @@ EX=(x&&x.extremes)?x.extremes:[];EXH=(x&&x.held)||0;EXK=k;EXF=true;
 renderExtremeTables();}).catch(function(){});}
 function renderExtremeTables(){
 if(!LD)return;var d=LD,isEuro=d.mode==='euro',st=zW(d);
-var lab={key:'Z*',z_ctr:'Z',disp:'Disp',nsd:'\u0394n',ser:'Ser',mau:'Mau',byt:'Byt',sync:'Sync'};
+var lab={key:'R',z_ctr:'Z',disp:'Disp',nsd:'\u0394n',ser:'Ser',mau:'Mau',byt:'Byt',sync:'Sync'};
 var top,title;
 /* One table: the master's ten on the active sort. The other end is one
    header click away (direction flips). Until the reply for a new sort lands
    the old ten stay up under their OWN label; before the first reply ever,
-   /status top (largest Z*) stands in. A column no held row has a value in
+   /status top (largest R) stands in. A column no held row has a value in
    yet says so instead of falling back. */
 var lk=EXK.split('&dir='),inv={key:'key',z:'z_ctr',disp:'disp',nsd:'nsd',ser:'ser',mau:'mau',byt:'byt',sync:'sync'};
 var rankAbs=true,col=null,lo=false;
 if(EXF){top=EX.slice(0,10);col=inv[lk[0]];lo=lk[1]==='low';rankAbs=(col==='key');
-title=' ('+(rankAbs?(lo?'smallest Z*':'largest Z*')
+title=' ('+(rankAbs?(lo?'smallest R':'largest R')
 :((lo?'lowest ':'highest ')+lab[col]))+')';}
-else{top=(d.top||[]).slice(0,10);title=' (largest Z*)';}
+else{top=(d.top||[]).slice(0,10);title=' (largest R)';}
 document.getElementById('resTitle').innerHTML=
 '\uD83C\uDFC6 Top '+top.length+' of '+(EXF?EXH:(d.comparisons||top.length))
 +(isEuro?' \u2014 Eurojackpot':' \u2014 6-of-49')+title;
@@ -1520,13 +1555,13 @@ if(EXF&&!top.length)document.getElementById('resBody').innerHTML=
 /* The pool being measured, e.g. "pool of round 3: 9 numbers". Items of
    earlier rounds came from their own pools. */
 var poolTxt=(d.pool_used_n>0)
-?('pool of round '+d.pool_used_round+': '+d.pool_used_n+' numbers, largest \u03a3 Z*.'):'';
+?('pool of round '+d.pool_used_round+': '+d.pool_used_n+' numbers, largest \u03a3R.'):'';
 var note=rankAbs?absRankNote(false,lo):'';
 document.getElementById('resSub').textContent=poolTxt&&note?poolTxt+' '+note:(poolTxt||note);}
 /* Items and scoring numbers: the same rows, one renderer. `opt` is set
    for the scoring — the Item column becomes the running sum \u03a3 (the number
    stands in Numbers / Bonus), a green # marks a pool member, and a row whose
-   pass is still open shows Z* as a dash with Z dimmed. */
+   pass is still open shows R as a dash with Z dimmed. */
 /* Copy button cell (last column of every table). The page is served over plain
    http, where navigator.clipboard is undefined, so the textarea + execCommand
    path is the one that actually runs; the async API is used when present. */
@@ -1538,31 +1573,30 @@ function done(){b.textContent='\u2713';setTimeout(function(){b.textContent='\u29
 function old(){var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';
 document.body.appendChild(a);a.select();try{document.execCommand('copy');done();}catch(e){}document.body.removeChild(a);}
 if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old();}
-function sumTip(){return '\u221an \u00b7 Z* over the passes: Z* formed from each channel\u2019s own signed sum \u00f7 \u221an, so sign flips cancel. The pool is the numbers with the largest value. Click to sort: \u25be larger, \u25b4 smaller. A green # marks a pool member.';}
-function zTip(){return (SCM?'Latest Z* of this number':'This item\u2019s Z*')
-+', sorted: \u25be larger, \u25b4 smaller. '
-+'Z* = \u221a of the weighted channels squared, z\u0394 and Sync with their sign (always \u2265 0), as the formula at the top of the page shows with the weights in force. No block \u03c3 yet gives 0. Click to sort.';}
+function sumTip(){return 'Sum of R over this number\u2019s measurements. The pool is the numbers with the largest sum per \u221an. Click to sort: \u25be larger, \u25b4 smaller. A green # marks a pool member.';}
+function zTip(){return (SCM?'R of this number\u2019s latest measurement':'R of this single measurement')
++', sorted: \u25be larger, \u25b4 smaller. High = unusual, higher still the more cameras deviate the same way. 0 = ordinary, below 0 = more ordinary than chance or cameras contradicting. A dash until its block is centred. Click to sort.';}
 function renderRunTable(headId,bodyId,res,isEuro,d,st,opt){
 document.getElementById(headId).innerHTML=
-'<tr><th>#</th>'+(opt?'<th style="cursor:pointer" title="'+sumTip()+'" onclick="sortBy(\'sum\')">\u03a3 Z*'+exArrow('sum')+'</th>':'<th>Item/Round</th>')
-+(st?'<th style="cursor:pointer" title="'+zTip()+'" onclick="sortBy(\'key\')">'+'Z*'+exArrow('key')+'</th>'
+'<tr><th>#</th>'+(opt?'<th style="cursor:pointer" title="'+sumTip()+'" onclick="sortBy(\'sum\')">\u03a3R'+exArrow('sum')+'</th>':'<th>Item/Round</th>')
++(st?'<th style="cursor:pointer" title="'+zTip()+'" onclick="sortBy(\'key\')">'+'R'+exArrow('key')+'</th>'
 +'<th style="cursor:pointer" title="block-centred combined z. Click to sort the 50" onclick="sortBy(\'z_ctr\')">'+'Z'+exArrow('z_ctr')+'</th>'
-/* Disp: the dispersion of the bits inside the window, the cameras together. Enters Z* squared, only when +, when ?kdisp= is above 0. */
-+'<th title="Did the cameras\u2019 ones come in bursts more on this item than on the others, together?\nEach camera cuts its window into pieces of 3200 bits and takes the spread of the ones-count over those pieces. That spread is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the ones-rate wandered inside the window more than usual\nlarge \u2212 = the bits were more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Disp enters Z* squared, only when +. Click to sort." style="cursor:pointer" onclick="sortBy(\'disp\')">'+'Disp'+exArrow('disp')+'</th>'
+/* Disp: the dispersion of the bits inside the window, the cameras together. Enters R, only its + side, when ?kdisp= is above 0. */
++'<th title="Did the cameras\u2019 ones come in bursts more on this item than on the others, together?\nEach camera cuts its window into pieces of 3200 bits and takes the spread of the ones-count over those pieces. That spread is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the ones-rate wandered inside the window more than usual\nlarge \u2212 = the bits were more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, it enters R, only each camera\u2019s + side. Click to sort." style="cursor:pointer" onclick="sortBy(\'disp\')">'+'Disp'+exArrow('disp')+'</th>'
 /* Plain-language tooltip: the operator is the only reader of this cell, and the
    column is worthless if its meaning has to be looked up. English like the rest
    of the page. \\n inside a title
    attribute wraps the tooltip -- same trick the per-row `det` title uses. */
-+'<th title="Did the cameras agree?\nEach camera measures this item on its own. \u0394n is how far apart those values were, in each camera\u2019s own noise, pooled over Z, Mau, Ser, Disp and Byt.\naround 1.0 = ordinary spread, this is what pure chance looks like (\u00b10.1 with 10 cameras)\nbelow 0.8 = the cameras agreed far more closely than chance\nabove 1.2 = the cameras contradicted each other\n\u2014 = not computed yet (block still open) or too few cameras\nWhen its weight at the top is above 0, it enters Z* squared as a z: agreement (below 1) raises Z*, contradiction (above 1) lowers it. Click to sort." style="cursor:pointer" onclick="sortBy(\'nsd\')">'+'\u0394n'+exArrow('nsd')+'</th>'
-/* Ser: the serial order of the bits, the cameras together. Enters Z* squared when ?kser= is above 0. */
-+'<th title="Did the cameras\u2019 bits repeat more on this item than on the others, together?\nEach camera counts how often a bit equals the bit 1, 2, 3 or 4 places before it. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras\u2019 bits repeated more than usual on this item\nlarge \u2212 = they alternated more than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Ser enters Z* squared, either sign. Click to sort." style="cursor:pointer" onclick="sortBy(\'ser\')">'+'Ser'+exArrow('ser')+'</th>'
-/* Mau: Maurer's universal test over this item's window. Enters Z* squared
++'<th title="Did the cameras agree?\nEach camera measures this item on its own. \u0394n is how far apart those values were, in each camera\u2019s own noise, pooled over Z, Mau, Ser, Disp and Byt.\naround 1.0 = ordinary spread, this is what pure chance looks like (\u00b10.1 with 10 cameras)\nbelow 0.8 = the cameras agreed far more closely than chance\nabove 1.2 = the cameras contradicted each other\n\u2014 = not computed yet (block still open) or too few cameras\nDisplay only: agreement enters R through \u03bb, inside each channel. Click to sort." style="cursor:pointer" onclick="sortBy(\'nsd\')">'+'\u0394n'+exArrow('nsd')+'</th>'
+/* Ser: the serial order of the bits, the cameras together. Enters R when ?kser= is above 0. */
++'<th title="Did the cameras\u2019 bits repeat more on this item than on the others, together?\nEach camera counts how often a bit equals the bit 1, 2, 3 or 4 places before it. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras\u2019 bits repeated more than usual on this item\nlarge \u2212 = they alternated more than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, it enters R, either sign. Click to sort." style="cursor:pointer" onclick="sortBy(\'ser\')">'+'Ser'+exArrow('ser')+'</th>'
+/* Mau: Maurer's universal test over this item's window. Enters R
    when ?kmau= is above 0. Its Σ may still pick the pool. */
-+'<th title="Were the camera bits of this item compressible?\nMaurer\u2019s universal test (NIST SP 800-22) over the bits of this item\u2019s own measuring window: how soon each 8-bit pattern comes back. Each camera against its own average, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge \u2212 = patterns came back sooner than usual (less entropy)\nlarge + = patterns came back later than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Mau enters Z* squared, only when \u2212. Click to sort." style="cursor:pointer" onclick="sortBy(\'mau\')">'+'Mau'+exArrow('mau')+'</th>'
-/* Byt: the byte frequencies of this item's window. Enters Z* squared when ?kbyt= is above 0. */
-+'<th title="Were some byte values too frequent in the camera bits of this item?\nEach camera cuts its window into bytes and compares how often each of the 256 values came up with what its share of ones predicts. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the byte values were more uneven than usual on this item\nlarge \u2212 = more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, Byt enters Z* squared, only when +. Click to sort." style="cursor:pointer" onclick="sortBy(\'byt\')">'+'Byt'+exArrow('byt')+'</th>'
-/* Sync: the cameras moving together inside the window. Enters Z* squared when ?ksync= is above 0. */
-+'<th title="Did the cameras move together INSIDE the window of this item?\nEach camera cuts its window into 10 time slots, all starting at the same moment, and takes each slot\u2019s ones-rate against its own window. For every two cameras the slot values are multiplied and summed over the slots. That figure is taken against the block\u2019s own average, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras rose and fell together inside the window more than usual\nlarge \u2212 = they moved against each other more than usual\n\u2014 = block (scoring: pass) still open, or fewer than two cameras sent slots\nWhen its weight at the top is above 0, Sync enters Z* squared: + raises Z*, \u2212 lowers it. Click to sort." style="cursor:pointer" onclick="sortBy(\'sync\')">'+'Sync'+exArrow('sync')+'</th>':'')
++'<th title="Were the camera bits of this item compressible?\nMaurer\u2019s universal test (NIST SP 800-22) over the bits of this item\u2019s own measuring window: how soon each 8-bit pattern comes back. Each camera against its own average, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge \u2212 = patterns came back sooner than usual (less entropy)\nlarge + = patterns came back later than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, it enters R, only each camera\u2019s \u2212 side. Click to sort." style="cursor:pointer" onclick="sortBy(\'mau\')">'+'Mau'+exArrow('mau')+'</th>'
+/* Byt: the byte frequencies of this item's window. Enters R when ?kbyt= is above 0. */
++'<th title="Were some byte values too frequent in the camera bits of this item?\nEach camera cuts its window into bytes and compares how often each of the 256 values came up with what its share of ones predicts. That figure is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the byte values were more uneven than usual on this item\nlarge \u2212 = more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, it enters R, only each camera\u2019s + side. Click to sort." style="cursor:pointer" onclick="sortBy(\'byt\')">'+'Byt'+exArrow('byt')+'</th>'
+/* Sync: the cameras moving together inside the window. Enters R when ?ksync= is above 0. */
++'<th title="Did the cameras move together INSIDE the window of this item?\nEach camera cuts its window into 10 time slots, all starting at the same moment, and takes each slot\u2019s ones-rate against its own window. For every two cameras the slot values are multiplied and summed over the slots. That figure is taken against the block\u2019s own average, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the cameras rose and fell together inside the window more than usual\nlarge \u2212 = they moved against each other more than usual\n\u2014 = block (scoring: pass) still open, or fewer than two cameras sent slots\nWhen its weight at the top is above 0, it enters R: + raises R, \u2212 lowers it. Click to sort." style="cursor:pointer" onclick="sortBy(\'sync\')">'+'Sync'+exArrow('sync')+'</th>':'')
 +'<th>Numbers</th>'
 +(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
 var tb=document.getElementById(bodyId);tb.innerHTML='';
@@ -1575,7 +1609,7 @@ if(isEuro&&r.euro&&r.euro.length)
 for(var j=0;j<r.euro.length;j++)
 estr+='<span class="num euro">'+r.euro[j]+'</span>';
 var z=r.z,kk=(r.key===undefined?(r.z_ctr===undefined?z:r.z_ctr):r.key);
-var zs=(kk===null)?'\u2014':kk.toFixed(3);
+var zs=(kk===null)?'\u2014':kk.toFixed(4);
 var itm=(d.unlimited&&r.round)?(r.run+'/'+r.round):r.run;
 var dim=(opt&&r.key===null)?' style="opacity:.55"':'';
 var inP=opt&&opt.pool[(r.euro&&r.euro.length?'e':'m')+r.run];
@@ -1603,7 +1637,7 @@ var syncTxt=(r.sync===undefined||r.sync===null)?'\u2014':r.sync.toFixed(2);
 var syncCol=(r.sync===undefined||r.sync===null)?'#9aa':(Math.abs(r.sync)>3?'#ffd479':'');
 var det='Z '+zTxt
 +' \u00b7 \u0394n '+nsdTxt+' (k '+(r.k===undefined?'?':r.k)+')';
-if(st)det+='\nZ ^'+(st.z==null?1:st.z).toFixed(2)+' \u00b7 \u0394n \u00d7'+(st.a||0).toFixed(2)
+if(st)det+='\nweights: Z \u00d7'+(st.z==null?1:st.z).toFixed(2)+' \u00b7 \u03bb '+(st.a||0).toFixed(2)
 +' \u00b7 Mau \u00d7'+(st.b||0).toFixed(2)
 +' \u00b7 Ser \u00d7'+(st.e||0).toFixed(2)+' \u00b7 Disp \u00d7'+(st.g||0).toFixed(2)+' \u00b7 Byt \u00d7'+(st.h||0).toFixed(2)
 +' \u00b7 Sync \u00d7'+(st.y||0).toFixed(2);
@@ -1718,7 +1752,7 @@ document.getElementById('resHeadWsig').innerHTML=
 +'<th title="that node\u2019s camera sigma on its previous measurement. A quiet window reads 1,0">was</th>'
 +'<th title="the change to this measurement; the board ranks its size, either direction">jump</th>'
 +'<th title="the jump measured in this session\u2019s own jump-to-jump noise. Below about 3 this is ordinary sampling scatter">\u00d7\u03c3</th>'
-+'<th title="Z* of this measurement. Empty until its block (scoring: its pass) has been centred">Z*</th>'
++'<th title="R of this measurement. Empty until its block (scoring: its pass) has been centred">R</th>'
 +'<th>Numbers</th>'+(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
 var tb=document.getElementById('resBodyWsig');tb.innerHTML='';
 if(ev.length===0){

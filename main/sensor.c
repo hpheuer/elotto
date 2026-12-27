@@ -20,8 +20,9 @@
 #include "stats.h"
 #include "pool.h"
 #include "archive.h"
+#include "scorelog.h"
 
-SessionCfg g_cfg = { .k_z = ZSTAR_KZ_DEFAULT };
+SessionCfg g_cfg = { .k_z = RANK_W_DEFAULT, .lam = RANK_LAM_DEFAULT };
 SessionCtl g_ctl;
 RunStatus  g_run;
 BlockStats g_blocks;
@@ -197,7 +198,7 @@ static bool onset_settle(void)
 
 // Scores each number 1..max_val with exactly ONE node-combined run (÷√k, like
 // Phase 2), sweeping the numbers in random order, then picks the pool_size
-// numbers with the largest Σ Z*. The pool is locked for
+// numbers with the largest ΣR. The pool is locked for
 // the whole pass, so this is where selection confidence matters most.
 //
 // ⚠ Under H₀ the combined z is already N(0,1): its SE is 1.0, not 1/√k.
@@ -293,7 +294,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
         }
         last = n_order ? order[n_order - 1] : 0;
         double zc_ctr[51], nsd[51];
-        int    nsk[51];   /* Δn's degrees of freedom */
+        float  rk[51];    /* R of every number in this pass */
         score_build_keys(zn, smask, scored, max_val, zc_ctr);
         /* Mau, Ser, Disp, Byt and Sync over this pass: the pass is its own
          * centring span. */
@@ -304,7 +305,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             double  bo[51];
             for (int k = 0; k < 51; k++) {
                 maup[k] = serp[k] = dispp[k] = bytp[k] = syncp[k] = nsd[k] = NAN;
-                nsk[k] = 0;
+                rk[k] = NAN;
             }
             for (int k = 1; k <= max_val; k++)
                 if (scored[k]) { idx[nb] = k; bm[nb] = smask[k]; nb++; }
@@ -320,35 +321,27 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
                                               &sg[0][0], &bn[0][0] };
             int bdf[51];
             node_span_agree(cols, idx, bm, nb, bo, bdf);
-            for (int t = 0; t < nb; t++) { nsd[idx[t]] = bo[t]; nsk[idx[t]] = bdf[t]; }
+            for (int t = 0; t < nb; t++) { nsd[idx[t]] = bo[t]; }
             for (int t = 0; t < nb; t++) bo[t] = (double)sy[idx[t]];
             sync_scale(bo, nb);
             for (int t = 0; t < nb; t++) syncp[idx[t]] = bo[t];
+            float ro[51];
+            rank_span(cols, sy, idx, bm, nb, ro);
+            for (int t = 0; t < nb; t++) rk[idx[t]] = ro[t];
         }
         for (int k = 1; k <= max_val; k++) {
             if (!scored[k]) continue;
             ScoreItem *row = score_row(euro_pool, k);
-            double sz  = g_pool.score_sig_z;
-            double key = zstar_of(zc_ctr[k], sz, nsd[k], nsk[k], maup[k],
-                                  serp[k], dispp[k], bytp[k], syncp[k]);
-            /* This pass's value per Z* channel, summed with its sign. A
-             * missing one adds nothing. */
-            const double cv[SC_N] = {
-                (sz > 0.0 && isfinite(zc_ctr[k])) ? zc_ctr[k] / sz : NAN,
-                dn_z(nsd[k], nsk[k]),
-                maup[k], serp[k], dispp[k], bytp[k], syncp[k] };
-            for (int c = 0; c < SC_N; c++)
-                if (isfinite(cv[c])) { A->ch[c][k] += cv[c]; A->nch[c][k]++; }
-            A->n[k]++;
-            {
-                #define SUMN(c) (A->nch[c][k] ? A->ch[c][k] / sqrt((double)A->nch[c][k]) : NAN)
-                double ks = A->nch[SC_ZS][k]
-                    ? zstar_combine(SUMN(SC_ZS), SUMN(SC_ZD), SUMN(SC_MAU), SUMN(SC_SER),
-                                    SUMN(SC_DISP), SUMN(SC_BYT), SUMN(SC_SYNC))
-                    : 0.0;
-                #undef SUMN
-                A->key[k] = ks * sqrt((double)A->n[k]);
-            }
+            /* Each measurement counts with its own R; ΣR picks the pool. */
+            if (isfinite(rk[k])) { A->sum[k] += (double)rk[k]; A->n[k]++; }
+            ScoreMeas M = {
+                .key = rk[k], .z_ctr = (float)zc_ctr[k], .round = (uint16_t)g_run.round,
+                .pass = (uint16_t)g_run.scoring_pass, .num = (uint8_t)k,
+                .euro = euro_pool, .k = (uint8_t)__builtin_popcount(smask[k]),
+                .disp = scorelog_c(dispp[k]), .nsd = scorelog_c(nsd[k]),
+                .ser = scorelog_c(serp[k]), .mau = scorelog_c(maup[k]),
+                .byt = scorelog_c(bytp[k]), .sync = scorelog_c(syncp[k]) };
+            scorelog_add(&M);
             if (!row) continue;
             /* The pass closed: centred values, as center_block() writes an
              * item's. */
@@ -359,11 +352,11 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             run_ser_set(&row->r, serp[k]);
             run_byt_set(&row->r, bytp[k]);
             run_sync_set(&row->r, syncp[k]);
-            row->key       = (float)key;
-            row->sum       = (float)A->key[k];
+            row->key       = rk[k];
+            row->sum       = (float)A->sum[k];
             /* Saturate: continuous scoring (accumulate) runs far past 255
              * passes, and a wrap would read as "0 closed passes". */
-            if (row->sum_n < 255) row->sum_n++;
+            if (isfinite(rk[k]) && row->sum_n < 255) row->sum_n++;
             if (row->passes < 255) row->passes++;
         }
         closed++;
@@ -558,7 +551,7 @@ static void score_one_run(bool *ok, float znode[MAX_NODES],
         r->k         = (uint8_t)k;
         r->have_mask = (k > 0) ? m.mask : 0;
         r->round     = (uint16_t)g_run.round;
-        r->z_score   = (k > 0) ? m.z : 0.0;
+        r->z_score   = (k > 0) ? (float)m.z : 0.0f;
         r->z_ctr     = (k > 0) ? (float)m.z  : 0.0f;
         r->disp      = NAN;   /* set when the pass closes */
         run_ser_set(r, NAN);  /* set when the pass closes */
@@ -1205,6 +1198,7 @@ static void session_reset(void)
     g_ctl.state           = ELOTTO_RUNNING;
     g_run.items_done      = 0;
     archive_session_begin();
+    scorelog_session_begin();
     nodes_session_begin();
     s_limit_end = false;
     // unlimited / runs_cap / scoring_passes are session parameters from /start and are NOT reset
@@ -1458,7 +1452,7 @@ static void item_measure(const Session *s, int j, int main_combos)
 
     /* ⛔ NO mid-round block boundary. A round is one block, so
      * every block of a session holds the same item count and Z/σ
-     * compares. The Z* factors are not bounded by (n-1)/√n. */
+     * compares. R itself has no such bound. */
 
     /* Uncapped and unrepeated within the round, so slot i IS this
      * round's combination i. */
@@ -1529,8 +1523,9 @@ static void item_measure(const Session *s, int j, int main_combos)
     r->sync_c = RUN_SYNC_NONE;  /* Sync, likewise */
     r->disp = NAN;  /* Disp, likewise */
     r->mau = NAN;   /* Mau, filled by center_block() */
+    r->key = NAN;   /* R, likewise */
     if (k > 0) {
-        r->z_score = z;
+        r->z_score = (float)z;
         /* Provisional: the block's node means are not known until it
          * closes, so the live ranking uses the uncentred value and
          * center_block() replaces it a few minutes later. */
@@ -1542,7 +1537,7 @@ static void item_measure(const Session *s, int j, int main_combos)
     } else {
         /* VOID: incomplete combine. Archived with k=0, never enters
          * ranking, pass mean/σ, or block σ. */
-        r->z_score = 0.0;
+        r->z_score = 0.0f;
         r->z_ctr   = 0.0f;
         r->node_sd = NAN;
     }

@@ -20,6 +20,7 @@
 #include "camera.h"
 #include "elotto_ota.h"
 #include "web.h"
+#include "scorelog.h"
 #include "eth.h"
 
 static const char *TAG = "WEB";
@@ -81,7 +82,7 @@ static int emit_row(char *buf, int cap, const RunResult *r, double key,
     else
         snprintf(syn, sizeof(syn), "null");
     char ks[16];
-    if (isfinite(key)) snprintf(ks, sizeof(ks), "%.4f", key);
+    if (isfinite(key)) snprintf(ks, sizeof(ks), "%.6f", key);
     else               snprintf(ks, sizeof(ks), "null");
     char nums[40], eu[16];
     int  pn = 0, pe = 0;
@@ -236,9 +237,8 @@ esp_err_t status_handler(httpd_req_t *req)
          * pass_n_valid and no pass statistic sees it. */
         "\"pass_n_excl\":%d,\"pass_n_open\":%d,"
         "\"v_eff\":%.4f,\"flush_timeouts\":%lu,"
-        /* Z* channel weights of this session (zstar_of(): √ of the weighted
-         * channels squared, Z divided by the item's BLOCK σ). */
-        "\"k_dn\":%.3f,\"k_mau\":%.3f,\"k_ser\":%.3f,\"k_disp\":%.3f,\"k_byt\":%.3f,\"k_sync\":%.3f,"
+        /* λ and the channel weights of R this session ran on (rank_span()). */
+        "\"lam\":%.3f,\"k_mau\":%.3f,\"k_ser\":%.3f,\"k_disp\":%.3f,\"k_byt\":%.3f,\"k_sync\":%.3f,"
         "\"k_z\":%.3f,\"pool_fix\":%d,"
         "\"loop_sigma\":%.4f,"
         "\"pair_r\":%.4f,\"pair_n\":%d,"
@@ -292,7 +292,7 @@ esp_err_t status_handler(httpd_req_t *req)
         g_arch.pass_stouffer, g_arch.pass_n_valid, g_arch.pass_n_void,
         g_arch.pass_n_excl, g_arch.pass_n_open,
         g_blocks.v_eff, (unsigned long)g_net.flush_timeouts,
-        g_cfg.k_dn, g_cfg.k_mau, g_cfg.k_ser, g_cfg.k_disp, g_cfg.k_byt,
+        g_cfg.lam, g_cfg.k_mau, g_cfg.k_ser, g_cfg.k_disp, g_cfg.k_byt,
         g_cfg.k_sync, g_cfg.k_z, g_cfg.pool_fix,
         g_blocks.loop_sigma,
         g_blocks.pair_r_max, g_blocks.pair_n,
@@ -449,7 +449,7 @@ esp_err_t status_handler(httpd_req_t *req)
         }
     buf_append(buf, sizeof(buf), &pos, "],");
 
-    // Largest / smallest Z*, fallback until /extremes lands.
+    // Largest R, fallback until /extremes lands.
     // Updated after EVERY measured item.
     bool euro = (g_cfg.mode == MODE_EUROJACKPOT);
 
@@ -516,7 +516,7 @@ esp_err_t status_handler(httpd_req_t *req)
             "\"prev\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,",
             i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             e->prev, e->jump, (long long)e->t_ms);
-        /* Z* of the measurement; null until known (see WsigEvent). */
+        /* R of the measurement; null until known (see WsigEvent). */
         if (isfinite(e->key)) buf_append(buf, sizeof(buf), &pos, "\"key\":%.4f,\"nums\":[", (double)e->key);
         else                  buf_append(buf, sizeof(buf), &pos, "\"key\":null,\"nums\":[");
         bool f1 = true;
@@ -649,7 +649,7 @@ esp_err_t loops_handler(httpd_req_t *req)
  * while the results table is on screen. Live: results_extremes() ranks every
  * row held on each call. ?sort=key|z|disp|nsd|ser|mau|byt|sync&dir=high|low picks the
  * column (the Top-10 sends the header the operator clicked); without ?sort= it
- * is largest Z*, the compaction rule (Save). `held` = rows that carry
+ * is largest R, the compaction rule (Save). `held` = rows that carry
  * a value in that column. The scratch lives in PSRAM; on a shortfall it
  * answers an empty set rather than a fault. */
 #define EXTREMES_MAX 10   /* the Top-10: the master picks the ten, so the
@@ -680,7 +680,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
         elotto_chunk_buf(req, sb, sl, sizeof(sb));
         for (int k = 1; k <= mv; k++) {
             if (k > 1) elotto_chunk(req, ",", 1);
-            /* Σ Z* and the passes that added to it; null/0 = nothing added. */
+            /* ΣR and the passes that added to it; null/0 = nothing added. */
             if (S.cnt[k] == 0)
                 sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":null,\"k\":0}", k);
             else
@@ -725,7 +725,7 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
         jnum(ser, sizeof(ser), "%.2f", e->ser);
         jnum(mau, sizeof(mau), "%.2f", e->mau);
         jnum(byt, sizeof(byt), "%.2f", e->byt);
-        jnum(key, sizeof(key), "%.4f", e->key);
+        jnum(key, sizeof(key), "%.6f", e->key);
         char nums[32] = "", euro[12] = "";
         int np = 0, ep = 0;
         for (int m = 0; m < 6; m++)
@@ -803,6 +803,65 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
     return elotto_chunk_end(req);
 }
 
+/* ?meas=1: the single measurements of the number scoring, ranked on their own R
+ * — the largest `n` (≤ SCORELOG_TOP) first, at any time. ?meas=1&from=<i>:
+ * every one held, in pages of FULL_PAGE in log order (unsorted), for Save; 409
+ * while a session runs. `total` counts every ranked measurement, `held` those
+ * still in the log (the best SCORELOG_MAX). */
+static esp_err_t extremes_meas(httpd_req_t *req, int want, int from)
+{
+    static ScoreMeas mb[SCORELOG_TOP];   /* httpd serialises handlers */
+    static char      pg[4096];
+    int total = 0, held = 0;
+    bool page = from >= 0;
+    if (page && g_ctl.state == ELOTTO_RUNNING) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "session running - the scoring log is served once it is over");
+        return ESP_OK;
+    }
+    int n = scorelog_top(mb, want, &total, &held);
+    int next = 0;
+    if (page) {
+        if (from > held) from = held;
+        next = from + FULL_PAGE < held ? from + FULL_PAGE : held;
+    }
+    int pos = snprintf(pg, sizeof(pg), "{\"total\":%d,\"held\":%d,\"next\":%d,\"rows\":[",
+                       total, held, next);
+    bool first = true;
+    for (int at = page ? from : 0; ; at += n) {
+        if (page) {
+            int m = next - at < SCORELOG_TOP ? next - at : SCORELOG_TOP;
+            n = m > 0 ? scorelog_rows(at, mb, m) : 0;
+        }
+        for (int i = 0; i < n; i++) {
+            const ScoreMeas *s = &mb[i];
+            #define MEAS_ROW_MAX 256
+            if (pos > (int)sizeof(pg) - MEAS_ROW_MAX - 3) {
+                elotto_chunk(req, pg, pos);
+                pos = 0;
+            }
+            char c[6][12];
+            const int16_t v[6] = { s->disp, s->nsd, s->ser, s->mau, s->byt, s->sync };
+            for (int q = 0; q < 6; q++) jnum(c[q], sizeof(c[q]), "%.2f", scorelog_v(v[q]));
+            char z[16];
+            jnum(z, sizeof(z), "%.4f", s->z_ctr);
+            int rl = snprintf(pg + pos, MEAS_ROW_MAX,
+                "%s{\"round\":%u,\"pass\":%u,\"num\":%u,\"euro\":%u,\"k\":%u,\"key\":%.6f,"
+                "\"z_ctr\":%s,\"disp\":%s,\"nsd\":%s,\"ser\":%s,\"mau\":%s,\"byt\":%s,\"sync\":%s}",
+                first ? "" : ",", s->round, s->pass, s->num, s->euro, s->k, (double)s->key,
+                z, c[0], c[1], c[2], c[3], c[4], c[5]);
+            pos += rl < MEAS_ROW_MAX ? rl : MEAS_ROW_MAX - 1;
+            #undef MEAS_ROW_MAX
+            first = false;
+        }
+        if (!page || n == 0) break;
+    }
+    pos += snprintf(pg + pos, sizeof(pg) - (size_t)pos, "]}");
+    elotto_chunk(req, pg, pos);
+    return elotto_chunk_end(req);
+}
+
 esp_err_t extremes_handler(httpd_req_t *req)
 {
     static RunResult *ex;   /* httpd serialises handlers, so one shared buffer */
@@ -861,8 +920,22 @@ esp_err_t extremes_handler(httpd_req_t *req)
         if (end == v || *end || nv < 1 || nv > PASS_KEEP_EXTREME) goto bad;
         want = (int)nv;
     }
+    int  qm = QPARAM("meas");
+    if (qm < 0) goto bad;
+    if (qm > 0 && v[0] == '1') {
+        int  from = -1;
+        int  qfr  = QPARAM("from");
+        if (qfr < 0) goto bad;
+        if (qfr > 0) {
+            char *end;
+            long fv = strtol(v, &end, 10);
+            if (end == v || *end || fv < 0 || fv > SCORELOG_MAX) goto bad;
+            from = (int)fv;
+        }
+        return extremes_meas(req, want < SCORELOG_TOP ? want : SCORELOG_TOP, from);
+    }
     /* ?sort=<column name>&dir=high|low — the column the set is chosen on.
-     * Absent = largest Z* (-1). dir= belongs to sort= (absent = high);
+     * Absent = largest R (-1). dir= belongs to sort= (absent = high);
      * an unknown or truncated value, or dir= without sort=, answers 400. */
     int  sort_ch  = -1;
     bool sort_low = false;
@@ -912,7 +985,7 @@ esp_err_t extremes_handler(httpd_req_t *req)
     int  n = results_extremes(ex, want, sort_ch, sort_low, &held, &sc, &low);
     bool euro = (g_cfg.mode == MODE_EUROJACKPOT);
 
-    char buf[256];
+    char buf[448];
     int len = snprintf(buf, sizeof(buf),
                        "{\"n\":%d,\"held\":%d,\"crit\":\"%s\",\"dir\":\"%s\",\"extremes\":[",
                        n, held, SCORE_SUM_NAME[sc], low ? "low" : "high");
@@ -929,7 +1002,7 @@ bad:
     httpd_resp_set_status(req, "400 Bad Request");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "n=1.." EL_STR(PASS_KEEP_EXTREME)
-                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, full=1[&from=]");
+                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, meas=1[&from=], full=1[&from=]");
     return ESP_OK;
 }
 

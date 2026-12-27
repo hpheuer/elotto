@@ -3,7 +3,7 @@
 const {spawn} = require('child_process'), fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
 const HOST = process.argv[2], NODES = Number(process.argv[3]);
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const CHANNELS = 'kmau=1&kser=1&kdisp=1&kbyt=1&ksync=1&kdn=0.5';
+const CHANNELS = 'kmau=1&kser=1&kdisp=1&kbyt=1&ksync=1&kz=1&lam=0.5';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const status = async () => (await fetch(HOST + '/status')).json();
@@ -102,7 +102,7 @@ async function test() {
     await until(() => files().length, 25000);
     await sleep(600);                        // a second download would be a fault
     const names = files().length === 1 && zipNames(path.join(saved, files()[0]));
-    check(name, names && names.length === count && names.some(f => /sums/.test(f)) === (count === 4),
+    check(name, names && names.length === count && names.some(f => /sums/.test(f)) === (count === 5),
           files().concat(names || 'not one valid ZIP').join(' '));
   };
 
@@ -142,7 +142,7 @@ async function test() {
   await session('mode=1&run=0.5&srun=0.2&gap=0&maxruns=10&passes=1&cal=0&' + CHANNELS, 6);
   await tab.open('/');
   await until(async () => (await tables()).some(n => n >= 5));
-  await save('Save with a scoring: a ZIP of four files', 4);
+  await save('Save with a scoring: a ZIP of five files', 5);
   check('no script errors on /', !tab.errors.length, tab.errors.slice(0, 4));
 
   tab.errors.length = 0;

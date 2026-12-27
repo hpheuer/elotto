@@ -16,18 +16,19 @@ API default) are in the root `CLAUDE.md` under **UI**.
   session-relative; the scoring has its own round-relative row.
 - **Top-10** — `GET /extremes?sort=key|z|disp|nsd|ser|mau|byt|sync&dir=high|low`, `?n=1..1000` (default 10):
   the held rows best on that column and direction, chosen on the master. ⚠ **Held rows** are the
-  compaction archive (the 1000 largest Z\*) plus the open round, so while the session runs
+  compaction archive (the 1000 largest R) plus the open round, so while the session runs
   another column's extremes are those of that archive, not of the session; after the session the
-  set is every ranked pass item (the full table). Without `?sort=` the set is the largest Z\*.
-  ⚠ `/status` `top` is not this list: it holds only the `TOP_N` 5 rows with the largest Z\*, and the page
+  set is every ranked pass item (the full table). Without `?sort=` the set is the largest R.
+  ⚠ `/status` `top` is not this list: it holds only the `TOP_N` 5 rows with the largest R, and the page
   shows them until the first `/extremes` reply.
   `dir=` without `sort=`, an unknown value and a truncated value or query (> 95
   characters) answer **400**. A row without a value in the sorted column is not listed. The sort
   never changes the compaction archive or the pool.
-- **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to four files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
-  the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's Σ Z\* for every
+- **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to five files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
+  the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's ΣR for every
   scoring still in RAM), `elotto_params_….txt` (the parameters that ran, both windows, the formula
-  with its weights) and `elotto_jumps_….csv` (`/extremes?jumps=1`, the whole jump board). The pass
+  with its weights) , `elotto_scoremeas<n>_….csv` (`/extremes?meas=1`, every single scoring measurement ranked on R; the best 100 while running)
+  and `elotto_jumps_….csv` (`/extremes?jumps=1`, the whole jump board). The pass
   items once the session is over: `elotto_all<n>_…`, every ranked pass item plus the quarantined ones, from
   `/extremes?full=1&from=<i>` in pages of 2000 index slots (`span`, `next`); if it
   cannot be had the held extremes are written instead. While the session runs `full=1` answers
@@ -39,7 +40,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
   ⚠ In **scoring-only mode** (`maxruns=0`) the first file is built client-side from the sums — the
   numbers ranked by the selected criterion (`elotto_scored_<crit>_<dir>_…`).
   ⚠ `Passes` is the passes closed into the sum, continuous scoring included; after an abort
-  mid-pass `Round` is one more. The per-number count `nZ*` saturates at 255.
+  mid-pass `Round` is one more. The per-number count `nR` saturates at 255.
 - **Camera-sigma jump board**: the largest changes in a node's own camera noise from its previous
   measurement to this one, session-wide (`WSIG_KEEP_N` 100 rows, PSRAM; `/status` `wsig` carries
   the first ten). Only a node that was in that item's combine enters it; every node's jump still
@@ -66,7 +67,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
    — the field moves only the pass, which at 20 scoring passes is under 1 % of a Eurojackpot
   round.
 - **The start form remembers its last values** (NVS, survives reboot and OTA); only the web UI
-  sends `confirm=1`. A curl start that omits `kdn` / `kmau` / `kser` / `kdisp` / `kbyt` / `ksync` runs at 0
+  sends `confirm=1`. A curl start that omits `lam` or a channel weight runs at the default (0,5 / 1)
   and does not overwrite the stored form weights; one without `gappct` leaves the stored
   Gap (%) alone. Mode is not remembered — it is which button was
   pressed.

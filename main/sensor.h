@@ -18,14 +18,14 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define NUM_RUNS      1400
 #define TOP_N            5
 /* ── Round-boundary compaction  ──────────────────────────────────────
- * Unlimited rounds keep the 1000 RANKED items with the largest Z* (the key
+ * Unlimited rounds keep the 1000 RANKED items with the largest R (the key
  * the pool was picked on, rank_order() in archive.c). Quarantined rows are not kept: nothing reads them once their
  * block is closed. Everything else merges into pass moments; the ranked rows among it are
  * first copied to the full table (FULL_MAX). Every session is rounds, so every round
  * boundary calls pass_compact() (no-op while n ≤ 1000). */
 #define PASS_KEEP_EXTREME 1000
 /* The full table: every ranked row compaction merges is first copied here
- * (PSRAM, 48 B a row plus its Z*), so after the session the Top-10 and Save
+ * (PSRAM, 48 B a row, its R in it), so after the session the Top-10 and Save
  * choose from EVERY pass item measured, not from the 1000 survivors.
  * 250000 rows is ~13 MB, allocated in ten pieces; 72 h at the fastest legal
  * parameters is ~190000. Pieces that cannot be had shorten the table, and
@@ -107,8 +107,8 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * point underneath a centring and leaves n untouched.
  *
  * Why: Z' = z_ctr/σ is at most (n-1)/√n with n the block's item count, so a
- * round of one block keeps that part comparable across rounds. The Z*
- * factors are not bounded by it. ⚠ The last round is cut short by Abort. */
+ * round of one block keeps the column comparable across rounds. R is not
+ * bounded by it (leave-one-out). ⚠ The last round is cut short by Abort. */
 /* Per-run window (one continuous window per item) and the
  * intentional blank after it. Both are session parameters on /start (?run= &
  * ?gap=). Gap defaults to 40 % of the
@@ -266,13 +266,14 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
  * of 3 would keep a loud node in the combine as soon as only three are left. A bad arm in the combine costs more
  * than a small k does. */
 #define NODE_SOFT_MIN_COMBINE  1     // never soft-exclude below this many live nodes
-/* Z* channel weights, each independently 0..1. 0 leaves that channel out.
- * ?kdn= Δn, ?kmau= Mau, ?kser= Ser, ?kdisp= Disp, ?kbyt= Byt, ?ksync= Sync.
- * Omitted → 0, so Z* = |z_ctr| / block σ. The form stores them only on
+/* Weights of the channels in R, each independently 0..1. 0 leaves that channel out.
+ * ?kz= Z, ?kmau= Mau, ?kser= Ser, ?kdisp= Disp, ?kbyt= Byt, ?ksync= Sync.
+ * All of them 0 is refused: nothing would rank. The form stores them only on
  * confirm=1; /status names the ones that ran. */
-#define ZSTAR_W_DEFAULT      0.0
-/* ?kz= is the weight of Z/σ_z, 0..1, default 1. */
-#define ZSTAR_KZ_DEFAULT     1.0
+#define RANK_W_DEFAULT       1.0
+/* ?lam= λ, 0..1: how much the agreement of the nodes counts against the
+ * strength of each node on its own (rank_span()). */
+#define RANK_LAM_DEFAULT     0.5
 
 /* Stringify, so the HTML/JS copies of the numbers above are the SAME token the
  * C code compiles. Two levels are required: the inner one would otherwise
@@ -303,11 +304,11 @@ typedef struct {
      * block, Stouffer over the combined nodes, then divided by the block's own
      * σ of that combine — unit variance within the block, read against 0.
      * − = the bits repeated sooner (more compressible) than in the rest of the
-     * block. Enters Z* through ?kmau=, only when − (squared). Its scoring SUM may still pick the pool on its own.
+     * block. Enters R through ?kmau=, only its − side, per node.
      * NaN until the block (scoring: the pass) is centred, or no node reported.
      * Sits here to fill the padding before z_score. */
     float      mau;
-    double     z_score;   // RAW combined Stouffer z (Σz_i/√k) — never rewritten
+    float      z_score;   // RAW combined Stouffer z (Σz_i/√k) — never rewritten
     /* BLOCK-CENTRED combine: Σ(z_i − m_i,block)/√k over the same nodes that
      * entered z_score, where m_i,block is node i's own mean over this block.
      * This is what the ranking and pass mean/σ run on.
@@ -318,6 +319,12 @@ typedef struct {
      * z_score stays raw and untouched, so the uncentred view survives beside
      * it. Provisional (= z_score) until the block closes. */
     float      z_ctr;
+    /* R, the ranking key: rank_span() over the item's block, from the
+     * per-node archives, written by center_block() and final once the block is
+     * closed. The per-node values are gone after compaction, so it cannot be
+     * rebuilt from the row. NaN = not ranked yet, or never. A scoring row
+     * carries its key in ScoreItem instead. */
+    float      key;
     uint16_t   block;      // which block this item was measured in (v3)
     /* Which ROUND measured it, 1-based. The pool is re-scored every round, so `index` enumerates a
      * DIFFERENT combination space per round — the pair (round, index) is the
@@ -332,16 +339,15 @@ typedef struct {
      * bit-for-bit alias of z_ctr and its per-node archive a copy of the
      * per-node z. Nothing was lost.
      * ⚠ `raw_sigma` in /diag is a DIFFERENT number: the per-mini-run sigma of
-     * one node's stream. rank_key() divides by the item's BLOCK σ,
-     * s_bsig[block].sig_p, never by raw_sigma. */
+     * one node's stream. */
     /* DISPERSION of the bits this item was measured from (Disp), built like
      * Mau: per node the camera's per-mini-run σ over its window (,wsig= on the
      * wire, the master's own win_sigma), centred on that node's mean over the
      * block, Stouffer over the combined nodes, then divided by the block's own
      * σ of that combine — unit variance within the block, read against 0.
      * + = the cameras' ones came in bursts more on this item than on the rest
-     * of the block, together; − = more evenly. Enters Z* through ?kdisp=, only
-     * when + (squared).
+     * of the block, together; − = more evenly. Enters R through ?kdisp=, only
+     * its + side, per node.
      * NaN until the block (scoring: the pass) is centred, or no node reported. */
     float      disp;
     /* NODE AGREEMENT on this item, POOLED over Z, Mau, Ser, Disp and Byt
@@ -354,20 +360,17 @@ typedef struct {
      * Why standardise per node before comparing: the per-node LSB σ is NOT 1
      * and differs between nodes, so the raw spread of z_i would
      * mostly measure which nodes happened to contribute. After the division the
-     * null is ≈ 1 for independent nodes whatever their scale, which is the same
-     * bargain rank_key() makes with the block σ.
+     * null is ≈ 1 for independent nodes whatever their scale.
      *
      * The mean the spread is taken around IS the combined z: Σz_i/√k = √k·mean,
-     * so "deviation from the combined Z*" and "deviation from each other" are
+     * so "deviation from the combined R" and "deviation from each other" are
      * the same number here.
      *
      * ⚠ It is a per-BLOCK quantity like z_ctr: provisional (NaN) until the
      * block has been centred, recomputed by center_block() every time.
      * ⚠ NaN when fewer than two nodes have a usable block σ — k < 2, or a node
      * with fewer than 2 runs in the block. It is never 0 for "unknown".
-     * Enters Z* through ?kdn= as z_Δ (dn_z(): (k−1)·Δn² against χ² with k−1
-     * degrees of freedom), squared with its sign: agreement (z_Δ > 0) adds,
-     * contradiction (z_Δ < 0) subtracts; missing adds nothing. */
+     * Display only: it does not enter R. */
     float      node_sd;
     /* SERIAL ORDER of the bits this item was measured from (Ser), built like
      * Mau: per node the Stouffer z of its window's lag-1..4 bit agreement
@@ -375,8 +378,8 @@ typedef struct {
      * node's mean over the block, Stouffer over the combined nodes, then
      * divided by the block's own σ of that combine — unit variance within the
      * block, read against 0. + = the cameras' bits repeated more on this item
-     * than on the rest of the block, together. Enters Z* through ?kser=, by
-     * its magnitude.
+     * than on the rest of the block, together. Enters R through ?kser=,
+     * either sign.
      * NaN until the block (scoring: the pass) is centred, or no node reported.
      * Stored as ser_m (thousandths, ±32) so the row stays 48 bytes; read and
      * written through run_ser() / run_ser_set(). */
@@ -387,8 +390,8 @@ typedef struct {
      * centred on that node's mean over the block, Stouffer over the combined
      * nodes, then divided by the block's own σ of that combine — unit
      * variance, read against 0. + = the cameras' byte values were more
-     * uneven on this item than on the rest of the block, together. Enters Z*
-     * through ?kbyt=, only when + (squared). NaN as for Ser; stored as byt_m,
+     * uneven on this item than on the rest of the block, together. Enters R
+     * through ?kbyt=, only its + side, per node. NaN as for Ser; stored as byt_m,
      * run_byt() / run_byt_set(). */
     int16_t    byt_m;
     /* SYNCHRONY of the cameras INSIDE this item's window (Sync): every node
@@ -399,8 +402,8 @@ typedef struct {
      * block's own σ of it — unit variance, read against 0. + = the cameras'
      * ones-rate moved together inside the window more on this item than on
      * the rest of the block. A slot z is against its window's own bias, so
-     * neither Z nor a node offset is in it. Enters Z* through ?ksync=,
-     * squared with its sign: moving together adds, against each other subtracts. A scoring row is built the
+     * neither Z nor a node offset is in it. Enters R through ?ksync=
+     * with its sign: moving together adds, against each other subtracts. A scoring row is built the
      * same way over its pass. NaN until the block (scoring: the pass) is
      * centred, and when fewer than two nodes sent slots.
      * Stored as sync_c above (hundredths, ±327) so the row stays 48 bytes;
@@ -529,7 +532,7 @@ typedef struct {
 } LoopStat;
 
 /* The table columns, for the Top-10 sort (/extremes?sort=, by name). The pool
- * and the compaction rank on SUM_KEY (Z*) only. */
+ * and the compaction rank on SUM_KEY (R) only. */
 typedef enum { SUM_KEY = 0, SUM_Z, SUM_DISP, SUM_NSD, SUM_SER, SUM_MAU, SUM_BYT, SUM_SYNC,
                SCORE_SUM_N } ScoreSum;
 
@@ -555,17 +558,16 @@ typedef struct {
     bool             unlimited;        // rounds repeat until Abort / results full
     int              runs_cap;         // measurement runs a round may spend
     int              scoring_passes;      // ?passes=, a session parameter written by /start
-    /* ── Z* channel weights ────────────────────────────────────────
-     * Each 0..1, independent. 0 leaves that channel out, so these five at 0
-     * with k_z = 1 is Z* = |z_ctr|/σ. They rank; they do not test.
-     * pass_mean/pass_sigma/pass_chi2 stay on z alone. */
-    double           k_dn;                // ?kdn=  weight of z_Δ (agreement)
+    /* ── R: channel weights and λ ───────────────────────────────────
+     * Each 0..1, independent; 0 leaves that channel out. They rank; they do
+     * not test. pass_mean/pass_sigma/pass_chi2 stay on z alone. */
+    double           lam;                 // ?lam=  weight of node agreement (λ)
     double           k_mau;               // ?kmau= weight of Mau
     double           k_ser;               // ?kser= weight of Ser
     double           k_byt;               // ?kbyt= weight of Byt
     double           k_sync;              // ?ksync= weight of Sync
     double           k_disp;              // ?kdisp= weight of Disp
-    double           k_z;                 // ?kz=   weight of Z/σ_z
+    double           k_z;                 // ?kz=   weight of Z
     int              pool_fix;            // ?fix=  numbers in every combination, 0 = off
     bool             fake_pool;           // TEST ?fakepool=1: no scoring, random pool
     /* Two windows: the pass (?run=) and the number scoring (?srun=, omitted =

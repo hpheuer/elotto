@@ -41,7 +41,7 @@ static void prefs_save(void)
     nvs_set_u16(h, "maxruns", mx);
     nvs_set_u8(h,  "passes", (uint8_t)g_cfg.scoring_passes);
     /* The old "wpre" blob is left unread. These replace it. */
-    nvs_set_u8(h,  "kdn",   pref_w100(g_cfg.k_dn));
+    nvs_set_u8(h,  "lam",   pref_w100(g_cfg.lam));
     nvs_set_u8(h,  "kmau",  pref_w100(g_cfg.k_mau));
     nvs_set_u8(h,  "kser",  pref_w100(g_cfg.k_ser));
     nvs_set_u8(h,  "kdisp", pref_w100(g_cfg.k_disp));
@@ -60,7 +60,7 @@ void prefs_send(httpd_req_t *req)
     if (nvs_open(PREF_NS, NVS_READONLY, &h) != ESP_OK) return;
     uint16_t run10 = 0, srun10 = 0, maxruns = 0;
     uint8_t passes = 0;
-    uint8_t kdn = 0xff, kmau = 0xff, kser = 0xff, kdisp = 0xff, kbyt = 0xff, ksync = 0xff,
+    uint8_t lam = 0xff, kmau = 0xff, kser = 0xff, kdisp = 0xff, kbyt = 0xff, ksync = 0xff,
             kz = 0xff, fix = 0xff, gappct = 0xff;
     bool any = false;
     /* maxruns and passes now have 0 as a real value (scoring-only / continuous),
@@ -71,7 +71,7 @@ void prefs_send(httpd_req_t *req)
     if (nvs_get_u16(h, "srun10", &srun10) == ESP_OK) any = true;
     if (nvs_get_u16(h, "maxruns", &maxruns) == ESP_OK) { any = true; have_mx = true; }
     if (nvs_get_u8(h,  "passes", &passes) == ESP_OK) { any = true; have_passes = true; }
-    if (nvs_get_u8(h,  "kdn",   &kdn) == ESP_OK) any = true;
+    if (nvs_get_u8(h,  "lam",   &lam) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "kmau",  &kmau) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "kser",  &kser) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "kdisp", &kdisp) == ESP_OK) any = true;
@@ -81,6 +81,9 @@ void prefs_send(httpd_req_t *req)
     if (nvs_get_u8(h,  "fix",   &fix) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "gappct", &gappct) == ESP_OK) any = true;
     nvs_close(h);
+    /* Weights stored without a λ belong to the key before R: the form opens on
+     * its defaults instead. */
+    if (lam == 0xff) kmau = kser = kdisp = kbyt = ksync = kz = 0xff;
     if (!any) return;
 
     static char js[1900];   /* httpd serialises handlers */
@@ -106,10 +109,10 @@ void prefs_send(httpd_req_t *req)
             (unsigned)passes);
     /* NVS already stores whole percents (pref_w100). The fields show that
        number; doStart divides by 100. 0xff is "not stored". */
-    if (kdn != 0xff)
+    if (lam != 0xff)
         p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKdn');if(e)e.value='%u';",
-            (unsigned)(kdn > 100 ? 100 : kdn));
+            "e=document.getElementById('numLam');if(e)e.value='%u';",
+            (unsigned)(lam > 100 ? 100 : lam));
     if (kmau != 0xff)
         p += snprintf(js + p, sizeof(js) - p,
             "e=document.getElementById('numKmau');if(e)e.value='%u';",
@@ -169,7 +172,7 @@ esp_err_t start_handler(httpd_req_t *req)
         /* ⚠ NOTHING published is written until every parameter has validated.
          * Every refusal below is a 400, and a 400 must leave the FINISHED
          * session alone: /status still describes it, and rewriting the
-         * Z* weights there would relabel what the page shows about it. Parse
+         * R weights there would relabel what the page shows about it. Parse
          * into locals, commit once at the end. */
         StartReq parsed;
         char     err[256];
@@ -201,7 +204,7 @@ esp_err_t start_handler(httpd_req_t *req)
         g_cfg.score_segments = parsed.ssegments;
         g_cfg.cal_budget_ms  = parsed.cal_ms;
         g_cfg.fake_pool      = parsed.fake_pool;
-        g_cfg.k_dn           = parsed.k_dn;
+        g_cfg.lam            = parsed.lam;
         g_cfg.k_mau          = parsed.k_mau;
         g_cfg.k_ser          = parsed.k_ser;
         g_cfg.k_disp         = parsed.k_disp;

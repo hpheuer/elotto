@@ -4,7 +4,7 @@ Groups (--only api,camera,session,long,page; default: all but long)
   api      every JSON endpoint parses, bad /start parameters are refused, foreign pages are refused
   camera   every node: extractor self-test, exposure ladder, /expose, bit scan
   session  abort, pause, the session lock, a Eurojackpot session with scoring and sweep;
-           Z*, pass statistics, Top-10, pool and jump board recomputed from the rows
+           R's order and scale, pass statistics, Top-10, pool and jump board recomputed from the rows
   long     past 1000 items: compaction and the full table (about 12 minutes)
   page     the web page in a headless Chrome (page.js, needs node and Chrome)
 
@@ -22,15 +22,16 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOREIGN = {'Origin': 'http://evil.example'}
 COLUMNS = ('key', 'z', 'disp', 'nsd', 'ser', 'mau', 'byt', 'sync')
-ALL_CHANNELS = 'kmau=1&kser=1&kdisp=1&kbyt=1&ksync=1'
+ALL_CHANNELS = 'lam=0.5&kz=1&kmau=1&kser=1&kdisp=1&kbyt=1&ksync=1'
 SHORT = 'mode=1&run=0.5&maxruns=30&passes=1&cal=0&fakepool=1'   # no scoring, a random pool
 
 GETS = ['/status', '/loops', '/loops?ev=1', '/focus', '/calibrate', '/camlog', '/diagjson',
         '/diagjson?all=1', '/otainfo', '/extremes', '/extremes?sort=z&dir=low', '/extremes?n=1000',
-        '/extremes?full=1&from=0', '/extremes?score=1', '/extremes?sums=1', '/extremes?jumps=1']
-BAD_GETS = ['/extremes?sort=nix', '/extremes?n=0', '/extremes?dir=x', '/nix']
+        '/extremes?full=1&from=0', '/extremes?score=1', '/extremes?sums=1', '/extremes?jumps=1',
+        '/extremes?meas=1', '/extremes?meas=1&from=0']
+BAD_GETS = ['/extremes?sort=nix', '/extremes?meas=1&from=x', '/extremes?n=0', '/extremes?dir=x', '/nix']
 BAD_STARTS = ['loops=3', 'runs=1', 'rank=1', 'calint=5', 'nix=3', '=x', 'mode=2', 'mode=', 'run=0.1',
-              'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=80', 'kz=2', 'fix=9',
+              'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=0.5', 'lam=1.1', 'kz=2', 'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&ksync=0', 'fix=9',
               'fix=2&mode=1', 'fix=6', 'fix=3&maxruns=0', 'maxruns=9', 'maxruns=401', 'passes=0',
               'passes=101', 'confirm=2', 'cal=120001', 'unlimited=0', 'fakepool=x', 'run=' + '1' * 32,
               'run=1%00', 'nix=' + 'a' * 260]
@@ -124,18 +125,6 @@ def clean(d):
             and not d['pass_n_void'] and not d['fault'])
 
 
-def zstar_squared(row, sigma):
-    """Z*^2 with every channel at weight 1 and z_delta at 0, from the published columns."""
-    total = (row['z_ctr'] / sigma) ** 2
-    for col in ('mau', 'ser', 'disp', 'byt', 'sync'):
-        v = row[col]
-        if v is None:
-            continue
-        v = min(v, 0) if col == 'mau' else max(v, 0) if col in ('disp', 'byt') else v
-        total += -v * v if col == 'sync' and v < 0 else v * v
-    return max(0, total)
-
-
 def check_results(tag, d):
     """Recomputes what the master published from the rows it measured."""
     rows = all_rows()
@@ -144,18 +133,15 @@ def check_results(tag, d):
     check(tag + ': every measured item is there, none twice',
           len(rows) == d['completed'] - d['pass_n_void'] == len(ident), (len(rows), d['completed']))
 
-    rounds = {}
-    for r in rows:
-        rounds.setdefault(r['round'], []).append(r['z_ctr'])
-    sigma = {k: statistics.stdev(v) for k, v in rounds.items() if len(v) > 2}
-    worst = bad = 0
-    for r in ranked:
-        if r['round'] in sigma:
-            want = zstar_squared(r, sigma[r['round']])
-            err = abs(r['key'] ** 2 - want)
-            worst = max(worst, err)
-            bad += err > .02 + .05 * max(r['key'], math.sqrt(want))      # the columns are rounded
-    check(tag + ': Z* recomputed from the columns', ranked and not bad, 'worst error of Z*^2 %.3f' % worst)
+    # R needs the per-node values, which only the master has (host tests: the
+    # arithmetic). Here: every row has one, no tie group, the scale of chance.
+    keys = [r['key'] for r in ranked]
+    ok = keys and all(k is not None for k in keys) and len(set(keys)) >= len(keys) - 2
+    check(tag + ': every item has its own R', ok, (len(keys), len(set(keys))))
+    if ok:
+        m, s = statistics.fmean(keys), statistics.stdev(keys)
+        check(tag + ': R has mean 0 and sigma 1', abs(m) < .1 + 4 / math.sqrt(len(keys)) and .75 < s < 1.35,
+              'mean %+.3f sigma %.3f max %.2f' % (m, s, max(keys)))
 
     z = [r['z_ctr'] for r in ranked]
     check(tag + ': pass mean and sigma', abs(statistics.fmean(z) - d['pass_mean']) < 1e-3
@@ -172,7 +158,7 @@ def check_results(tag, d):
                 wrong.append((col, direction))
     check(tag + ': Top-10 in every column, both directions', not wrong, wrong)
     best = [r['key'] for r in get('/extremes?n=1000')['extremes']]
-    check(tag + ': Save gets the largest Z*', best == sorted((r['key'] for r in ranked), reverse=True)[:1000])
+    check(tag + ': Save gets the largest R', best == sorted((r['key'] for r in ranked), reverse=True)[:1000])
 
     jumps = get('/extremes?jumps=1')['jumps']
     size = [abs(j['jump']) for j in jumps]
@@ -194,6 +180,26 @@ def check_pool(rows):
         seen += 1
         bad += min(val[n] for n in used) < max(v for n, v in val.items() if n not in used) - 1e-3
     check('euro: the pool holds the largest sums', seen >= 2 and not bad, (seen, bad))
+
+    # the scoring's own ranking: every measurement once, and its R add up to the sums
+    meas, at = [], 0
+    while True:
+        x = get('/extremes?meas=1&from=%d' % at)
+        meas += x['rows']
+        at = x['next']
+        if at >= x['held']:
+            break
+    top = [r['key'] for r in get('/extremes?meas=1&n=100')['rows']]
+    check('euro: scoring measurements ranked', meas and x['total'] == x['held'] == len(meas)
+          and len({(r['round'], r['pass'], r['euro'], r['num']) for r in meas}) == len(meas)
+          and top == sorted((r['key'] for r in meas), reverse=True)[:100], (len(meas), x['total']))
+    add = {}
+    for r in meas:
+        k = (r['round'], r['euro'], r['num'])
+        add[k] = add.get(k, 0) + r['key']
+    off = [abs(add.get((s['round'], s['euro'], x['n']), 0) - x['sum']) for s in get('/extremes?sums=1')['snaps']
+           for x in s['rows'] if x['k']]
+    check('euro: the sums are the sums of R', off and max(off) < 2e-3, max(off, default=None))
 
 
 # ── groups ────────────────────────────────────────────────────────────────

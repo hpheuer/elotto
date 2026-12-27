@@ -30,8 +30,8 @@
   ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 1400.
-  ⚠ A session with a pass is aborted at its start (`fault`) when the z archive, the block-σ table or
-  the archive of a weighted channel cannot be had (`kdn` needs all of them). The full table is
+  ⚠ A session with a pass is aborted at its start (`fault`) when the z archive or
+  the archive of a weighted channel cannot be had (its weight above 0). The full table is
   optional, see **The full table** below.
 - ⚠ **The measurement path reads the ring in BLOCKS** — `camera_read_words()`, 112 words per call
   from `gcp_zscore_raw()`. `camera_read_word()` takes `s_mutex` and fences four times per
@@ -58,7 +58,7 @@
 
 ## The full table
 - **The full table**: every ranked or quarantined row a compaction merges is first copied to PSRAM with its
-  Z\* (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
+  R (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
   the session is over, `/extremes` (Top-10, any column and direction, and Save's `?n=1000`)
   chooses from the full table plus the rows still in `results[]` — every ranked pass item of the
   session; `held` is that count. Only after the session: one request scans the whole table on
@@ -68,8 +68,6 @@
   session start in ten pieces; pieces that cannot be had shorten the table (the session then
   ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 1400.
   Save writes the whole table (`elotto_all<n>_….csv`).
-  ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
-  it would have no Z\*.
   The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
   `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
   read them before touching anything that counts or indexes items.
@@ -79,21 +77,23 @@
 break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 100, default 20;
 0 = continuous, only with `?maxruns=0`), each pass one
 `?srun=` window per number in a fresh Fisher–Yates order (never the same number back-to-back).
-After each pass the number's Σ Z\* is updated (skill `ranking-channels`); **the pool is the
-numbers with the largest Σ Z\*** when the whole scoring ends — in Eurojackpot both pools at once.
-⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
+After each pass the number's ΣR is updated (skill `ranking-channels`); **the pool is the
+numbers with the largest ΣR** when the whole scoring ends — in Eurojackpot both pools at once.
+⛔ No other pool criterion, no direction: R alone ranks the pool, the compaction and the pass.
 ⚠ The pick compares the sum **per pass that added to it** — Σ/√n (`score_rank_val()`) — so a
 number that lacks a pass is neither favoured nor penalised; with the same n everywhere that is the
 order of the sums. The cell, the scoring table's sort and Save keep the bare sum. The scoring table
 (`GET /extremes?score=1`, `RunResult` rows in their own buffer, never in `results[]`) is display
 only — the pool is picked from the sum in `elotto_task()`. Until a pass has closed a
 number's Σ is a dash and the rows stand in number order; the table runs at least 10 rows and down
-to the last pool member. **The scoring key is the pass key** — `zstar_of()`, after that pass's Mau exists.
+to the last pool member. **The scoring key is the pass key** — `rank_span()` over the pass.
+**Every single scoring measurement** is also ranked on its own R in `scorelog.c` (`SCORELOG_MAX` 150000, 28 B, PSRAM;
+full = the smallest R makes room): `GET /extremes?meas=1[&n=1..100]`, all of them with `&from=` once the session is over.
 ⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
 numbers each camera actually answered, then
 the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.
-All six other weights at 0 is z alone (Z/σ). `score_build_keys()` centres the span and publishes its σ; it does not build the key.
-Σ Z\* of every number (main and euro each their own record) is kept for every scoring
+`score_build_keys()` centres the span and publishes its σ; it does not build the key.
+ΣR of every number (main and euro each their own record) is kept for every scoring
 of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRAM,
 `GET /extremes?sums=1`. A scoring aborted before any pass closed stores nothing; one aborted
 after closed passes stores those passes. Abort does not clear it. Save writes it.
@@ -117,8 +117,8 @@ stop survives as backstop for a compaction that cannot allocate.
   tie-break.
 - **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
   union of all rounds.
-- **Every round compact at the boundary**: the 1000 items with the **largest Z\*** stay as rows
-  (`rank_order()` in `archive.c`). A row with no Z\* (a block without σ) is never kept.
+- **Every round compact at the boundary**: the 1000 items with the **largest R** stay as rows
+  (`rank_order()` in `archive.c`). A row with no R is never kept.
   Quarantined rows are not kept as rows — they go to the full table,
   flagged. The rest merges into moments — pass mean/σ/χ²
   stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
@@ -137,6 +137,6 @@ stop survives as backstop for a compaction that cannot allocate.
   pass block, so the sweep interval can be overrun by at most one pass. Every candidate sits on a centring
   boundary: every scoring PASS is its own centring span (`score_build_keys()` runs per pass), and
   the pass block is its own. No operating point ever moves underneath a mean being subtracted.
-  ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and Z/σ_z
+  ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and the Z column
   compares. That part is at most `(n−1)/√n` in the block's n; the factors are not.
   (With `?maxruns=0` there is no pass and therefore no block at all.)

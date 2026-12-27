@@ -18,7 +18,7 @@ typedef struct {
     int        segments, ssegments;   /* segment counts of the two windows, derived */
     int        cal_ms;
     bool       fake_pool;
-    double     k_dn, k_mau, k_ser, k_disp, k_byt, k_sync, k_z;
+    double     lam, k_mau, k_ser, k_disp, k_byt, k_sync, k_z;
     int        fix;
     bool       from_form;
 } StartReq;

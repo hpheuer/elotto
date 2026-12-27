@@ -105,19 +105,16 @@ void score_acc_begin(int ix, int max_val, int pool_size)
     s_sacc[ix].active    = true;
 }
 
-/* What a number is ranked on: Z*_Σ = Σ/√n over the n passes that added to it.
+/* What a number is ranked on: ΣR/√n over the n passes that added to it.
  * ⚠ Not the bare sum: a number that lacks a pass has a shorter sum. With the
- * same n for every number this is the order of the sums. NaN = nothing added,
- * or no pass carried a Z/σ_z (its key is a forced 0, not a measured one —
- * the rule ranked_key() applies to a pass row). */
+ * same n for every number this is the order of the sums. NaN = nothing added. */
 static double score_rank_val(const ScoreAcc *A, int j)
 {
     double n = (double)A->n[j];
-    if (!(n > 0.0) || A->nch[SC_ZS][j] == 0) return NAN;
-    return A->key[j] / sqrt(n);
+    return n > 0.0 ? A->sum[j] / sqrt(n) : NAN;
 }
 
-/* The number with the largest |Z*_Σ| not yet used. Equal values keep the
+/* The number with the largest ΣR/√n (signed) not yet used. Equal values keep the
  * lower number (strict >). */
 static int score_pick_best(const ScoreAcc *A, const bool *used)
 {
@@ -127,7 +124,6 @@ static int score_pick_best(const ScoreAcc *A, const bool *used)
         if (used[j]) continue;
         double s = score_rank_val(A, j);
         if (!isfinite(s)) continue;
-        s = fabs(s);
         if (!b || s > bs) { b = j; bs = s; }
     }
     return b;
@@ -146,10 +142,10 @@ void score_publish_live(int ix)
         used[b] = true;
         if (ix) {
             g_pool.pool_euro[n]   = (uint8_t)b;
-            g_pool.pool_euro_z[n] = (float)A->key[b];
+            g_pool.pool_euro_z[n] = (float)A->sum[b];
         } else {
             g_pool.pool_main[n]   = (uint8_t)b;
-            g_pool.pool_main_z[n] = (float)A->key[b];
+            g_pool.pool_main_z[n] = (float)A->sum[b];
         }
         n++;
     }
@@ -179,7 +175,7 @@ bool score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix)
         int b = score_pick_best(A, used);
         if (b == 0) {
             snprintf(g_ctl.fault, sizeof(g_ctl.fault),
-                     "scoring: only %d of %d candidates carry a Z* sum "
+                     "scoring: only %d of %d candidates carry an R "
                      "— session aborted", i, A->pool_size);
             printf("pass: %s\n", g_ctl.fault);
             g_ctl.abort_requested = true;
@@ -193,7 +189,7 @@ bool score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix)
     pool_sort(pool + fix, A->pool_size - fix);
     if (out_z)
         for (int i = 0; i < A->pool_size; i++)
-            out_z[i] = (float)A->key[pool[i]];
+            out_z[i] = (float)A->sum[pool[i]];
     return true;
 }
 
@@ -232,7 +228,7 @@ void pool_log(const uint8_t *pm, int nm, const uint8_t *pe, int ne,
         np += snprintf(nums + np, sizeof(nums) - np, " +");
     for (int i = 0; i < ne && np < (int)sizeof(nums) - 4; i++)
         np += snprintf(nums + np, sizeof(nums) - np, " %d", pe[i]);
-    evlog("Pool by largest sum of Z*:%s", nums);
+    evlog("Pool by largest sum of R:%s", nums);
 }
 
 /* ── The scoring table (ScoreItem) ────────────────────────────────────────
@@ -314,7 +310,7 @@ static void score_snap_write(int slot, const ScoreAcc *A, bool euro, int passes)
     };
     for (int k = 1; k <= mv; k++) {
         S.cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
-        S.sum[k] = A->n[k] ? (float)A->key[k] : 0.0f;
+        S.sum[k] = A->n[k] ? (float)A->sum[k] : 0.0f;
     }
     portENTER_CRITICAL(&s_snap_mux);
     s_snaps[slot] = S;
@@ -400,8 +396,8 @@ void pool_publish(int round, const uint8_t *pm, int nm, const uint8_t *pe, int n
     g_pool.pool_n_euro = (uint8_t)ne;
 }
 
-/* Centre one scoring pass and publish its σ. The product Z* is applied by
- * the caller once Mau of this pass exists (zstar_of).
+/* Centre one scoring pass (column Z) and publish its σ. R is not built here:
+ * rank_span() works from the per-node values.
  *
  * ⚠ There is no /loops block here — a scoring run is not an item. The span
  * of this function is the block: each node's mean is over the numbers it
@@ -468,8 +464,7 @@ void score_build_keys(const float zn[][MAX_NODES],
         }
         /* Each node in its own σ over this pass, as in center_block(). Without
          * any σ: centred, unscaled. No centrable node at all (a pass of one
-         * scored number): the raw combine stands; that span has no σ, so its
-         * Z* is 0. */
+         * scored number): the raw combine stands. */
         zc[k]  = (uk > 0) ? usum / sqrt((double)uk)
                : (kk > 0) ? sum / sqrt((double)kk)
                : (rk > 0) ? rsum / sqrt((double)rk) : NAN;
@@ -480,7 +475,7 @@ void score_build_keys(const float zn[][MAX_NODES],
      * numbers a lone extreme number would inflate the sample σ it is then
      * divided by (Euro, n = 12: a +8 reads ≈ 2,9) and lose its weight in the
      * Σ over the passes that picks the pool. Fewer
-     * than two finite values publishes 0 and Z* is 0. No fallback of 1. */
+     * than two finite values publishes 0. No fallback of 1. */
     double sum = 0.0, sq = 0.0, sd = 0.0;
     double sc[51];
     int    n   = 0;
@@ -492,7 +487,7 @@ void score_build_keys(const float zn[][MAX_NODES],
     }
     sd = robust_sigma(sc, n, sum, sq);
     /* A near-constant span (one node's bits frozen) has no usable σ: Z/σ_z
-     * would be huge and that one pass would own Σ Z*. 0 → Z* 0 for the pass. */
+     * would be huge. 0 → no Z column for the pass. */
     if (sd * sd <= 1e-9) sd = 0.0;
     g_pool.score_sig_z  = sd;
     g_pool.score_span_n = n;

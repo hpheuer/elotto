@@ -10,6 +10,7 @@ idf_component_register(
         "stats.c"
         "pool.c"
         "archive.c"
+        "scorelog.c"
         "nodes.c"
         "focus.c"
     INCLUDE_DIRS

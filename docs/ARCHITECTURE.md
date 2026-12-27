@@ -16,7 +16,7 @@ flowchart LR
   end
   win -- "UDP reply" --> comb["master combines<br/>Σz / √k"]
   comb --> block["block closes:<br/>centre, scale by σ"]
-  block --> key["Z*"]
+  block --> key["R"]
   key --> pool["scoring:<br/>pick the pool"]
   key --> table["pass:<br/>rank combinations"]
 ```
@@ -31,26 +31,29 @@ flowchart LR
    costs that window some gain, not the session.
 4. **Block.** One round is one block. When it closes, each node's block mean is subtracted and each
    node is divided by its own σ, so a camera with an offset or a wide spread does not decide the table.
-5. **Rank.** Every number and every combination gets one key, Z\*.
+5. **Rank.** Every single measurement gets its own key, R. Combinations and scoring measurements are ranked
+   separately; a number's place in the pool comes from the sum of its R.
 
 ## The ranking key
 
-Z\* = √max(0, (γ·Z/σ_z)² + (ζ·max(0, Disp))² + (ε·Ser)² + (β·min(0, Mau))² + (η·max(0, Byt))² ± (α·z_Δ)² ± (κ·Sync)²)
+R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
 
-± is the sign of z_Δ or Sync: cameras that agree or move together raise Z\*, cameras that contradict
-each other lower it.
+u is one camera's value against its own other values of the block, in σ. Σu² says how unusual the cameras
+are one by one; (Σu)² grows only when they deviate the same way, and λ (`lam`, default 0.5) weighs it.
+With ten cameras and λ = 0.5: all at +1 gives q = 5.58, one camera alone at 3.16 gives 0, five at +1 and five at −1
+give −0.62. R is signed: 0 is an ordinary measurement.
 
 | column | what it measures | counts | weight |
 |---|---|---|---|
-| Z | ones against zeros | both signs | γ `kz`, default 1 |
-| Disp | how much the rate of ones wandered inside the window | only + | ζ `kdisp` |
-| Ser | neighbouring bits repeating (lags 1 to 4) | both signs | ε `kser` |
-| Mau | compressibility (Maurer's universal test) | only − | β `kmau` |
-| Byt | uneven byte frequencies | only + | η `kbyt` |
-| z_Δ | agreement of the nodes over the five columns above, shown as Δn | with its sign | α `kdn` |
-| Sync | cameras moving together inside the window | with its sign | κ `ksync` |
+| Z | ones against zeros | both signs | `kz` |
+| Disp | how much the rate of ones wandered inside the window | only + | `kdisp` |
+| Ser | neighbouring bits repeating (lags 1 to 4) | both signs | `kser` |
+| Mau | compressibility (Maurer's universal test) | only − | `kmau` |
+| Byt | uneven byte frequencies | only + | `kbyt` |
+| Sync | cameras moving together inside the window | with its sign | `ksync` |
 
-Weights run from 0 to 1. All except `kz` default to 0, which leaves the channel out.
+Weights run from 0 to 1, default 1; 0 leaves the channel out. Sync is already one value for all cameras and enters as
+its z. Δn in the tables shows how far the cameras were apart; it is display only.
 
 ## A session
 
@@ -85,6 +88,7 @@ flowchart TD
   sensor --> focus["focus.c<br/>display, pause, log"]
   archive --> pool["pool.c<br/>scoring sums, pool"]
   pool --> stats["stats.c<br/>pure statistics"]
+  sensor --> scorelog["scorelog.c<br/>scoring measurements"]
   sensor --> camera["elotto_camera"]
   sensor --> gcp["elotto_gcp"]
   nodes --> link["elotto_link"]
@@ -134,6 +138,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `GET /status` | state, progress, pass statistics, nodes, parameters |
 | `GET /extremes` | Top-10; `?sort=key\|z\|disp\|nsd\|ser\|mau\|byt\|sync`, `&dir=high\|low`, `?n=1000` |
 | `GET /extremes?score=1`, `?sums=1` | the scoring table; the sums of every scoring |
+| `GET /extremes?meas=1`, `&n=100`, `&from=0` | single scoring measurements ranked on R; all of them page by page after the session |
 | `GET /extremes?jumps=1` | largest jumps of a camera's σ: a list of suspects, not a ranking |
 | `GET /extremes?full=1&from=0` | every item, page by page, after the session |
 | `GET /loops`, `?ev=1` | one row per block; the event log |
@@ -172,7 +177,8 @@ An unknown key or a value out of range answers `400` and changes nothing.
 | `maxruns` | 0, 10 to 400 | 100 | combinations per round; 0 = scoring only |
 | `passes` | 1 to 100 | 20 | scoring passes; 0 = endless, only with `maxruns=0` |
 | `fix` | 0, 2 to 5 (6 of 49: 3 to 6) | 0 | best numbers that are in every combination |
-| `kz` `kdn` `kmau` `kser` `kdisp` `kbyt` `ksync` | 0 to 1 | 1, others 0 | weights of the channels |
+| `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` | 0 to 1 | 1 | weights of the channels, not all 0 |
+| `lam` | 0 to 1 | 0.5 | λ, how much agreement of the cameras counts |
 | `cal` | 0 to 120000 ms | 10000 | time limit of a sweep; 0 = none |
 
 ```

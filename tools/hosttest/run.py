@@ -11,7 +11,7 @@ _clang=os.environ.get('CLANG') or shutil.which('clang') or r'C:\Program Files\LL
 _dir=tempfile.mkdtemp(prefix='elotto_hosttest_'); extract.write(os.path.join(_dir,'lib.c'))
 subprocess.run([_clang,'-std=c11','-O2','-Wno-deprecated-declarations','-shared','lib.c','-o','lib.dll'],cwd=_dir,check=True)
 L=C.CDLL(os.path.join(_dir,'lib.dll')); d=C.c_double; nan=math.nan; N=NormalDist()
-for f in 'sample_sigma robust_sigma norm_quantile dn_z zstar_combine zstar_of sync_rstar window_sync'.split(): getattr(L,f).restype=d
+for f in 'sample_sigma robust_sigma sync_rstar window_sync q_null'.split(): getattr(L,f).restype=d
 fail=0
 def ck(name,ok,info=''):
     global fail; fail+=not ok; print(('ok   ' if ok else 'FAIL ')+name,info,flush=True)
@@ -48,52 +48,48 @@ for eu in (False,True):
             pm=nm if fix>=nm else (50 if eu else 49) if fix else p+1
             bad+=f(p,q)>cap or not nm<=p or any(f(u,v)<=cap and f(u,v)>f(p,q) for u in range(nm,pm+1) if fix or u<=p for v in (range(2,q+1) if eu else (0,)))
 ck('unlimited_pool_sizes fits and is maximal',bad==0 and sizes(False,0,100)==(9,0),f'{bad} violations')
-# 1 quantile
-e=max(abs(L.norm_quantile(d(p))-N.inv_cdf(p))/max(1e-3,abs(N.inv_cdf(p))) for p in [10**-k for k in range(1,12)]+[1-10**-k for k in range(1,9)]+[R.random() for _ in range(20000)])
-ck('norm_quantile vs AS241',e<5e-9,f'max rel err {e:.1e}')
-# 2 dn_z, exact chi2 tails in 60 digits
-getcontext().prec=60; PI=D('3.14159265358979323846264338327950288419716939937510582097494')
-def Q(df,x):
-    h=D(x)/2; ex=(-h).exp()
-    if df%2==0:
-        t=s=D(1)
-        for k in range(1,df//2): t*=h/k; s+=t
-        return ex*s
-    r=h.sqrt(); t=s=r; k=0
-    while abs(t)>D(10)**-55: k+=1; t*=-h/k; s+=t/(2*k+1)
-    q=1-2*s/PI.sqrt(); t=r/(PI.sqrt()/2)
-    for k in range(1,(df+1)//2): q+=ex*t; t*=h/(D(k)+D(1)/2)
-    return q
-w=0;n=0;at=None
-for df in (1,2,3,4,5,8,9,18,27,36,44,45):
-    for _ in range(150):
-        s=R.uniform(.02,2.6); x=D(df)*D(s)*D(s)
-        if x>60+3*df: continue
-        q=Q(df,x); p=1-q; ref=9 if p<D('1e-300') else -N.inv_cdf(float(p)) if p<D('.5') else N.inv_cdf(float(q)) if q>0 else -9
-        ref=max(-5,min(5,ref)); g=L.dn_z(d(s),df); n+=1
-        if abs(g-ref)>w: w=abs(g-ref); at=(df,s,g,ref)
-ck('dn_z vs exact chi2',w<1e-6,f'{n} points, max abs err {w:.1e} at {at}')
-ck('dn_z doc: df45 0.8 -> +1.9',abs(L.dn_z(d(.8),45)-1.9)<.05,f'{L.dn_z(d(.8),45):.3f}')
-ck('dn_z edges',L.dn_z(d(0),45)==5 and L.dn_z(d(9),45)==-5 and math.isnan(L.dn_z(d(nan),45)) and math.isnan(L.dn_z(d(1),0)))
-# 3 zstar
 def W(*w): L.setw((d*7)(*w))
-def z(*v): return L.zstar_combine(*[d(x) for x in v])
-def py(w,v):
-    s=0
-    for c in range(7):
-        if not fin(v[c]): continue
-        x=v[c]
-        if c==2: x=min(0,x)
-        if c in(4,5): x=max(0,x)
-        s+=(w[c]*x)**2*(math.copysign(1,x) if c in(1,6) else 1)
-    return math.sqrt(max(0,s))
-W(*[1]*7); n0=nan
-ck('zstar doc examples',all(abs(a-b)<1e-9 for a,b in [(z(0,n0,-4,n0,n0,n0,n0),4),(z(.3,n0,-4,n0,n0,n0,n0),math.sqrt(16.09)),(z(0,-3,-4,0,0,0,0),math.sqrt(7)),(z(0,-5,-4,0,0,0,0),0),(z(0,0,3,0,0,0,0),0),(z(0,0,0,0,-3,-3,0),0),(z(0,0,0,-3,0,0,0),3)]))
-b=0
-for _ in range(50000):
-    w=[R.choice((0,R.random(),1)) for _ in range(7)]; v=[nan if R.random()<.1 else R.gauss(0,3) for _ in range(7)]; W(*w); b=max(b,abs(z(*v)-py(w,v)))
-ck('zstar_combine vs formula',b<1e-9,f'max err {b:.1e}')
-W(1,0,0,0,0,0,0); ck('zstar_of no sigma -> 0',L.zstar_of(d(9),d(0),d(1),45,*[d(0)]*5)==0)
+# 1 the key R from first principles: every value against the others alone, null moments by enumeration of E[..]
+SIDE=(0,-1,0,1,1)
+def loo(v,j):
+    o=[x for i,x in enumerate(v) if i!=j]; m=math.fsum(o)/len(o); s=math.sqrt(math.fsum((x-m)**2 for x in o)/(len(o)-1))
+    t=(v[j]-m)/(s*math.sqrt(1+1/len(o))); f=len(o)-1
+    return math.copysign(math.sqrt(f*math.log1p(t*t/f))*(8*f+1)/(8*f+3),t)
+def moments(k,lam,one):
+    # E and sd of (1-l)*S2+l*S1^2 through the raw moments of a, summed over all index tuples
+    M=[1,1/math.sqrt(2*math.pi),.5,2/math.sqrt(2*math.pi),1.5] if one else [1,0,1,0,3]
+    def E(ix):
+        p=1.
+        for q in set(ix): p*=M[ix.count(q)]
+        return p
+    c=lambda i,j: (1 if i==j else lam)
+    I=range(k); m=sum(c(i,j)*E((i,j)) for i in I for j in I)
+    v=sum(c(i,j)*c(a,b)*E((i,j,a,b)) for i in I for j in I for a in I for b in I)
+    return m,math.sqrt(v-m*m)
+b=max(abs(L.q_null(k,C.c_float(l),o,q)-moments(k,l,o)[q]) for k in (1,2,3,6,10) for l in (0,.25,.5,1) for o in (0,1) for q in (0,1))
+ck('null moments of Q, exact',b<1e-5,f'max err {b:.1e}')
+g=[(.5*10+.5*x*x-10)/L.q_null(10,C.c_float(.5),0,1) for x in (10,math.sqrt(10),0)]
+ck('R doc examples',all(abs(a-b)<.005 for a,b in zip(g,(5.58,0,-.62))),str([round(x,2) for x in g]))
+def refR(cols,sy,w,n):
+    lam=w[1]; cw=(w[0],w[2],w[3],w[4],w[5]); U=[[{} for _ in range(5)] for _ in range(n)]
+    for c in range(5):
+        for i in range(10):
+            js=[j for j in range(n) if fin(cols[0][j][i]) and fin(cols[c][j][i])]
+            if len(js)<4: continue
+            v=[cols[c][j][i] for j in js]
+            for a,j in enumerate(js): U[j][c][i]=loo(v,a)
+    js=[j for j in range(n) if fin(sy[j]) and any(fin(x) for x in cols[0][j])]; ys={j:loo([sy[q] for q in js],a) for a,j in enumerate(js)} if len(js)>3 else {}
+    out=[]
+    for j in range(n):
+        r=w2=0
+        for c in range(5):
+            u=[max(0,x*SIDE[c]) if SIDE[c] else x for x in U[j][c].values()]
+            if not u or not cw[c]>0: continue
+            m,s=[L.q_null(len(u),C.c_float(lam),int(SIDE[c]!=0),q) for q in (0,1)]
+            r+=cw[c]*((1-lam)*sum(x*x for x in u)+lam*sum(u)**2-m)/s; w2+=cw[c]**2
+        if w[6]>0 and j in ys and any(fin(x) for x in cols[0][j]): r+=w[6]*ys[j]; w2+=w[6]**2
+        out.append(r/math.sqrt(w2) if w2 else nan)
+    return out
 # 4 sigma estimators
 def samp(v): m=math.fsum(v)/len(v); return math.sqrt(math.fsum((x-m)**2 for x in v)/(len(v)-1))
 def med(v): v=sorted(v);k=len(v);return (v[(k-1)//2]+v[k//2])/2
@@ -156,17 +152,14 @@ def brute(cols,sy,w,n):
     for c in (2,3,4,5,6):
         v=[r[c] for r in o if fin(r[c])]; s=samp(v); mm=sum(v)/len(v) if c==6 else 0
         for r in o: r[c]=(r[c]-mm)/s if fin(r[c]) else nan
-    sz=samp([r[0] for r in o if fin(r[0])])
-    for j,r in enumerate(o):
-        k=sum(fin(x) for x in cols[0][j])
-        if k: r[7]=py(w,[r[0]/sz,L.dn_z(d(r[1]),5*(k-1)) if k>1 else nan]+r[2:7])
+    for r,k in zip(o,refR(cols,sy,w,n)): r[7]=k
     return o
 def run(cols,sy,n):
     f=(C.c_float*(50*n))(*[x for c in cols for r in c for x in r]); o=(d*(8*n))(); L.block(f,(C.c_float*n)(*sy),n,o); return [list(o[8*j:8*j+8]) for j in range(n)]
 F=lambda x:C.c_float(x).value
-mx=[0]*8; inv=[0]*8; ks=0; worst=(0,); q2=0
-for rep in range(60):
-    n=R.choice((20,100,252,400)); w=[R.random() for _ in range(7)]; W(*w)
+mx=[0]*8; inv=[0]*8
+for rep in range(24):
+    n=R.choice((12,20,50,100,252)); w=[R.random() for _ in range(7)]; W(*w)
     off=[[R.uniform(-60,60) for _ in range(10)] for _ in range(5)]; scl=[[R.uniform(.6,2) for _ in range(10)] for _ in range(5)]
     z0=[[[R.gauss(0,1) for _ in range(10)] for _ in range(n)] for _ in range(5)]; miss=[[R.random()<.08 for _ in range(10)] for _ in range(n)]
     cols=[[[nan if miss[j][i] else F(off[c][i]+scl[c][i]*z0[c][j][i]) for i in range(10)] for j in range(n)] for c in range(5)]
@@ -174,31 +167,40 @@ for rep in range(60):
     for a,b in zip(g,r):
         for c in range(8):
             if fin(a[c])!=fin(b[c]):
-                if not(c in(0,7) and not fin(b[c]) and a[c]==0): mx[c]=9
+                if not(c==0 and not fin(b[c]) and a[c]==0): mx[c]=9
             elif fin(a[c]): mx[c]=max(mx[c],abs(a[c]-b[c]))
-    # the key rebuilt from the STORED (rounded) columns: separates rounding from arithmetic
-    sz=samp([a[0] for j,a in enumerate(g) if any(map(fin,cols[0][j]))])
-    for j,(a,b) in enumerate(zip(g,r)):
-        k=sum(fin(x) for x in cols[0][j])
-        if not k: continue
-        e=py(w,[a[0]/sz,L.dn_z(d(a[1]),5*(k-1)) if k>1 else nan]+a[2:7])
-        ks=max(ks,abs(e*e-a[7]**2)); q2=max(q2,abs(a[7]**2-b[7]**2)); worst=max(worst,(abs(a[7]-b[7]),a[7],b[7]))
     # a constant per-node offset must not change anything
     c2=[[[F(x+(i-4)*32) for i,x in enumerate(row)] for row in c] for c in cols]; g2=run(c2,sy,n)
     for a,b in zip(g,g2):
         for c in range(8):
             if fin(a[c]): inv[c]=max(inv[c],abs(a[c]-b[c]))
-nm='z_ctr dn mau ser disp byt sync key'.split(); tol=[1e-5,1e-5,1e-5,6e-4,1e-5,6e-4,5.1e-3]; print('     key: worst |diff|, firmware, exact =',worst,' max |diff of Z*^2| =',round(q2,4))
-ck('rank_key from its stored columns',ks<1e-5,f'max err of Z*^2 {ks:.1e}')
-ck('rank_key vs brute force',q2<.05,f'max err of Z*^2 {q2:.1e}')
-ck('center_block columns vs brute force',all(a<t for a,t in zip(mx,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,mx)}))
+nm='z_ctr dn mau ser disp byt sync key'.split(); tol=[1e-5,1e-5,1e-5,6e-4,1e-5,6e-4,5.1e-3,3e-3]
+ck('center_block columns and R vs brute force',all(a<t for a,t in zip(mx,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,mx)}))
 ck('block: node offsets drop out',all(a<2.1*t+1e-5 for a,t in zip(inv,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,inv)}))
+# 6a R under chance and with a planted effect; an extreme item does not mask itself; k nodes missing stay fair
+W(1,.5,1,1,1,1,1)
+def noise(n,p=0): return [[[nan if p and R.random()<p else F(R.gauss(0,1)) for _ in range(10)] for _ in range(n)] for _ in range(5)]
+ks=[]
+for _ in range(60): ks+=[r[7] for r in run(noise(252),[F(R.gauss(0,1)) for _ in range(252)],252)]
+m=sum(ks)/len(ks); s=samp(ks); ck('R of noise: mean 0, sigma 1, no ties',abs(m)<.03 and abs(s-1)<.04 and len(set(ks))>len(ks)*.999,f'mean {m:+.3f} sd {s:.3f} distinct {len(set(ks))}/{len(ks)}')
+def planted(p,c=0):
+    q=noise(100)
+    for i in range(10): q[c][7][i]=F(p[i])
+    for a in range(5):
+        if a!=c:
+            for i in range(10): q[a][7][i]=F(0)
+    return run(q,[0. if j==7 else F(R.gauss(0,1)) for j in range(100)],100)[7][7]
+av=lambda p,c=0: sum(planted(p,c) for _ in range(20))/20
+x=math.sqrt(10); o=[av([2]*10),av([2*math.sqrt(2)]*5+[0]*5),av([2*math.sqrt(10/3)]*3+[0]*7),av([2*x]+[0]*9),av([2]*5+[-2]*5)]
+ck('R: same strength, more agreeing nodes rank higher',all(a>b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
+o=[av([s]*10) for s in (0,1,2,4,8,30)]; ck('R: grows with the strength, no bound',all(a<b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
+ck('R: Mau only -, Disp only +',av([-3]*10,1)>3>0>av([3]*10,1) and av([3]*10,3)>3>0>av([-3]*10,3))
 # 6b compaction: no row may disappear
-W(1,0,0,0,0,0,0); n=1300; v=[F(R.gauss(0,1)) for _ in range(n)]
+n=1300; v=[F(R.gauss(0,1)) for _ in range(n)]
 def compact(cap,used=0):
     h=(C.c_int16*1400)(); f=(C.c_int16*1400)(); a=C.c_int(); b=C.c_int()
     e=L.compact((C.c_float*n)(*v),n,cap,used,h,C.byref(a),f,C.byref(b)); return e,h[:a.value],f[:b.value]
-e,h,f=compact(25000); top=sorted(sorted(range(n),key=lambda j:-abs(v[j]))[:1000])
+e,h,f=compact(25000); top=sorted(sorted(range(n),key=lambda j:-v[j])[:1000])
 ck('compaction: top 1000 held, the rest in the full table',not e and h==top and sorted(h+f)==list(range(n)))
 ck('compaction: ends the session while one more still fits',compact(25000,25000-700+1)[0]==1 and compact(25000,25000-700)[0]==0)
 e,h,f=compact(0); ck('compaction: without a full table every row is held',not e and h==list(range(n)) and not f)

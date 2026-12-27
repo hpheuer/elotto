@@ -16,8 +16,5 @@ void   node_span_agree(const float *const cols[AGREE_COLS], const int *idx,
                        double *out, int *df_out);
 double window_sync(float sl[][EL_SLOTS], node_mask_t mask);
 void   sync_scale(double *v, int n);
-double dn_z(double nsd, int dfi);
-double zstar_combine(double zr, double zd, double mau, double ser,
-                     double disp, double byt, double sync);
-double zstar_of(double z, double sz, double nsd, int dfdn, double mau,
-                double ser, double disp, double byt, double sync);
+void   rank_span(const float *const cols[AGREE_COLS], const float *sync,
+                 const int *idx, const node_mask_t *mask, int n, float *out);

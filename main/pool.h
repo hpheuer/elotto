@@ -9,9 +9,8 @@
  * nums[0] (euro[0] for a bonus number), round, k, have_mask, z_score (raw),
  * z_ctr (provisional raw until the pass closes, then centred on the
  * pass span, like an item on its block), node_sd (Δn), ser (Ser), mau (Mau). What a
- * results[] row gets from its block instead is carried beside it: `key` (Z*,
- * zstar_of() on this pass's own σ, after Mau exists — a scoring row has
- * no s_bsig block) and `sum`, the running Σ the pool is picked on.
+ * results[] row gets from its block instead is carried beside it: `key` (R
+ * over this pass, rank_span()) and `sum`, the running ΣR the pool is picked on.
  * Holds the LATEST measurement of that number. `r.block` is unused.
  * ⚠ key is NaN while the pass holding the latest measurement is still open.
  * ⛔ Display only, and never in results[]: a scoring run is not an item and
@@ -21,10 +20,9 @@
  * for one poll, nothing else. */
 typedef struct {
     RunResult r;
-    float     key;       // Z*: zstar_of() of this pass, NaN while open
-    /* Σ Z* over the closed passes — the value the pool is picked on.
-     * ⚠ Not a sum of key: it is √n · Z* formed from the signed channel
-     * sums ÷ √n (pool.c, ScoreAcc). sum_n = passes that added to it. */
+    float     key;       // R of this pass, NaN while open
+    /* ΣR over the closed passes; the pool is picked on sum/√sum_n.
+     * sum_n = passes that added to it. */
     float     sum;
     uint8_t   sum_n;
     uint8_t   passes;    // closed passes of this number
@@ -33,7 +31,7 @@ typedef struct {
 #define SCORE_ROWS_MAX 62   // 50 main + 12 bonus (Eurojackpot)
 
 /* One finished scoring (main numbers, or the euro numbers, each their own
- * snap): Σ Z* for every number, kept until the next session start. The live
+ * snap): ΣR for every number, kept until the next session start. The live
  * ScoreItem rows are wiped at the next round. PSRAM, earliest SCORE_SNAP_MAX
  * kept; anything past that is counted, not stored. Index 0 of sum[]/cnt[] is
  * unused — numbers are 1..nnum. cnt 0 means nothing was added. */
@@ -87,23 +85,16 @@ typedef struct {
 
 extern PoolStatus g_pool;
 
-/* ── The pool's sum: Σ Z*  ─────────────────────────────────────────────
+/* ── The pool's sum: ΣR ──────────────────────────────────────────────
  * One accumulator per pool (0 = main numbers, 1 = bonus numbers) over the
- * closed passes of this round's scoring. The pool is the numbers with the
- * largest Σ Z*. Σ Z* is NOT a sum of the per-pass Z* (those are ≥ 0, so noise
- * would pile up with n and a number's sign flips would not cancel): each Z*
- * channel is summed with its sign (`ch`), and Z*_Σ = zstar_combine(S_c/√n_c).
- * `key` holds √n·Z*_Σ, so score_rank_val()'s Σ/√n is Z*_Σ itself.
- * Z/σ_z = +2, −2 over two passes: S/√n = 0, not 2. Independent of the display
- * rows, which may fail to allocate. */
-enum { SC_ZS = 0,   /* Z/σ_z of the pass */
-       SC_ZD,       /* z_Δ, dn_z() of Δn */
-       SC_MAU, SC_SER, SC_DISP, SC_BYT, SC_SYNC, SC_N };
+ * closed passes of this round's scoring. Every measurement is ranked on its
+ * own (R of its pass, rank_span()); a number's value is ΣR/√n over its n
+ * measurements, and the pool is the numbers with the largest. R is signed
+ * with mean 0 for noise, so ordinary passes do not pile up. Independent of
+ * the display rows, which may fail to allocate. */
 typedef struct {
-    double   ch[SC_N][51];
-    uint32_t nch[SC_N][51];  /* passes that added to ch; 0 = channel missing */
-    double   key[51];        /* √n · Z*_Σ */
-    uint32_t n[51];          /* passes that added a Z*. Never saturates:
+    double   sum[51];        /* ΣR */
+    uint32_t n[51];          /* passes that added an R. Never saturates:
                               * score_rank_val() divides by it. */
     int    max_val, pool_size;
     bool   active;

@@ -18,7 +18,7 @@ In a skill, ⚠ marks a reading that misleads, not a trap.
 
 ## Purpose
 Rank lottery **numbers** (scoring → pool) and **combinations** (the pass) from camera readout noise.
-One key, the same function for both — Z\*, defined under **The ranking channels**. Scoring
+One key, the same function for both — R, defined under **The ranking channels**. Scoring
 **selects** the pool on that key; the pass **ranks** items on the same key.
 
 **How the cameras stay usable.** One OV5647 **or** IMX219 per node — `esp_video` binds whichever chip
@@ -76,40 +76,41 @@ across rounds a combination can recur — identity is **(round, index)**.
 - Pause stops the clock; Abort publishes the measured prefix.
 
 ### Phases and rounds
-How each works in full — the pool pick, Σ Z\* records, pool sizing, compaction, `/status` round fields:
+How each works in full — the pool pick, ΣR records, pool sizing, compaction, `/status` round fields:
 `main/CLAUDE.md` **Scoring and pass**, **Rounds**, **The full table**. Read it before touching
 `sensor.c`, `pool.c` or `archive.c`, or interpreting those figures.
 
 - **Phase 0 — scoring.** Each number is measured `?passes=` times (default 20), one `?srun=` window
   per number and pass in a fresh Fisher–Yates order. The **pool** is the numbers with the largest
-  Σ Z\*, compared per pass that added to it (Σ/√n), sized to the most combinations that fit `?maxruns=`.
-  ⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
+  ΣR, compared per pass that added to it (Σ/√n), sized to the most combinations that fit `?maxruns=`.
+  ⛔ No other pool criterion, no direction: R alone ranks the pool, the compaction and the pass.
   ⛔ Never repeat a target in place, in any form.
 - **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
 - **Results accumulate** across rounds; every statistic runs on the union of all rounds. At each
-  round boundary the 1000 items with the largest Z\* stay as rows, the rest merges into exact moments
+  round boundary the 1000 items with the largest R stay as rows, the rest merges into exact moments
   and the full table.
 - **Fixed numbers** `?fix=`: skill `start-params`. **Runs per round** preview: skill `ui`.
 
 ---
 
 ## The ranking channels
-One ranking key, `zstar_of()` in `stats.c`, used by the scoring pass and by `rank_key()`:
+One ranking key, `rank_span()` in `stats.c`, for the pass block and for every scoring pass:
 
-Z\* = √max(0, (γ·Z/σ_z)² + (ζ·max(0,Disp))² + (ε·Ser)² + (β·min(0,Mau))² + (η·max(0,Byt))² ± (α·z_Δ)² ± (κ·Sync)²),  ± = the sign of z_Δ / Sync
+R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
 
-γ α β ε ζ η κ are `?kz=` `?kdn=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1; 0 leaves
-that channel out; default γ = 1, the rest 0, so Z\* = |Z/σ_z|. Every channel is in σ of its own block;
-z_Δ is the node agreement Δn as a z, ±5 at most. **Z\* ≥ 0**; a missing channel adds nothing.
-Definitions of the columns and of σ_z, the scoring sum, scales and their bounds, worked examples, wire tags:
-skill `ranking-channels` — read it before touching the key, a column or a scale, or interpreting a table.
+u = one node's value of that channel against its own OTHER values of the span (leave-one-out), sums over the
+combined nodes. w = `?kz=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1, default 1, not all 0; λ = `?lam=`
+0..1, default 0,5. Sync enters as its own z. A missing channel leaves both sums. Definitions, worked examples,
+the scoring sum, wire tags: skill `ranking-channels` — read it before touching the key, a column or a scale, or
+interpreting a table.
 
-⛔ **Unusual means the cameras saw something TOGETHER.** z_Δ > 0 (they agreed) and Sync > 0 (they
-moved together) raise Z\*; z_Δ < 0 and Sync < 0 subtract their square and lower it, down to 0. Mau, Disp
-and Byt count only their low-entropy side; Z and Ser count either sign.
-⛔ **Nothing truncates an extreme item** — no cap, no clip; only z_Δ stops at 5.
-⚠ Z is divided by the σ of **that item's block**, frozen at close; there is **no** session-wide σ, and a
-key with no block σ is 0, never a fallback.
+⛔ **Every measurement is ranked on its own**, against every other one of the session: combinations in the pass
+tables, scoring windows in a ranking of their own (`scorelog.c`). They never mix.
+⛔ **R grows with the strength of the deviation AND with how many nodes share it.** Mau counts only −, Disp and Byt
+only + (per node); Z and Ser either sign.
+⛔ **Nothing truncates an extreme item, and nothing is clamped to 0** — R is signed, 0 is ordinary.
+⚠ R is computed from the per-node archives at block close and stored in the row; it cannot be rebuilt from the
+columns. NaN = not ranked, never 0.
 ⚠ Uncentred z ranks NODES, not items — a live table is meaningless before the first block closes.
 
 ## Stored z is RAW; ranking is block-centred
