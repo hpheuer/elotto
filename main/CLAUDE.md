@@ -32,7 +32,7 @@
   `NUM_RUNS` 1400.
   ⚠ A session with a pass is aborted at its start (`fault`) when the z archive, the block-σ table or
   the archive of a weighted channel cannot be had (`kdn` needs all of them). The full table is
-  optional, see the root CLAUDE.md.
+  optional, see **The full table** below.
 - ⚠ **The measurement path reads the ring in BLOCKS** — `camera_read_words()`, 112 words per call
   from `gcp_zscore_raw()`. `camera_read_word()` takes `s_mutex` and fences four times per
   32 bits; read that way, the reader — not PSRAM, not the camera — sets the session rate. Single words are for seeding only.
@@ -55,3 +55,21 @@
   `/status` `task_stack_free` is the least free stack this session — read it after adding locals
   or calls anywhere on that chain. `heap_int_*` / `heap_ps_*` (free, minimum, largest block) are
   the leak check: free must not fall from round to round.
+
+## The full table
+- **The full table**: every ranked or quarantined row a compaction merges is first copied to PSRAM with its
+  Z\* (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
+  the session is over, `/extremes` (Top-10, any column and direction, and Save's `?n=1000`)
+  chooses from the full table plus the rows still in `results[]` — every ranked pass item of the
+  session; `held` is that count. ⚠ Only after the session: one request scans the whole table on
+  the HTTP task. ⚠ Scoring runs are not in it. When fewer than `UNLIM_RUNS_MAX` rows are left the
+  session ends, so the table is never incomplete. RAM only, like `results[]`. The selection of a
+  finished session is kept, so the page's repeat polls cost no scan. It is allocated at the
+  session start in ten pieces; pieces that cannot be had shorten the table (the session then
+  ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 1400.
+  Save writes the whole table (`elotto_all<n>_….csv`).
+  ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
+  it would have no Z\*.
+  ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
+  `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
+  read them before touching anything that counts or indexes items.

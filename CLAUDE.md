@@ -138,22 +138,8 @@ stop survives as backstop for a compaction that cannot allocate.
   flagged. The rest merges into moments — pass mean/σ/χ²
   stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
   (`GET /extremes`) chooses from this archive plus the open round while the session runs.
-- **The full table**: every ranked or quarantined row a compaction merges is first copied to PSRAM with its
-  Z\* (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
-  the session is over, `/extremes` (Top-10, any column and direction, and Save's `?n=1000`)
-  chooses from the full table plus the rows still in `results[]` — every ranked pass item of the
-  session; `held` is that count. ⚠ Only after the session: one request scans the whole table on
-  the HTTP task. ⚠ Scoring runs are not in it. When fewer than `UNLIM_RUNS_MAX` rows are left the
-  session ends, so the table is never incomplete. RAM only, like `results[]`. The selection of a
-  finished session is kept, so the page's repeat polls cost no scan. It is allocated at the
-  session start in ten pieces; pieces that cannot be had shorten the table (the session then
-  ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 1400.
-  Save writes the whole table (`elotto_all<n>_….csv`).
-  ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
-  it would have no Z\*.
-  ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
-  `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
-  read them before touching anything that counts or indexes items.
+- **The full table** (PSRAM) takes every ranked or quarantined row a compaction merges; its limits, the block-σ cap
+  and the counter semantics after a compaction: `main/CLAUDE.md` **The full table** — read it before touching them.
   ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors, not a sample —
   never compute a distribution from its rows.
 - A truncated round draws a **random subset**; only the last round truncates.
@@ -328,11 +314,7 @@ with the exposure.
 ---
 
 ## Project structure
-`main/`: `sensor.c` the session (windows, scoring, pass, block close, soft-down) · `stats.c` the statistics,
-pure functions · `pool.c` the scoring sums and the pick · `archive.c` rows, centring, ranking, compaction,
-full table, jump board · `nodes.c` the slaves · `focus.c` display, clock, pause, Log · `elotto.c` boot and Ethernet · `web.c` server, origin guards,
-small commands · `web_page.c` + `www/*.html` the pages · `web_json.c` every JSON answer · `web_start.c` `/start` and the
-form memory · `start_params.c` the `/start` whitelist, ranges and defaults.
+Modules: `docs/ARCHITECTURE.md`; one file per concern in `main/`.
 ⚠ Calls go downwards only: web → sensor → archive → pool → stats (a rule, not enforced; lower modules read `g_cfg`, `g_run` and `g_net` directly). Every reader of `results[]` on the HTTP task goes
 through `archive.h`, which takes the archive lock.
 ⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it (except `sensor.c`, which writes the node health fields in `g_net`): `g_cfg` (the
