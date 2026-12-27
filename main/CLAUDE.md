@@ -73,3 +73,70 @@
   ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
   `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
   read them before touching anything that counts or indexes items.
+
+## Scoring and pass
+**Phase 0 — scoring.** It starts 2 s after the sweep before it (`SCORE_START_PAUSE_MS`, a visible
+break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 100, default 20;
+0 = continuous, only with `?maxruns=0`), each pass one
+`?srun=` window per number in a fresh Fisher–Yates order (never the same number back-to-back).
+After each pass the number's Σ Z\* is updated (skill `ranking-channels`); **the pool is the
+numbers with the largest Σ Z\*** when the whole scoring ends — in Eurojackpot both pools at once.
+⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
+⚠ The pick compares the sum **per pass that added to it** — Σ/√n (`score_rank_val()`) — so a
+number that lacks a pass is neither favoured nor penalised; with the same n everywhere that is the
+order of the sums. The cell, the scoring table's sort and Save keep the bare sum. The scoring table
+(`GET /extremes?score=1`, `RunResult` rows in their own buffer, never in `results[]`) is display
+only — the pool is picked from the sum in `elotto_task()`. Until a pass has closed a
+number's Σ is a dash and the rows stand in number order; the table runs at least 10 rows and down
+to the last pool member. **The scoring key is the pass key** — `zstar_of()`, after that pass's Mau exists.
+⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
+numbers each camera actually answered, then
+the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.
+⚠ All six other weights at 0 is z alone (Z/σ). `score_build_keys()` centres the span and publishes its σ; it does not build the key.
+Σ Z\* of every number (main and euro each their own record) is kept for every scoring
+of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRAM,
+`GET /extremes?sums=1`. A scoring aborted before any pass closed stores nothing; one aborted
+after closed passes stores those passes. Abort does not clear it. Save writes it.
+⛔ Never repeat a target in place, in any form.
+
+**Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
+`PairAcc[i][j]` accumulates per-block-centred moments → full Pearson matrix + per-node σ in
+`/status` (flagged if |r|·√n > 3). `close_block()` → `record_loop()` stores per-block offsets/σ and
+camera health; `drift_add()` regresses the per-block mean on the block index → `drift_slope`,
+`drift_t`; |t| > 3 flags real drift.
+
+⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not
+disabled. `?unlimited=0` and `POST /pool` answer **400**.
+`confirm=1` writes NVS form prefs only.
+
+## Rounds
+**Runs per round** `?maxruns=<n>` (default 100) sizes the pool of each round. The `results[]`-full
+stop survives as backstop for a compaction that cannot allocate.
+
+- **Pool sizing maximises COMBINATIONS MEASURED, nothing else**; the bonus preference is only the
+  tie-break.
+- **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
+  union of all rounds.
+- **Every round compact at the boundary**: the 1000 items with the **largest Z\*** stay as rows
+  (`rank_order()` in `archive.c`). ⚠ A row with no Z\* (a block without σ) is never kept.
+  Quarantined rows are not kept as rows — they go to the full table,
+  flagged. The rest merges into moments — pass mean/σ/χ²
+  stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
+  (`GET /extremes`) chooses from this archive plus the open round while the session runs.
+  ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors, not a sample —
+  never compute a distribution from its rows.
+- A truncated round draws a **random subset**; only the last round truncates.
+- `/status`: `unlimited` (always true), `runs_cap`, `round`, `round_base`, `round_done`, `round_total`,
+  `round_start_ms`. `completed` is session-wide, `total` the CURRENT round — ⚠ a progress bar must
+  use `round_done/round_total`. `round_start_ms` stamps when MEASURING began (sweep and scoring
+  excluded).
+- `/status` publishes `pool_main`/`pool_euro` for the whole running session. ⚠ They are withdrawn
+  at the ROUND BOUNDARY and before RUNNING, not at the scoring pass — deliberate (stale numbers
+  would stand through the insertion and the opening sweep).
+- **Sweeps and blocks.** Sweeps happen only at candidate points, never inside the
+  pass block, so the sweep interval can be overrun by at most one pass. Every candidate sits on a centring
+  boundary: every scoring PASS is its own centring span (`score_build_keys()` runs per pass), and
+  the pass block is its own. No operating point ever moves underneath a mean being subtracted.
+  ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and Z/σ_z
+  compares. That part is at most `(n−1)/√n` in the block's n; the factors are not.
+  (⚠ With `?maxruns=0` there is no pass and therefore no block at all.)

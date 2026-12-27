@@ -19,15 +19,12 @@ Rank lottery **numbers** (scoring → pool) and **combinations** (the pass) from
 One key, the same function for both — Z\*, defined under **The ranking channels**. Scoring
 **selects** the pool on that key; the pass **ranks** items on the same key.
 
-**How the cameras stay usable.** One OV5647 **or** IMX219 per node — `esp_video` probes both (OV at I2C 0x36, IMX at 0x10) and binds whichever chip answers. Frame-pair LSB — z is the camera bits. IMX219 streams packed RAW10 (4 pixels in 5 bytes); the extractor takes the 10-bit LSB. An OV5647 streams RAW10 1920×1080 unbinned on the slaves, RAW8 800×800 on the master (`sdkconfig.defaults` per repo). ⚠ **Never write an OV5647's registers while the sensor streams** — it stalls the MIPI output without tripping `stalls`. Its on-chip processing (ISP bits `0x5000`, black level `0x4009`, NVS overrides) and the buffer-layout trap: `components/elotto_camera/CLAUDE.md`.
-⚠ An IMX219 measures no `px` and no `zero_diff` (both read 0) and nothing gates on light —
-the enclosures are dark by decision; only `/linearity` measures `px` (above black, pedestal 16
-subtracted). `/status` `cam_sensor` names the bound chip. The **sweep**
-picks the exposure with the lowest **`raw_sigma`** among rungs that still look like noise (autocorr,
-dark / zero_diff)  — dispersion is what `rank_key()` divides by and what soft-down trips on;
-the bias is subtracted by the centring and costs nothing. If a node's block σ is too loud against its peers, **soft-down**
-takes it out of the combine; the next sweep recalibrates every node including the tripped one, and
-it returns after four clean blocks. When sweeps run: **Camera calibration**.
+**How the cameras stay usable.** One OV5647 **or** IMX219 per node — `esp_video` binds whichever chip
+answers; `/status` `cam_sensor` names it. Frame-pair LSB — z is the camera bits. ⚠ **Never write an
+OV5647's registers while the sensor streams** — it stalls the MIPI output without tripping `stalls`.
+Formats, on-chip processing, buffer layout: `components/elotto_camera/CLAUDE.md`.
+⚠ An IMX219 measures no `px` and no `zero_diff` (both read 0) and nothing gates on light — the
+enclosures are dark by decision; only `/linearity` measures `px`.
 
 ## Concept
 Ten-node ESP32-P4 array (`MAX_NODES` 10; per-node masks are `node_mask_t` = `uint16_t`, so 16 is the type ceiling). The master scores lottery numbers via GCP methodology; up to nine slaves
@@ -72,86 +69,30 @@ across rounds a combination can recur — identity is **(round, index)**.
   only block boundary: the pass parks there → `/loops` row, drift point, pairwise close, block
   centring, then a sweep candidate before the next round scores (when a sweep runs: **Camera
   calibration**). `?calint=` answers **400**.
-  ⚠ **A sweep is not a block boundary.** Sweeps happen only at candidate points, never inside the
-  pass block, so the 2 h can be overrun by at most one pass. Every candidate sits on a centring
-  boundary: every scoring PASS is its own centring span (`score_build_keys()` runs per pass), and
-  the pass block is its own. No operating point ever moves underneath a mean being subtracted.
-  ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and Z/σ_z
-  compares. That part is at most `(n−1)/√n` in the block's n; the factors are not.
-  (⚠ With `?maxruns=0` there is no pass and therefore no block at all.)
+  ⚠ **A sweep is not a block boundary**, and no operating point ever moves underneath a mean being
+  subtracted (`main/CLAUDE.md` **Rounds**).
 - Pause stops the clock; Abort publishes the measured prefix.
 
-### Phases
-**Phase 0 — scoring.** It starts 2 s after the sweep before it (`SCORE_START_PAUSE_MS`, a visible
-break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 100, default 20;
-0 = continuous, the `?maxruns=0` rule under v3), each pass one
-`?srun=` window per number in a fresh Fisher–Yates order (never the same number back-to-back).
-After each pass the number's Σ Z\* is updated (see **The ranking channels**); **the pool is the
-numbers with the largest Σ Z\*** when the whole scoring ends — in Eurojackpot both pools at once.
-⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
-⚠ The pick compares the sum **per pass that added to it** — Σ/√n (`score_rank_val()`) — so a
-number that lacks a pass is neither favoured nor penalised; with the same n everywhere that is the
-order of the sums. The cell, the scoring table's sort and Save keep the bare sum. The scoring table
-(`GET /extremes?score=1`, `RunResult` rows in their own buffer, never in `results[]`) is display
-only — the pool is picked from the sum in `elotto_task()`. Until a pass has closed a
-number's Σ is a dash and the rows stand in number order; the table runs at least 10 rows and down
-to the last pool member. **The scoring key is the pass key** — `zstar_of()`, after that pass's Mau exists.
-⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
-numbers each camera actually answered, then
-the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.
-⚠ All six other weights at 0 is z alone (Z/σ). `score_build_keys()` centres the span and publishes its σ; it does not build the key.
-Σ Z\* of every number (main and euro each their own record) is kept for every scoring
-of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRAM,
-`GET /extremes?sums=1`. A scoring aborted before any pass closed stores nothing; one aborted
-after closed passes stores those passes. Abort does not clear it. Save writes it.
-⛔ Never repeat a target in place, in any form.
+### Phases and rounds
+How each works in full — the pool pick, Σ Z\* records, pool sizing, compaction, `/status` round fields:
+`main/CLAUDE.md` **Scoring and pass**, **Rounds**, **The full table**. Read it before touching
+`sensor.c`, `pool.c` or `archive.c`, or interpreting those figures.
 
-**Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
-`PairAcc[i][j]` accumulates per-block-centred moments → full Pearson matrix + per-node σ in
-`/status` (flagged if |r|·√n > 3). `close_block()` → `record_loop()` stores per-block offsets/σ and
-camera health; `drift_add()` regresses the per-block mean on the block index → `drift_slope`,
-`drift_t`; |t| > 3 flags real drift.
-
-⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not
-disabled. `?unlimited=0` and `POST /pool` answer **400**.
-`confirm=1` writes NVS form prefs only.
-
-### Rounds
-**Runs per round** `?maxruns=<n>` (default 100) sizes the pool of each round. The `results[]`-full
-stop survives as backstop for a compaction that cannot allocate.
-
-- **Pool sizing maximises COMBINATIONS MEASURED, nothing else**; the bonus preference is only the
-  tie-break.
-- **Fixed numbers** `?fix=x` (form "Fixed numbers", 0 = off, remembered): the x main numbers
-  with the largest Σ Z\* are in **every** combination of the pass; the other nm−x come from
-  the next-best numbers, sized like any pool (main space C(p−x, nm−x) · C(q,2) ≤ `?maxruns=`, the
-  free part may grow to every remaining number). 6 of 49: x = 3..6, Eurojackpot: x = 2..5; the
-  bonus pool is sized as always. Needs `?maxruns=` ≥ 10, else **400**; a value outside the mode's
-  range **400**. `/status` `pool_fix`; `pool_main` lists the fixed numbers first.
-  ⚠ x = nm is ONE main combination: 6 of 49 x = 6 measures a single item per round, so its block
-  has no σ and every Z\* of it is 0.
-- **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
-  union of all rounds.
-- **Every round compact at the boundary**: the 1000 items with the **largest Z\*** stay as rows
-  (`rank_order()` in `archive.c`). ⚠ A row with no Z\* (a block without σ) is never kept.
-  Quarantined rows are not kept as rows — they go to the full table,
-  flagged. The rest merges into moments — pass mean/σ/χ²
-  stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
-  (`GET /extremes`) chooses from this archive plus the open round while the session runs.
-- **The full table** (PSRAM) takes every ranked or quarantined row a compaction merges; its limits, the block-σ cap
-  and the counter semantics after a compaction: `main/CLAUDE.md` **The full table** — read it before touching them.
-  ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors, not a sample —
-  never compute a distribution from its rows.
-- A truncated round draws a **random subset**; only the last round truncates.
-- `/status`: `unlimited` (always true), `runs_cap`, `round`, `round_base`, `round_done`, `round_total`,
-  `round_start_ms`. `completed` is session-wide, `total` the CURRENT round — ⚠ a progress bar must
-  use `round_done/round_total`. `round_start_ms` stamps when MEASURING began (sweep and scoring
-  excluded).
-- `/status` publishes `pool_main`/`pool_euro` for the whole running session. ⚠ They are withdrawn
-  at the ROUND BOUNDARY and before RUNNING, not at the scoring pass — deliberate (stale numbers
-  would stand through the insertion and the opening sweep).
-- The **Runs per round** field previews pool size and round length from the rate model in
-  `sensor.h` (the page takes `CYCLE_FIXED_MS` and the rate pair from it): skill `ui`.
+- **Phase 0 — scoring.** Each number is measured `?passes=` times (default 20), one `?srun=` window
+  per number and pass in a fresh Fisher–Yates order. The **pool** is the numbers with the largest
+  Σ Z\*, compared per pass that added to it (Σ/√n), sized to the most combinations that fit `?maxruns=`.
+  ⛔ No other pool criterion, no direction: Z\* alone ranks the pool, the compaction and the pass.
+  ⛔ Never repeat a target in place, in any form.
+- **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
+  ⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not
+  disabled.
+- **Results accumulate** across rounds; every statistic runs on the union of all rounds. At each
+  round boundary the 1000 items with the largest Z\* stay as rows, the rest merges into exact moments
+  and the full table. ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors,
+  not a sample — never compute a distribution from its rows.
+- ⚠ `/status` `completed` is session-wide, `total` the CURRENT round: a progress bar must use
+  `round_done/round_total`.
+- **Fixed numbers** `?fix=`: skill `start-params`. **Runs per round** preview: skill `ui`.
 
 ---
 
@@ -160,20 +101,19 @@ One ranking key, `zstar_of()` in `stats.c`, used by the scoring pass and by `ran
 
 Z\* = √max(0, (γ·Z/σ_z)² + (ζ·max(0,Disp))² + (ε·Ser)² + (β·min(0,Mau))² + (η·max(0,Byt))² ± (α·z_Δ)² ± (κ·Sync)²),  ± = the sign of z_Δ / Sync
 
-γ α β ε ζ η κ are `?kz=` `?kdn=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1 and independent; 0 leaves that channel out; default γ = 1, the rest 0, so Z\* = |Z/σ_z|. Every channel is in σ of its own block, so a 3 weighs the same anywhere: Mau −4 alone is 4, Z/σ_z 0,3 with Mau −4 is √(0,09 + 16) ≈ 4,0. **Z\* ≥ 0**; each channel's sign stays in its own column. A missing channel adds nothing. z_Δ = Φ⁻¹(1 − P_χ²(df)(df·Δn²)) (`dn_z()`), clamped to ±5; df = Σ over the five channels of (nodes − 1), 45 at 10 nodes: Δn = 0,8 → +1,9.
-⛔ **Unusual means the cameras saw something TOGETHER.** z_Δ > 0 (they agreed) and Sync > 0 (they moved together) raise Z\*; z_Δ < 0 (they contradicted) and Sync < 0 (they moved against each other) subtract their square and lower it, down to 0: Mau −4 with z_Δ −3 is √(16 − 9) ≈ 2,65; a lone camera glitch (z_Δ −5) takes Z\* to 0 unless the other channels exceed 5. Mau, Disp and Byt count only their low-entropy side — Mau only − (more compressible), Disp only + (ones-rate wandered more), Byt only + (more uneven bytes); the other side adds nothing (Mau +3 → 0). Z and Ser count either sign.
-**Σ Z\* in the scoring is not a sum of Z\***: each channel is summed with its sign (Z as Z/σ_z of its pass, Δn as z_Δ), and Z\*_Σ = the formula above on S_c/√n_c; the stored sum is √n·Z\*_Σ, so the Σ/√n pick ranks on Z\*_Σ. Z/σ_z +2 and −2 over two passes give 0. ⚠ The start form types each weight as a whole percent 0–100 and sends the fraction: 80 in the field is `?kdn=0.80`. `?kdn=80` is refused. A column enters Z\* only through its weight.
-- **Z** — binomial of the camera LSBs in that window, block-centred Stouffer combine; σ_z is that block's own sample σ; in the scoring the pass span's robust MAD estimate (sample σ below 5 numbers).
-- **Mau, Disp, Ser, Byt** — per node a window statistic (Maurer z, window σ, lag-1..4 serial z, byte χ² z), centred on that node's block mean (scoring: the pass mean; a node with < 2 values stays out), Stouffer over the combined nodes, divided by the block's own sample σ of that combine (scoring: the pass span's MAD σ, `node_span_col(…, robust)`): unit variance, read against 0, **—** until centred.
-- **Δn** — node agreement **pooled over Z, Mau, Ser, Disp and Byt** (`node_span_agree()`): per channel each node centred and divided by its own σ over the span (÷ n, not n − 1: in-span scaling would otherwise read Δn ≈ √((n−1)/n), 0,93 at n = 7), squared deviations from the nodes' mean summed over the channels, ÷ df. Read against **1**, null σ ≈ 0,1 at 10 nodes; enters Z\* as z_Δ, agreement adding and contradiction subtracting; **—** (never 0) when unknown. ⚠ A pass row stores no df: it is taken as 5·(k − 1), exact when every combined node reported every channel and has ≥ 3 items in the block. Scoring uses the exact df.
-- **Sync** — the cameras moving together inside the window: per time slot the products of every two combined nodes' slot z, summed over the slots and mapped through their exact null (a right-skewed quadratic form) to a N(0,1) z (saddlepoint r\*, `sync_rstar()`), centred on the block mean and divided by the block's own sample σ (scoring: the pass's MAD σ), read against 0, **—** until centred or with fewer than two nodes. Enters Z\* squared with its sign: + adds, − subtracts; a column and a scoring sum like the others.
-- How each column is built, its thresholds, the worked stack and the wire tags: skill `ranking-channels`.
+γ α β ε ζ η κ are `?kz=` `?kdn=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1; 0 leaves
+that channel out; default γ = 1, the rest 0, so Z\* = |Z/σ_z|. Every channel is in σ of its own block;
+z_Δ is the node agreement Δn as a z, ±5 at most. **Z\* ≥ 0**; a missing channel adds nothing.
+Definitions of the columns and of σ_z, the scoring sum, scales and their bounds, worked examples, wire tags:
+skill `ranking-channels` — read it before touching the key, a column or a scale, or interpreting a table.
 
-⚠ Ser and Byt are stored per row in thousandths (±32; `run_ser()` / `run_byt()`), so the `results[]` row stays 48 bytes.
-
-⚠ Z is divided by the σ of **that item's block**, frozen at close. There is **no** session-wide σ — `s_bsig[block].sig_p` (the block's **sample** σ) is the only scale; `/loops` does not publish it. The scoring span uses MAD×1,4826×n/(n−0,8) instead (`robust_sigma()`, called from `score_build_keys()`): at 12..50 numbers a lone extreme masks itself in a sample σ, at 252..400 pass items barely, and MAD is the noisier scale — more null items above 3 σ. A near-constant scoring span (σ² ≤ 1e-9) publishes σ_z 0. A key with no block σ is 0, never a fallback. Z\* is not re-standardised: with m of Z, Mau, Ser, Disp, Byt on, their part of Z\*² is ≈ χ² with m degrees of freedom under independence, and z_Δ, Sync add 0 on average, so a row with a missing channel ranks lower.
+⛔ **Unusual means the cameras saw something TOGETHER.** z_Δ > 0 (they agreed) and Sync > 0 (they
+moved together) raise Z\*; z_Δ < 0 and Sync < 0 subtract their square and lower it, down to 0. Mau, Disp
+and Byt count only their low-entropy side; Z and Ser count either sign.
+⛔ **Nothing truncates an extreme item** — no cap, no clip; only z_Δ stops at 5.
+⚠ Z is divided by the σ of **that item's block**, frozen at close; there is **no** session-wide σ, and a
+key with no block σ is 0, never a fallback.
 ⚠ Uncentred z ranks NODES, not items — a live table is meaningless before the first block closes.
-⛔ **Nothing truncates an extreme item** — no cap, no clip; only z_Δ stops at 5. ⚠ The scales still bound some channels: a value divided by the **sample** σ of its own span of n items cannot exceed (n−1)/√n (n = 252: 15,8; Euro scoring n = 12: 3,2), and a lone extreme inflates the σ that divides it. That holds for every pass channel, for Δn's per-node scales in the scoring too, and for each node's own scale inside Z before the combine. The scoring's Z/σ_z, Mau, Ser, Disp, Byt and Sync are divided by the MAD span σ and are not bound. ⚠ The last round of a session is short because Abort cut it.
 
 ## Stored z is RAW; ranking is block-centred
 - **`z_score` is the raw combined Stouffer z and is never rewritten.** It stays beside `z_ctr` in
@@ -197,7 +137,7 @@ start-form memory): skill `ui`.
   poll it no faster than every **5 s**, a header click at most once per second.
 - ⛔ **The camera-sigma jump board is a SUSPICION list, not a ranking** — the top row is the
   measurement whose z deserves the LEAST trust. It excludes nothing.
-- ⚠ **The start form's memory changes no API default**: only a start with `confirm=1` writes it,
+- ⚠ **The start form's memory changes no API default**: only a start with `confirm=1` writes it (NVS),
   and an omitted parameter still resolves to the compiled-in value.
 
 ---
@@ -212,64 +152,37 @@ sessions; what must hold is that they do not change **within** one.
 
 ## Pass-level health and node health
 Read `pass_mean`/`pass_sigma`/`pass_chi2`, `drift_t` and the pairwise matrix before any table.
-LSB σ is **not** 1  — judge the measured number, do not expect the unit-sigma null.
-**The software publishes the numbers and draws no verdict from them**; `PAIR_FLAG_T`/`DRIFT_FLAG_T`
-are display hints on `/diag` and gate nothing.
-
-**Soft-down** (`nodes[].soft_down`) takes a node out of the combine after a block with
-σ > `NODE_SOFT_TRIP_K` (1,5) × the median of all nodes' σ in that block (its own included).
-⚠ A node is judged only with `NODE_SOFT_MIN_N` 20 items in the block and at least two nodes — a
-round of `?maxruns=` 10..19 can never trip, so a loud camera stays in the combine there. Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) blocks under the
-peer-referenced bar (`clear_sig`, published per block in `/loops`). It never reboots
-anything. The sweeps that follow the block close (the round boundary, then the one before that
-round's pass) are what recalibrate it — soft-down itself does not call the ladder.
-- **σ is the only trip criterion.** |mean| is a flag (`mflag` in `/loops`), never an exclusion —
-  centring removes a constant block offset, and the offsets come from the exposure rung.
-  ⚠ Replay a threshold change against `/loops` before believing it.
-- `NODE_SOFT_MIN_COMBINE` is **1** — a solo combine is possible; `k` is kept per item.
-- **Quarantine**: a block a tripping node could have contaminated is excluded from ranking
-  (`skip_rank=1`) but stays in `results[]`. Fires on every trip, but only when that node was in the
-  block's combine. Its rows stay out of every table and statistic; compaction copies them to the
-  full table, and Save's `elotto_all<n>_…` writes them with `Quarantined` = 1 (`excl` in
-  `/extremes?full=1`).
-- A soft-down arm still records its per-node z (`s_node_z`).
-
-**A node whose camera stalls is REPORTED, DROPPED and REBOOTED** — nothing to fall back to by
-design. It replies `E:<reason>`; the master names it in `fault`, drops it, bumps `nodes[].reboots`,
-sends `R`; it rejoins the *next* session by discovery. The session aborts (`src_stalled`) only if
-the drop would leave fewer than two nodes. ⚠ **The master never reboots itself** — that would
-destroy `/loops` and the operator's results. It faults, reports, aborts.
-`/status` `reset_reason` (and the Log's first line, "Boot - reset reason …") names why the master
-last booted: `PANIC`/`*_WDT`/`CPU_LOCKUP` = it crashed, `SW` = OTA or restart, `POWERON`/`BROWNOUT`
-= power. The backtrace goes to UART only; a crashed master's last windows survive in the slaves'
-`/camlog` rings.
-
-A run that dies part-way produces **no z at all** (`gcp_zscore_raw()` returns false) — archived with
-`k=0` (VOID), never ranked, never normalised short.
+LSB σ is **not** 1 — judge the measured number, do not expect the unit-sigma null.
+**The software publishes the numbers and draws no verdict from them.**
+Thresholds, clearing, quarantine, reset reasons: skill `node-health` — read it before touching that
+code or explaining a tripped, dropped or rebooted node.
+- **Soft-down** takes a node whose block σ is too loud against its peers out of the combine; it
+  returns after four clean blocks. **σ is the only trip criterion**, never |mean|.
+- **Quarantined** blocks stay in `results[]` but out of every ranking and statistic.
+- **A node whose camera stalls is REPORTED, DROPPED and REBOOTED**; it rejoins the *next* session.
+  ⚠ **The master never reboots itself** — that would destroy `/loops` and the operator's results.
+- A run that dies part-way produces **no z at all** — archived VOID (`k=0`), never ranked, never
+  normalised short.
 
 ---
 
 ## Windows
 The "Now:" card, `/focus` and `/pause`: skill `ui`. The session is always unattended.
 - **Every window starts on fresh bits** (`onset_settle()`, all nodes flush in parallel on `M`;
-  the first pair after `M` is discarded unextracted)
-. ⚠ A flush that does not finish **voids the run** (`flush_timeouts`); `NODE_FLUSH_LIMIT` 3 in a row on one
+  the first pair after `M` is discarded unextracted).
+  ⚠ A flush that does not finish **voids the run** (`flush_timeouts`); `NODE_FLUSH_LIMIT` 3 in a row on one
   node are a camera fault: dropped and rebooted like a stall, the master only dropped.
 
 ---
 
 ## Camera calibration (per BLOCK)
-At every insertion the master broadcasts `K<budget_ms>,<segs>` and every node sweeps its exposure
-ladder, keeping the rung with the **lowest `raw_sigma` among candidates that clear the gates**; the
-incumbent stays unless a challenger beats it by 3 SE. Keep margin, `/calibrate` and the `/loops`
-`cam_*` fields in detail: skill `calibration`.
+At session start and at candidate points between blocks, on an interval of 15 min … 2 h, the master
+broadcasts `K<budget_ms>,<segs>` and every node sweeps its exposure ladder, keeping the rung with the
+**lowest `raw_sigma` among candidates that clear the gates**; the incumbent stays unless a challenger
+beats it by 3 SE. Schedule, budget, keep margin, `/calibrate` and the `cam_*` readout traps: skill
+`calibration`.
 **An IMX219 does not ladder**: exposure fixed at 1600 lines, the sweep is a health check that never
-moves the rung — so on this all-IMX219 array the settle pause below never fires — with no light
-gate (no DARK/ZDIFF). Details: `components/elotto_camera/CLAUDE.md` — read it before interpreting
-`/calibrate`.
-Sweeps run at session start and then at candidate points (end of a scoring pass, before the pass,
-round boundary) on an interval of 15 min … 2 h; the schedule, the budget and the readout traps
-(`cam_*`, `raw_sigma`, `/camtest`): skill `calibration`.
+moves the rung. Gates: `components/elotto_camera/CLAUDE.md` — read it before interpreting `/calibrate`.
 
 ⛔ **The bias gates nothing and selects nothing**. It is non-stationary per node on a
 timescale of minutes, only the SHAPE across a ladder is stable, and the centring subtracts it
@@ -378,7 +291,7 @@ gets pinned to the wrong interpreter and fails with "run 'idf.py fullclean'".
 .\build.ps1 -C ../elotto_slave build     # slave
 ```
 
-- `/update` and `POST /start` return **409** while a session runs. Abort first.
+- `POST /start` returns **409** while a session runs. Abort first.
 - ⚠ **Never OTA-flash while a session is running without asking the operator first.**
   Check `/status` `state` — if `running` (or not clearly idle/done/aborted), **ask** before
   aborting or flashing. Do not silently abort a live measurement to push firmware.

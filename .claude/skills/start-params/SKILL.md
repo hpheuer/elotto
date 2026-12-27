@@ -1,6 +1,6 @@
 ---
 name: start-params
-description: Every /start key, its range and default, the 400 refusals, the measuring-time and gap rules, ?maxruns=0 (scoring-only) and ?passes=0 (continuous). Read before touching the /start parser or choosing session parameters.
+description: Every /start key, its range and default, the 400 refusals, the measuring-time and gap rules, ?fix= (fixed numbers), ?maxruns=0 (scoring-only) and ?passes=0 (continuous). Read before touching the /start parser or choosing session parameters.
 ---
 
 # /start — keys, ranges, refusals
@@ -45,3 +45,13 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
 - Segment count follows from `RUN_SEGS_REF`/`RUN_MS_REF` in `elotto_link.h` (the nodes' time slots and the master's reply wait derive from the same pair; after a change flash every node), so nominal `?run=` matches the real
   `focus_win_ms` (short windows run a touch long by the fixed per-window onset overhead). ⚠ The
   per-node rate still varies, so `focus_win_ms` is set by the **slowest** node.
+
+## Fixed numbers
+- **Fixed numbers** `?fix=x` (form "Fixed numbers", 0 = off, remembered): the x main numbers
+  with the largest Σ Z\* are in **every** combination of the pass; the other nm−x come from
+  the next-best numbers, sized like any pool (main space C(p−x, nm−x) · C(q,2) ≤ `?maxruns=`, the
+  free part may grow to every remaining number). 6 of 49: x = 3..6, Eurojackpot: x = 2..5; the
+  bonus pool is sized as always. Needs `?maxruns=` ≥ 10, else **400**; a value outside the mode's
+  range **400**. `/status` `pool_fix`; `pool_main` lists the fixed numbers first.
+  ⚠ x = nm is ONE main combination: 6 of 49 x = 6 measures a single item per round, so its block
+  has no σ and every Z\* of it is 0.

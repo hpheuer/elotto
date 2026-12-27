@@ -1,0 +1,44 @@
+---
+name: node-health
+description: Soft-down (trip and clear thresholds), quarantine, stalled cameras, dropped or rebooted nodes, reset_reason, VOID runs and the pass-level health figures. Read before touching that code, changing a threshold, or explaining why a node was tripped, dropped or rebooted.
+---
+
+# Node health
+
+The standing rules are in the root `CLAUDE.md` (**Pass-level health and node health**).
+
+Read `pass_mean`/`pass_sigma`/`pass_chi2`, `drift_t` and the pairwise matrix before any table.
+LSB σ is **not** 1  — judge the measured number, do not expect the unit-sigma null.
+**The software publishes the numbers and draws no verdict from them**; `PAIR_FLAG_T`/`DRIFT_FLAG_T`
+are display hints on `/diag` and gate nothing.
+
+**Soft-down** (`nodes[].soft_down`) takes a node out of the combine after a block with
+σ > `NODE_SOFT_TRIP_K` (1,5) × the median of all nodes' σ in that block (its own included).
+⚠ A node is judged only with `NODE_SOFT_MIN_N` 20 items in the block and at least two nodes — a
+round of `?maxruns=` 10..19 can never trip, so a loud camera stays in the combine there. Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) blocks under the
+peer-referenced bar (`clear_sig`, published per block in `/loops`). It never reboots
+anything. The sweeps that follow the block close (the round boundary, then the one before that
+round's pass) are what recalibrate it — soft-down itself does not call the ladder.
+- **σ is the only trip criterion.** |mean| is a flag (`mflag` in `/loops`), never an exclusion —
+  centring removes a constant block offset, and the offsets come from the exposure rung.
+  ⚠ Replay a threshold change against `/loops` before believing it.
+- `NODE_SOFT_MIN_COMBINE` is **1** — a solo combine is possible; `k` is kept per item.
+- **Quarantine**: a block a tripping node could have contaminated is excluded from ranking
+  (`skip_rank=1`) but stays in `results[]`. Fires on every trip, but only when that node was in the
+  block's combine. Its rows stay out of every table and statistic; compaction copies them to the
+  full table, and Save's `elotto_all<n>_…` writes them with `Quarantined` = 1 (`excl` in
+  `/extremes?full=1`).
+- A soft-down arm still records its per-node z (`s_node_z`).
+
+**A node whose camera stalls is REPORTED, DROPPED and REBOOTED** — nothing to fall back to by
+design. It replies `E:<reason>`; the master names it in `fault`, drops it, bumps `nodes[].reboots`,
+sends `R`; it rejoins the *next* session by discovery. The session aborts (`src_stalled`) only if
+the drop would leave fewer than two nodes. ⚠ **The master never reboots itself** — that would
+destroy `/loops` and the operator's results. It faults, reports, aborts.
+`/status` `reset_reason` (and the Log's first line, "Boot - reset reason …") names why the master
+last booted: `PANIC`/`*_WDT`/`CPU_LOCKUP` = it crashed, `SW` = OTA or restart, `POWERON`/`BROWNOUT`
+= power. The backtrace goes to UART only; a crashed master's last windows survive in the slaves'
+`/camlog` rings.
+
+A run that dies part-way produces **no z at all** (`gcp_zscore_raw()` returns false) — archived with
+`k=0` (VOID), never ranked, never normalised short.

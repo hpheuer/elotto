@@ -7,6 +7,14 @@ Loaded when working in this component. The project-wide rules are in `/CLAUDE.md
 `ov5647_boot.c` boot registers. ⚠ The capture task's state stays `static` in `camera.c`; the other files
 reach it only through `camera_int.h`.
 
+## Sensors
+`esp_video` probes both chips: OV5647 at I2C 0x36, IMX219 at 0x10. An IMX219 streams packed RAW10
+(4 pixels in 5 bytes); the extractor takes the 10-bit LSB. An OV5647 streams RAW10 1920×1080 unbinned
+on the slaves, RAW8 800×800 on the master (`sdkconfig.defaults` per repo). `/linearity` `px` is above
+black, pedestal 16 subtracted.
+The sweep picks on `raw_sigma` because dispersion is what `rank_key()` divides by and what soft-down
+trips on.
+
 ## Extraction — where the rate stands
 Idle production is **~7,4 Mbit/s** on an OV5647 at RAW8, **~20,5 Mbit/s** at RAW10 1920×1080, and
 **~30 Mbit/s on an IMX219** (1640×1232, idle and loaded alike) — the sensor's ceiling: every
