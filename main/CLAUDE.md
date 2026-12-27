@@ -11,10 +11,10 @@
   external client out**. With a smaller table one open page fills it, and `lru_purge_enable`
   then evicts each newly accepted, still-silent client before its request is read — `curl` sees a
   successful TCP connect followed by an immediate close, every time, while the page keeps updating.
-  ⚠ That failure looks exactly like a dead HTTP task. **Open a second browser window**: if it
+  That failure looks exactly like a dead HTTP task. **Open a second browser window**: if it
   loads, the board is fine and the caller is being evicted.
 - **`GET /diagjson?all=1` is the COLLECTOR**: the whole array's front-end health in one request,
-  discovery order, IP per row. 409 while measuring. ⚠ `cal_*` is what the last SWEEP chose;
+  discovery order, IP per row. 409 while measuring. `cal_*` is what the last SWEEP chose;
   `exposure`/`gain` are LIVE — they differ after a manual `/expose` or an uncertified sweep.
 - `POST /expose?exp=<lines>[&gain=<g>]` sets one node's live operating point (trying a setting
   against a live reading; resets camera stats so `mean_px` answers in ~2 s). Not sticky —
@@ -44,8 +44,8 @@
   web server on `ELOTTO_CAM_CONSUMER_CORE` (both in `camera.h`). Plain `xTaskCreate()` is
   `tskNO_AFFINITY`, and the master creates `elotto_task` fresh on **every** `/start` — unpinned it
   shares a core with `cam_task` in about one session in three and **everything halves**.
-  ⚠ The signature is consumption halving EXACTLY while all other nodes stay normal.
-  ⚠ **One fast session proves nothing here** — it was intermittent. Re-test any new task in this
+  The signature is consumption halving EXACTLY while all other nodes stay normal.
+  **One fast session proves nothing here** — it was intermittent. Re-test any new task in this
   path over ~20 session starts.
 - ⚠ **`elotto_task`'s stack is load-bearing too**: `ELOTTO_TASK_STACK` 16384 (`sensor.h`). The
   deepest chain is the sweep candidate after a scoring pass — `score_run()` (~4,8 KB of locals) →
@@ -61,8 +61,8 @@
   Z\* (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
   the session is over, `/extremes` (Top-10, any column and direction, and Save's `?n=1000`)
   chooses from the full table plus the rows still in `results[]` — every ranked pass item of the
-  session; `held` is that count. ⚠ Only after the session: one request scans the whole table on
-  the HTTP task. ⚠ Scoring runs are not in it. When fewer than `UNLIM_RUNS_MAX` rows are left the
+  session; `held` is that count. Only after the session: one request scans the whole table on
+  the HTTP task. Scoring runs are not in it. When fewer than `UNLIM_RUNS_MAX` rows are left the
   session ends, so the table is never incomplete. RAM only, like `results[]`. The selection of a
   finished session is kept, so the page's repeat polls cost no scan. It is allocated at the
   session start in ten pieces; pieces that cannot be had shorten the table (the session then
@@ -70,7 +70,7 @@
   Save writes the whole table (`elotto_all<n>_….csv`).
   ⚠ Block σ is kept for `BSIG_MAX` 8192 blocks (`archive.c`), not `LOOP_HIST` 1024 — a row past
   it would have no Z\*.
-  ⚠ The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
+  The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
   `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —
   read them before touching anything that counts or indexes items.
 
@@ -92,7 +92,7 @@ to the last pool member. **The scoring key is the pass key** — `zstar_of()`, a
 ⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
 numbers each camera actually answered, then
 the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.
-⚠ All six other weights at 0 is z alone (Z/σ). `score_build_keys()` centres the span and publishes its σ; it does not build the key.
+All six other weights at 0 is z alone (Z/σ). `score_build_keys()` centres the span and publishes its σ; it does not build the key.
 Σ Z\* of every number (main and euro each their own record) is kept for every scoring
 of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRAM,
 `GET /extremes?sums=1`. A scoring aborted before any pass closed stores nothing; one aborted
@@ -118,7 +118,7 @@ stop survives as backstop for a compaction that cannot allocate.
 - **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
   union of all rounds.
 - **Every round compact at the boundary**: the 1000 items with the **largest Z\*** stay as rows
-  (`rank_order()` in `archive.c`). ⚠ A row with no Z\* (a block without σ) is never kept.
+  (`rank_order()` in `archive.c`). A row with no Z\* (a block without σ) is never kept.
   Quarantined rows are not kept as rows — they go to the full table,
   flagged. The rest merges into moments — pass mean/σ/χ²
   stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
@@ -130,7 +130,7 @@ stop survives as backstop for a compaction that cannot allocate.
   `round_start_ms`. `completed` is session-wide, `total` the CURRENT round — ⚠ a progress bar must
   use `round_done/round_total`. `round_start_ms` stamps when MEASURING began (sweep and scoring
   excluded).
-- `/status` publishes `pool_main`/`pool_euro` for the whole running session. ⚠ They are withdrawn
+- `/status` publishes `pool_main`/`pool_euro` for the whole running session. ⛔ They are withdrawn
   at the ROUND BOUNDARY and before RUNNING, not at the scoring pass — deliberate (stale numbers
   would stand through the insertion and the opening sweep).
 - **Sweeps and blocks.** Sweeps happen only at candidate points, never inside the
@@ -139,4 +139,4 @@ stop survives as backstop for a compaction that cannot allocate.
   the pass block is its own. No operating point ever moves underneath a mean being subtracted.
   ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and Z/σ_z
   compares. That part is at most `(n−1)/√n` in the block's n; the factors are not.
-  (⚠ With `?maxruns=0` there is no pass and therefore no block at all.)
+  (With `?maxruns=0` there is no pass and therefore no block at all.)

@@ -11,8 +11,10 @@ don’t annotate it. Git is the only archive.
 this file keeps only what bites across files or from the operator's side.
 
 Two markers, and only two:
-**⚠** a trap that bites the next time you touch this ·
+**⚠** a trap that bites the next time you touch this, and names the failure it causes ·
 **⛔** decided, do not re-open.
+A section whose whole subject is traps carries the marker once, in its heading.
+In a skill, ⚠ marks a reading that misleads, not a trap.
 
 ## Purpose
 Rank lottery **numbers** (scoring → pool) and **combinations** (the pass) from camera readout noise.
@@ -23,7 +25,7 @@ One key, the same function for both — Z\*, defined under **The ranking channel
 answers; `/status` `cam_sensor` names it. Frame-pair LSB — z is the camera bits. ⚠ **Never write an
 OV5647's registers while the sensor streams** — it stalls the MIPI output without tripping `stalls`.
 Formats, on-chip processing, buffer layout: `components/elotto_camera/CLAUDE.md`.
-⚠ An IMX219 measures no `px` and no `zero_diff` (both read 0) and nothing gates on light — the
+An IMX219 measures no `px` and no `zero_diff` (both read 0) and nothing gates on light — the
 enclosures are dark by decision; only `/linearity` measures `px`.
 
 ## Concept
@@ -122,7 +124,7 @@ key with no block σ is 0, never a fallback.
   accessor `rank_z()`. An open block is
   centred provisionally from `PASS_OPEN_MIN_N` 4 items on; below that `z_ctr` is the raw value.
 
-⚠ **Centring removes any real effect CONSTANT across a whole block.** Pre-registration decision:
+⛔ **Centring removes any real effect CONSTANT across a whole block.** Pre-registration decision:
 what remains visible is an effect varying **between items inside a block**.
 
 ### UI
@@ -193,7 +195,7 @@ the life of the board — `CONFIG_ELOTTO_CAM_REG_GAIN` 1023, clamped to the chip
 
 ## The per-window log — `GET /camlog` 
 **Every node keeps its own** ring of 512 windows (~25 min) — the only place a disturbance can
-still be located in time. ⚠ Pull it inside the session, per node; align by `tag`, never by
+still be located in time. Pull it inside the session, per node; align by `tag`, never by
 timestamps. Fields, ring and `rec` record: skill `camlog` — read it before interpreting a reply.
 
 ## ⚠ A session LOCKS every node's sensor 
@@ -204,11 +206,11 @@ releases it — ⚠ `SESSION_IDLE_MS` must stay above the 60 s settle pause, whi
 - ⚠ **OTA uses the same session predicate**: `/update`, `/boot` and `/reboot` (these two not with `?force=1`) answer 409 for the whole session on every
   node (slave: `slave_busy()`, master: `session_running()`). "Abort, then flash" works because `A`
   releases the slave latch.
-- ⚠ **The idle release is a deliberate hole**: a long parked phase leaves the latch to expire
+- ⛔ **The idle release is a deliberate hole**: a long parked phase leaves the latch to expire
   under it. It is kept because without it a master crash would leave every slave locked until
   someone rebooted it.
 
-- ⚠ The same three endpoints refuse a foreign web page (403): allowed are the node itself, a page
+- The same three endpoints refuse a foreign web page (403): allowed are the node itself, a page
   from a numeric address in the node's /24 (the master's `/diag` posts `/expose` to the slaves) and
   a local file (`tools/tune.html`). Opened by host name, the master's page cannot set a slave.
 
@@ -248,15 +250,15 @@ Commands, replies and UDP loss handling: **[components/elotto_link/CLAUDE.md](co
 
 ---
 
-## Nodes
+## ⚠ Nodes
 Ten boards, all IMX219: master 192.168.178.100 and slave0…slave8. IP/MAC/COM table: skill `flash`.
 **Say master/slave0…slave8, never the IP ending.**
-⚠ **Two silicon revisions**: slave4 … slave8 are ESP32-P4 rev v3.2, every other node rev v1.3. Support for <3.0 and
+**Two silicon revisions**: slave4 … slave8 are ESP32-P4 rev v3.2, every other node rev v1.3. Support for <3.0 and
 ≥3.0 is mutually exclusive, so the rev v3.2 boards run their own updater and slave images (`build_rev3`).
-⚠ Discovery stops at `MAX_SLAVES` (`MAX_NODES` − 1 = 9); a further answering slave is silently ignored.
-⚠ The master's UDP receive mailbox (`CONFIG_LWIP_UDP_RECVMBOX_SIZE`, `sdkconfig.defaults`) must hold
-2 × `MAX_SLAVES` replies (a build-time assert in `nodes.c`); raise both together.
-⚠ **Node order is DISCOVERY order**, not the slave number, and changes between sessions — the IP
+Discovery stops at `MAX_SLAVES` (`MAX_NODES` − 1 = 9); a further answering slave is silently ignored.
+The master's UDP receive mailbox (`CONFIG_LWIP_UDP_RECVMBOX_SIZE`, `sdkconfig.defaults`) holds
+2 × `MAX_SLAVES` replies; a build-time assert in `nodes.c` fails when it does not. Raise both together.
+**Node order is DISCOVERY order**, not the slave number, and changes between sessions — the IP
 per row (`/status` `nodes[]`, `/diagjson?all=1`) is what names a board; never map by position.
 
 ### Extraction — where the rate stands
@@ -264,7 +266,7 @@ Extractor rates, the cache autoload, frame quantisation and the extractor rules 
 **[components/elotto_camera/CLAUDE.md](components/elotto_camera/CLAUDE.md)** (loaded when working
 there). ⛔ Never change the live extractor without `/camtest` `r10_equal` + `r10l_equal` (RAW10) / `equal` (RAW8)
 true on the target.
-⚠ Three different Mbit/s figures (production, consumption, used) and the `focus_win_ms`-doubles
+Three different Mbit/s figures (production, consumption, used) and the `focus_win_ms`-doubles
 signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 
 ---
@@ -290,13 +292,13 @@ gets pinned to the wrong interpreter and fails with "run 'idf.py fullclean'".
 - ⚠ **Never OTA-flash while a session is running without asking the operator first.**
   Check `/status` `state` — if `running` (or not clearly idle/done/aborted), **ask** before
   aborting or flashing. Do not silently abort a live measurement to push firmware.
-- ⚠ **After every OTA, poll `fw_sha` in `/status` until it CHANGES**.
-  ⚠ "All nodes run the same code" is a policy, not a fact — `fw_sha` per node is in
+- **After every OTA, poll `fw_sha` in `/status` until it CHANGES**.
+  "All nodes run the same code" is a policy, not a fact — `fw_sha` per node is in
   `/diagjson?all=1`.
 - Flash commands, boot slots, a node that refuses port 80, USB recovery: skill `flash`.
 
 ## Rules
-- ⚠ **Never edit sdkconfig manually.** Edit `sdkconfig.defaults`, delete `sdkconfig`, let the build
+- **Never edit sdkconfig manually.** Edit `sdkconfig.defaults`, delete `sdkconfig`, let the build
   regenerate it, verify the diff. Every project has a `sdkconfig.defaults` and sets `IDF_TARGET` in
   its CMakeLists — without both, a regenerate loses settings or fails.
 - Target is always esp32p4.
@@ -307,4 +309,4 @@ gets pinned to the wrong interpreter and fails with "run 'idf.py fullclean'".
 
 ---
 
-For people: `README.md` and `docs/ARCHITECTURE.md` (data flow, modules, HTTP API). ⚠ Keep them in step with the code; the rules are here.
+For people: `README.md` and `docs/ARCHITECTURE.md` (data flow, modules, HTTP API). Keep them in step with the code; the rules are here.

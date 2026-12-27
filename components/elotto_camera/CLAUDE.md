@@ -27,7 +27,7 @@ re-arms L1 and L2 before EVERY pair over that pair's two buffers. Never point it
 bench that did left the chip slower (`ms_extract` 60–77) until a power cycle; `esp_restart()` does not
 clear that. Armed once, the L2 switches itself
 off and `ms_extract` falls back to ~120 (4 frames). `/camtest` `al_l2_ctrl` must read ENA (bit 0) set.
-⚠ **The pair cycle is quantised to whole frames (~33,3 ms)**: the CSI driver overwrites
+**The pair cycle is quantised to whole frames (~33,3 ms)**: the CSI driver overwrites
 its last buffer until a free one is queued, so the second frame of every pair waits for the next
 frame end. A faster extractor pays only when it crosses a frame boundary (3 → 2 frames needs
 `ms_extract` below ~64 ms); in between the saving turns into `ms_wait`.
@@ -51,11 +51,11 @@ frame end. A faster extractor pays only when it crosses a frame boundary (3 → 
 - **`GET /camtest`** runs the byte-wise reference against the word-wise path on the node's own
   silicon; `cam_extract_ref()` stays compiled in as the definition of correct.
   ⛔ **Do not change the live extractor without it.** 409 while measuring; master only.
-  ⚠ Its `ns_*` vary ~10 % (it benchmarks while the capture task extracts) — for live cost read
+  Its `ns_*` vary ~10 % (it benchmarks while the capture task extracts) — for live cost read
   `ms_extract` from `/diagjson`.
 
 ## OV5647 — on-chip processing and buffer layout
-**OV5647 on-chip processing:** the driver's format table sets `0x5000 = 0xff`; `ov_boot_apply()` clears bits 7/2/1/0 (lens shading, black/white defect-pixel cancel, colour interpolation) → `0x78`. ⚠ Bit 0 acts on RAW — set, the LSB carries lag-2/lag-4 autocorrelation and a lower bias. Bits 6/5/4/3 stay on; bit 5 (RAW gamma) shows no effect on the LSB (bit naming from the OV5640/OV5645 tables in the same driver). The black level target `0x4009` is **128** DN (reset default 16 — the driver never writes `0x4009`). ⚠ At 16 the dark noise sits at code 0 and is clipped — LSB bias 0,35–0,46, σ 1,6–2,6, Bayer-periodic autocorrelation; the lens-shading gain hid exactly that. Both are firmware defaults applied at boot (`ov_boot_apply()`); per-node NVS overrides — `POST /expose?isp=0|1`, `?reg=<r>&val=<v>` (up to 8, written last), `?clr=1`, then `/reboot`; `?rd=<r>` reads a register. ⚠ **Never write these registers while the sensor streams** — it stalls the OV5647's MIPI output without tripping `stalls`. `/expose` and `/calibrate` report `isp`. ⚠ The layout
+**OV5647 on-chip processing:** the driver's format table sets `0x5000 = 0xff`; `ov_boot_apply()` clears bits 7/2/1/0 (lens shading, black/white defect-pixel cancel, colour interpolation) → `0x78`. ⚠ Bit 0 acts on RAW — set, the LSB carries lag-2/lag-4 autocorrelation and a lower bias. Bits 6/5/4/3 stay on; bit 5 (RAW gamma) shows no effect on the LSB (bit naming from the OV5640/OV5645 tables in the same driver). The black level target `0x4009` is **128** DN (reset default 16 — the driver never writes `0x4009`). At 16 the dark noise is clipped at code 0; the lens-shading gain hid exactly that. Both are firmware defaults applied at boot (`ov_boot_apply()`); per-node NVS overrides — `POST /expose?isp=0|1`, `?reg=<r>&val=<v>` (up to 8, written last), `?clr=1`, then `/reboot`; `?rd=<r>` reads a register. ⚠ **Never write these registers while the sensor streams** — it stalls the OV5647's MIPI output without tripping `stalls`. `/expose` and `/calibrate` report `isp`. ⚠ The layout
 comes from the FOURCC (`BG10`), not from `sizeimage` — esp_video leaves that 0. `GET /camtest?dump=1` shows what the buffer really holds.
 
 ## Sweep — rungs and gates
@@ -73,20 +73,20 @@ ladder), no stuck frames, `mean_px` ≥ 5,0,
 
 - A dark OV5647 still ladders the exposure and keeps the `mean_px` ≥ 5,0 floor; the fixed dark
   rung is IMX219 only.
-- `raw_runs_z` is published per sweep rung and gates nothing. ⚠ 0,0 in a measurement window means
+- `raw_runs_z` is published per sweep rung and gates nothing. 0,0 in a measurement window means
   NOT ARMED, not "perfectly random" (`raw_trans` says which).
 - Between rungs the sweep discards `CAL_STEP_SETTLE_PAIRS` 8 frame pairs (~0,44 s) before scoring
   the rung — driver queue plus margin. The ~1 min drift is not waited out per rung: it moves
   the bias, which selects nothing, and 9 × 60 s would cost a third of a round.
 
 ## Rates — which Mbit/s is which
-- ⚠ **`mbit_s` is PRODUCTION, `consume_mbit_s` is what a measurement READ**. The first
+- **`mbit_s` is PRODUCTION, `consume_mbit_s` is what a measurement READ**. The first
   counts words the ring then discarded, so a slow consumer reads HIGH on it. `/diag` shows the
   second; use the first only for the sensor ceiling and `/camtest`. The node table's
   Mbit/s is a THIRD figure, the **used** rate: bits that entered the node's z per second of session
   time (`z_n` × segments × 224 / `elapsed_ms`, segments = `srun_segs` and `run_segs` weighted by
   the session's `win_score` / `win_pass` window counts); the other two are in its hover text.
-- ⚠ **If `focus_win_ms` ever doubles** (~5,13 s → ~10,2 s at identical parameters), suspect an
+- **If `focus_win_ms` ever doubles** (~5,13 s → ~10,2 s at identical parameters), suspect an
   unpinned task in the measuring path, not the camera — signature: consumption halves
   exactly on that node alone (task core rule: `main/CLAUDE.md` **Resources**).
 - This component serves `/camlog`, `/linearity`, `/expose`, `/calibrate` and `/camtest` for **every**
