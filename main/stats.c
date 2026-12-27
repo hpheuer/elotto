@@ -201,13 +201,17 @@ static double sync_rstar(double c, const int *m, int nt)
  * every two combined nodes' slot z, (Σz)² − Σz² over 2, summed over the
  * slots, then mapped to a N(0,1) z for independent cameras (sync_rstar()).
  * Products only, never a node's own square: a camera's own dispersion is
- * Disp and must not read as agreement. NaN without a pair.
+ * Disp and must not read as agreement. NaN without two slots that hold a pair.
+ * A slot z is against its window's own bias, so the nt slots of a node span
+ * nt − 1 dimensions and c has the null of nt − 1 independent slots: one term
+ * less, the one of the slot with the fewest nodes. Exact for equal, disjoint,
+ * full slots; the split of a pair over two slots leaves a small rest.
  * ⚠ The null assumes unit-variance slot z; the block centring and σ that
  * follow (center_block(), sync_scale()) absorb a scale off 1. */
 double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
 {
     double c = 0.0;
-    int    m[EL_SLOTS], nt = 0;
+    int    m[EL_SLOTS], nt = 0, lo = 0;
     for (int t = 0; t < EL_SLOTS; t++) {
         double s = 0.0, ss = 0.0;
         int    k = 0;
@@ -217,9 +221,13 @@ double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
         }
         if (k < 2) continue;
         c += 0.5 * (s * s - ss);
-        m[nt++] = k - 1;
+        m[nt] = k - 1;
+        if (m[nt] < m[lo]) lo = nt;
+        nt++;
     }
-    return nt > 0 ? sync_rstar(c, m, nt) : NAN;
+    if (nt < 2) return NAN;
+    m[lo] = m[--nt];
+    return sync_rstar(c, m, nt);
 }
 
 /* Weight as used by R: NaN and anything outside (0, 1] becomes 0 (off)

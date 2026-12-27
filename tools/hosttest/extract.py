@@ -74,10 +74,11 @@ EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16
   *nf=s_full_n-used; for(int j=0;j<*nf;j++) full[j]=full_row[used+j].index; return end; }
 static uint64_t nx(uint64_t*s){uint64_t z=(*s+=0x9E3779B97F4A7C15ull);z=(z^(z>>30))*0xBF58476D1CE4E5B9ull;z=(z^(z>>27))*0x94D049BB133111EBull;return z^(z>>31);}
 static double nrm(uint64_t*s){double u=((nx(s)>>11)+0.5)/9007199254740992.0,v=((nx(s)>>11)+0.5)/9007199254740992.0;return sqrt(-2*log(u))*cos(6.283185307179586*v);}
-/* null: independent N(0,1) slots through window_sync(); sums for moments + tail counts */
+/* null: independent cameras, each slot against its window's mean as camera_win_slots() does, through window_sync(); sums for moments + tail counts */
 EX void mc(uint64_t seed,int N,int nodes,int slots,double *o){ float sl[MAX_NODES][EL_SLOTS];
   static const double T[8]={-4,-3,-2,-1,1,2,3,4};
   for(int q=0;q<N;q++){ for(int i=0;i<10;i++)for(int t=0;t<10;t++) sl[i][t]=(i<nodes&&t<slots)?(float)nrm(&seed):NAN;
+    for(int i=0;i<nodes;i++){double a=0;for(int t=0;t<slots;t++)a+=sl[i][t]/slots;for(int t=0;t<slots;t++)sl[i][t]-=(float)a;}
     double z=window_sync(sl,(node_mask_t)((1u<<nodes)-1)); if(!isfinite(z)){o[12]++;continue;}
     o[0]++;o[1]+=z;o[2]+=z*z;o[3]+=z*z*z; for(int k=0;k<8;k++) o[4+k]+= k<4? z<T[k] : z>T[k]; } }
 '''

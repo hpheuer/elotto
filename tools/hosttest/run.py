@@ -124,7 +124,7 @@ for _ in range(3000):
     for t in range(10):
         v=[C.c_float(sl[i][t]).value for i in range(10) if mk>>i&1 and fin(sl[i][t])]
         if len(v)>1: c+=sum(v[a]*v[e] for a in range(len(v)) for e in range(a)); ms.append(len(v)-1)
-    g=L.window_sync((C.c_float*100)(*[x for r in sl for x in r]),C.c_uint16(mk)); r=rs(c,ms) if ms else nan
+    g=L.window_sync((C.c_float*100)(*[x for r in sl for x in r]),C.c_uint16(mk)); r=rs(c,sorted(ms)[1:]) if len(ms)>1 else nan
     b=max(b,0 if math.isnan(g) and math.isnan(r) else abs(g-r))
 ck('window_sync vs pair products',b<1e-6,f'max err {b:.1e}')
 # 6 whole block
@@ -206,14 +206,16 @@ ck('compaction: ends the session while one more still fits',compact(25000,25000-
 e,h,f=compact(0); ck('compaction: without a full table every row is held',not e and h==list(range(n)) and not f)
 # 7 null of Sync, independent cameras
 def job(a): o=(d*13)(); L.mc(C.c_uint64(a[0]),a[1],a[2],a[3],o); return list(o)
-cfg=[(10,10),(9,10),(5,10),(2,10),(10,3),(3,1),(2,1)]; per=50000; parts=8
+cfg=[(10,10),(9,10),(5,10),(2,10),(10,5),(10,3),(10,2),(3,2),(10,1)]; per=50000; parts=8
 with ThreadPoolExecutor(6) as ex:
     res=list(ex.map(job,[(1000*a+b+1,per,k,s) for a,(k,s) in enumerate(cfg) for b in range(parts)]))
 print('Sync null: nodes x slots | mean sd skew | P(z<-3) P(z<-2) P(z>2) P(z>3) relative to N(0,1)')
 for a,(k,s) in enumerate(cfg):
-    o=[sum(x) for x in zip(*res[a*parts:(a+1)*parts])]; n=o[0]; m=o[1]/n; v=o[2]/n-m*m; sk=(o[3]/n-3*m*o[2]/n+2*m**3)/v**1.5
+    o=[sum(x) for x in zip(*res[a*parts:(a+1)*parts])]; n=o[0]
+    if s==1: ck('Sync: one slot has no value',n==0); continue
+    m=o[1]/n; v=o[2]/n-m*m; sk=(o[3]/n-3*m*o[2]/n+2*m**3)/v**1.5
     t=[o[4+i]/n/N.cdf(-abs(x)) for i,x in enumerate((-4,-3,-2,-1,1,2,3,4))]
     print(f'  {k:2}x{s:<2} {m:+.3f} {math.sqrt(v):.3f} {sk:+.3f} | {t[1]:.2f} {t[2]:.2f} {t[5]:.2f} {t[6]:.2f}  nan={o[12]:.0f}')
-    if (k,s)==(10,10): ck('Sync null 10x10 is N(0,1)',abs(m)<.01 and abs(v-1)<.02 and abs(sk)<.03 and all(abs(t[i]-1)<.15 for i in(1,2,5,6)))
+    if (k,s) in((10,10),(10,5)): ck(f'Sync null {k}x{s} is N(0,1)',abs(m)<.01 and abs(v-1)<.02 and abs(sk)<.03 and all(abs(t[i]-1)<.15 for i in(1,2,5,6)))
 params.check(ck,_clang,_dir)
 print('FAILED' if fail else 'ALL PASSED',fail); sys.exit(fail>0)
