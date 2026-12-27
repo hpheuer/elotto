@@ -44,7 +44,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
 - **Chance** (both rankings on R, last column of Save's CSVs): how many of all measurements reach
   at least this R when the cameras are independent. Simulated in the page (`chance()`), its formula is a
   copy of `rank_q_null()`/`rank_span()`: ⚠ change both together. Sync counts as N(0,1); at 0,5 s windows
-  its right tail is fatter, R > 3 is then 0,83 % instead of 0,77 %.
+  its right tail is fatter, 0,5 % over 3σ instead of 0,13 %.
 - **Camera-sigma jump board**: the largest changes in a node's own camera noise from its previous
   measurement to this one, session-wide (`WSIG_KEEP_N` 100 rows, PSRAM; `/status` `wsig` carries
   the first ten). Only a node that was in that item's combine enters it; every node's jump still

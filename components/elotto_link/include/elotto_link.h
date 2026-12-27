@@ -48,11 +48,13 @@ static inline uint32_t el_win_ms(int nseg)
  * from the receipt of `M`, each el_slot_us(nseg) wide. The width follows from
  * the segment count on the wire by this ONE function, so every node cuts the
  * same slots: the nominal window (el_win_ms()) plus the ~0,2 s a window opens
- * after `M`, over EL_SLOTS, never under EL_SLOT_MIN_MS (a frame pair is
- * ~0,1 s — a short window fills only its first slots).
+ * after `M`, over EL_SLOTS, never under EL_SLOT_MIN_MS: a window under ~0,8 s
+ * fills only its first slots. ⚠ The minimum must stay above the frame pair cycle
+ * (/diagjson ms_pair, 67..71 ms): a slot narrower than one pair has no value,
+ * and Sync is then empty for every window.
  * Pairs past the last slot are not counted. */
 #define EL_SLOTS            10
-#define EL_SLOT_MIN_MS      250
+#define EL_SLOT_MIN_MS      100
 static inline uint32_t el_slot_us(int nseg)
 {
     uint32_t ms = (el_win_ms(nseg) + 200u) / EL_SLOTS;
