@@ -23,8 +23,8 @@ and rank Eurojackpot and 6-of-49 numbers and combinations by how unusual that no
   The master combines the answers into one value.
 - **Session:** score every number, pick the best as a pool, measure every combination of that pool
   once, start again. It ends on Abort or after 72 hours.
-- **Result:** tables ranked on one key, Z\*, live on the master's web page. *Save* writes them as
-  CSV. Results live in RAM only.
+- **Result:** tables ranked on one key, Z\*, live on the master's web page. *Save* downloads them as
+  CSV files in one ZIP. Results live in RAM only.
 
 More in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: data flow, the ranking key, modules, error handling
 and the HTTP API.

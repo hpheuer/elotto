@@ -1,6 +1,6 @@
 // The master's web page in a headless Chrome: node tools/hwtest/page.js http://192.168.178.100 10
-// Started by run.py. CHROME= overrides the browser's path. Starts sessions. Needs node 22 or later.
-const {spawn} = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
+// Started by run.py. CHROME= overrides the browser's path. Starts sessions. Needs node 22.2 or later.
+const {spawn} = require('child_process'), fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
 const HOST = process.argv[2], NODES = Number(process.argv[3]);
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const CHANNELS = 'kmau=1&kser=1&kdisp=1&kbyt=1&ksync=1&kdn=0.5';
@@ -64,6 +64,22 @@ async function connect() {
   }};
 }
 
+// The names in a stored ZIP, null if a checksum, a folder or the directory is wrong.
+function zipNames(file) {
+  const b = fs.readFileSync(file), names = [], end = b.length - 22, folder = path.basename(file, '.zip') + '/';
+  if (end < 0 || b.readUInt32LE(end) !== 0x06054b50) return null;
+  let at = b.readUInt32LE(end + 16);
+  for (let i = 0; i < b.readUInt16LE(end + 10); i++) {
+    if (b.readUInt32LE(at) !== 0x02014b50) return null;
+    const size = b.readUInt32LE(at + 24), len = b.readUInt16LE(at + 28), local = b.readUInt32LE(at + 42);
+    const name = b.toString('utf8', at + 46, at + 46 + len), data = local + 30 + len;
+    if (!name.startsWith(folder) || zlib.crc32(b.subarray(data, data + size)) !== b.readUInt32LE(at + 16)) return null;
+    names.push(name.slice(folder.length));
+    at += 46 + len;
+  }
+  return at === end ? names : null;
+}
+
 const click = id => `document.getElementById('${id}').click()`;
 const running = async () => (await status()).state === 'running';
 async function session(params, items) {
@@ -83,8 +99,11 @@ async function test() {
     for (const f of fs.readdirSync(saved)) fs.unlinkSync(path.join(saved, f));
     const files = () => fs.readdirSync(saved).filter(f => !f.endsWith('crdownload'));
     await tab.run(click('btnSave'));
-    await until(() => files().length >= count, 25000);
-    check(name, files().length === count && files().some(f => /sums/.test(f)) === (count === 4), files().join(' '));
+    await until(() => files().length, 25000);
+    await sleep(600);                        // a second download would be a fault
+    const names = files().length === 1 && zipNames(path.join(saved, files()[0]));
+    check(name, names && names.length === count && names.some(f => /sums/.test(f)) === (count === 4),
+          files().concat(names || 'not one valid ZIP').join(' '));
   };
 
   const before = await memory();
@@ -118,12 +137,12 @@ async function test() {
                 "/sortBy\\('mau'\\)/.test(t.getAttribute('onclick'))).click()");
   await sleep(2500);
   check('sort by Mau', (await tables()).some(n => n >= 10));
-  await save('Save without a scoring: three files', 3);
+  await save('Save without a scoring: a ZIP of three files', 3);
 
   await session('mode=1&run=0.5&srun=0.2&gap=0&maxruns=10&passes=1&cal=0&' + CHANNELS, 6);
   await tab.open('/');
   await until(async () => (await tables()).some(n => n >= 5));
-  await save('Save with a scoring: four files', 4);
+  await save('Save with a scoring: a ZIP of four files', 4);
   check('no script errors on /', !tab.errors.length, tab.errors.slice(0, 4));
 
   tab.errors.length = 0;

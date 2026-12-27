@@ -22,18 +22,18 @@ API default) are in the root `CLAUDE.md` under **UI**.
   `dir=` without `sort=`, an unknown value and a truncated value or query (> 95
   characters) answer **400**. A row without a value in the sorted column is not listed. The sort
   never changes the compaction archive or the pool.
-- **Save** writes four files in one step (CSV for a German Excel: `;`, decimal comma, BOM):
+- **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to four files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
   the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's Σ Z\* for every
   scoring still in RAM), `elotto_params_….txt` (the parameters that ran, both windows, the formula
   with its weights) and `elotto_jumps_….csv` (`/extremes?jumps=1`, the whole jump board). The pass
   items once the session is over: `elotto_all<n>_…`, every ranked pass item plus the quarantined ones, from
-  `/extremes?full=1&from=<i>` in pages of 2000 index slots (`span`, `next`), written last; if it
+  `/extremes?full=1&from=<i>` in pages of 2000 index slots (`span`, `next`); if it
   cannot be had the held extremes are written instead. While the session runs `full=1` answers
   **409** and the file is `elotto_top…` from `/extremes?n=1000` (`crit`/`dir` in the reply and the
   file name). A failed sums fetch skips that file; a failed jumps fetch falls back to the ten
   `/status` rows.
-  ⚠ The folder dialog exists only on a secure page; on the master's http address the files go to
-  the browser's download folder.
+  ⚠ The ZIP is built in the page and downloads only when every file has loaded; if the pass items
+  cannot be had at all, it holds the other files and the page says so.
   ⚠ In **scoring-only mode** (`maxruns=0`) the first file is built client-side from the sums — the
   numbers ranked by the selected criterion (`elotto_scored_<crit>_<dir>_…`).
   ⚠ `Passes` is the passes closed into the sum, continuous scoring included; after an abort

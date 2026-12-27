@@ -245,9 +245,7 @@ style='background:#a08030;color:#fff'>&#9208; Pause</button>
 <!-- Save: four files. /extremes?n=1000 is the 1000 items with the largest -->
 <!-- Z*; /extremes?sums=1 is every number's sum of Z*; the third -->
 <!-- file is the parameters that ran; the fourth is the whole camera-jump -->
-<!-- board (/extremes?jumps=1). Chrome/Edge on a secure page ask -->
-<!-- for one folder. ⚠ On the master's http address that dialog does not -->
-<!-- exist, so the four files go to the browser's download folder. Stays on -->
+<!-- board (/extremes?jumps=1). They are downloaded as one ZIP. Stays on -->
 <!-- screen after Done/Abort, when Pause and Abort are hidden. -->
 <button class='btn' id='btnSave' onclick='doSave()'
 style='background:#2e6b9e;color:#fff'>&#128190; Save</button>
@@ -762,7 +760,8 @@ function showRunBtns(run){
 document.getElementById('runBtns').style.display='flex';
 document.getElementById('btnPause').style.display=run?'':'none';
 document.getElementById('btnAbort').style.display=run?'':'none';}
-/* Four files. The CSVs are for a German Excel: ';' separator, decimal
+/* One ZIP with up to four files in one folder, elotto_<date>_<time>. The
+   CSVs are for a German Excel: ';' separator, decimal
    comma, UTF-8 BOM. First, the pass items: once the session is over
    elotto_all<n>_….csv, every ranked pass item (the full table,
    /extremes?full=1 in pages, by round and combination); while it runs
@@ -778,20 +777,38 @@ document.getElementById('btnAbort').style.display=run?'':'none';}
    Ser, Mau, Byt, k), the card's labels with the round in a column of its
    own (wsigWhat(): a scoring window is "scoring <X> pass <pass>"); the node
    is named from its address. ×σ is empty when wsig_sd is not positive.
-   Chrome/Edge ask for one folder (showDirectoryPicker) and write all of them
-   there. ⚠ That call exists only on a secure page. On the master's http
-   address it is absent, and the files go to the download folder.
-   Cancelling the dialog writes nothing. The picker must run in the click,
-   before the fetches, or the browser drops the user gesture. */
+   ⚠ A ZIP, because the browsers offer the folder dialog
+   (showDirectoryPicker) only on a secure page, which the master's http
+   address is not. */
 function doSave(){
 function f(v){return v===null||v===undefined?'':String(v).replace('.',',');}
 function textOf(lines){return '\ufeff'+lines.join('\r\n')+'\r\n';}
-function dl(name,text){
-var type=name.slice(-4)==='.txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8';
-var b=new Blob([text],{type:type});
-var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;
+function dl(name,blob){
+var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
 document.body.appendChild(a);a.click();a.remove();
-setTimeout(function(){URL.revokeObjectURL(a.href);},1500);}
+setTimeout(function(){URL.revokeObjectURL(a.href);},60000);}
+/* A ZIP of the files under one folder, stored uncompressed: local headers
+   with the data, then the central directory, then its end record. rec()
+   takes size, value, size, value … and packs them little-endian. */
+function zipOf(folder,files){
+var T=[],enc=new TextEncoder(),out=[],dir=[],off=0,dlen=0;
+for(var n=0;n<256;n++){var c=n;for(var k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);T[n]=c;}
+function crc(u){var c=-1;for(var i=0;i<u.length;i++)c=T[(c^u[i])&255]^(c>>>8);return (c^-1)>>>0;}
+function rec(a){var b=[];
+for(var i=0;i<a.length;i+=2)for(var k=0,v=a[i+1];k<a[i];k++){b.push(v&255);v=Math.floor(v/256);}
+return new Uint8Array(b);}
+var tm=d.getHours()<<11|d.getMinutes()<<5|d.getSeconds()>>1;
+var dt=(d.getFullYear()-1980)<<9|(d.getMonth()+1)<<5|d.getDate();
+files.forEach(function(file){
+var nm=enc.encode(folder+'/'+file.name),u=enc.encode(file.body);
+/* version 2.0, UTF-8 names, method 0, time, date, CRC, both sizes, name length, no extra field */
+var h=[2,20,2,0x800,2,0,2,tm,2,dt,4,crc(u),4,u.length,4,u.length,2,nm.length,2,0];
+var e=rec([4,0x02014b50,2,20].concat(h,[2,0,2,0,2,0,4,0,4,off]));
+out.push(rec([4,0x04034b50].concat(h)),nm,u);
+dir.push(e,nm);
+off+=30+nm.length+u.length;dlen+=e.length+nm.length;});
+var end=rec([4,0x06054b50,2,0,2,0,2,files.length,2,files.length,4,dlen,4,off,2,0]);
+return new Blob(out.concat(dir,[end]),{type:'application/zip'});}
 function w3(x){return (Math.round((+x||0)*1000)/1000).toFixed(3);}
 function paramsOf(st){
 var a=+st.k_dn||0,b=+st.k_mau||0,e=+st.k_ser||0,g=+st.k_disp||0,h=+st.k_byt||0,y=+st.k_sync||0,kz=kzOf(st);
@@ -900,7 +917,7 @@ m.textContent=keep;return R;});}
 return page(0).catch(function(){m.textContent='\u26a0 Full table save failed';return null;});}
 /* /status first: its state says whether the pass items are the held
    extremes (running: fetched here) or the full table (over: fetched after
-   the small files are written, see save()). */
+   the others, see passFile()). */
 function fetchAll(){
 return fetch('/status').then(function(r){return r.json();}).catch(function(){return LD||{};}).then(function(st){
 return Promise.all([st,
@@ -908,31 +925,21 @@ st.state==='running'?fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r)
 fetch('/extremes?sums=1').then(function(r){return r.json();}).catch(function(){return null;}),
 fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;})
 ]);});}
-function put(dir,built){
-if(!built.sumsOk)document.getElementById('msg').textContent='\u26a0 Sums save failed';
-if(dir){var chain=Promise.resolve();
-built.files.forEach(function(file){chain=chain.then(function(){
-return dir.getFileHandle(file.name,{create:true}).then(function(h){
-return h.createWritable().then(function(w){
-return w.write(file.body).then(function(){return w.close();});});})
-.catch(function(){dl(file.name,file.body);});});});
-return chain;}
-built.files.forEach(function(file,i){setTimeout(function(){dl(file.name,file.body);},i*400);});}
-var pick=(typeof showDirectoryPicker==='function')
-?showDirectoryPicker({id:'elotto-save',mode:'readwrite',startIn:'downloads'})
-:Promise.resolve(null);
-/* The small files are written at once, close to the click. The full table
-   of a finished session follows as its own file when it has loaded — it can
-   take a while. If it cannot be had, the held extremes are written instead. */
-function save(dir){return fetchAll().then(function(pair){
-var st=pair[0]||{};
-var first=Promise.resolve(put(dir,filesOf(pair)));
-if(st.state==='running'||st.runs_cap===0)return first;
-return first.then(fetchFull).then(function(all){
-if(all)return all.length?put(dir,{files:[allFile(all)],sumsOk:true}):null;
-return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();})
-.then(function(x){return put(dir,{files:[topFile(x)],sumsOk:true});});});});}
-pick.then(save,function(err){if(err&&err.name==='AbortError')return;return save(null);})
+/* The pass items of a finished session are the full table, which can take a
+   while to load. If it cannot be had, the held extremes are saved instead;
+   without those either, the other files are still saved. */
+function passFile(){
+return fetchFull().then(function(all){
+if(all)return all.length?allFile(all):null;
+return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}).then(topFile);});}
+fetchAll().then(function(pair){
+var st=pair[0]||{},built=filesOf(pair),warn=built.sumsOk?'':'\u26a0 Sums save failed';
+var more=(st.state==='running'||st.runs_cap===0)?Promise.resolve(null)
+:passFile().catch(function(){warn='\u26a0 Saved without the pass items';return null;});
+return more.then(function(file){
+if(file)built.files.unshift(file);
+dl('elotto_'+stamp+'.zip',zipOf('elotto_'+stamp,built.files));
+if(warn)document.getElementById('msg').textContent=warn;});})
 .catch(function(){document.getElementById('msg').textContent='\u26a0 Save failed';});}
 function doAbort(){
 fetch('/abort',{method:'POST'});

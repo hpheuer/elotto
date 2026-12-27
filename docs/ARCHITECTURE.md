@@ -72,7 +72,7 @@ stateDiagram-v2
 - **Closing the block** centres it, updates drift and the pairwise matrix, and takes a node that is
   too loud out of the combine (*soft-down*).
 - **Compaction** keeps the 1000 best rows in internal RAM and moves the rest to PSRAM.
-- Results live in RAM only. *Save* on the page writes them to files; the next start or a reboot
+- Results live in RAM only. *Save* on the page downloads them as one ZIP; the next start or a reboot
   drops them.
 
 ## Modules
