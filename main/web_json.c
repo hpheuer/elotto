@@ -111,7 +111,7 @@ static int emit_run(char *buf, int cap, const RunResult *r, bool euro)
  * snprintf returns the length it WOULD have written, not the length it did.
  * Feeding that back into `buf + pos` with `sizeof(buf) - pos` underflows the
  * size once `pos` reaches the cap and writes past the buffer — the bug class
- * send_chunk() below already fixes for the streamed handlers. These two helpers apply
+ * elotto_chunk_buf() already fixes for the streamed handlers. These two helpers apply
  * the same clamp to the JSON handlers that accumulate into a fixed buffer. */
 
 /* Remaining room in a fixed buffer, but never less than 1, so a producer that
@@ -148,19 +148,6 @@ static int buf_append(char *buf, size_t cap, int *pos, const char *fmt, ...)
     return buf_advance(cap, pos, n);
 }
 
-/* snprintf returns the length it WOULD have written, not the length it did.
- * Feeding that straight to httpd_resp_send_chunk() sends whatever follows the
- * buffer in memory — a streamed header once overran its buffer and shipped a
- * slice of adjacent memory with it. Clamp once, here, rather than at every
- * call site. ⚠ A zero-length chunk is the END of the response, so it is never
- * sent from here: only elotto_chunk(req, NULL, 0) ends one. */
-static esp_err_t send_chunk(httpd_req_t *req, const char *buf, int len, size_t cap)
-{
-    if (len <= 0) return ESP_OK;
-    if ((size_t)len >= cap) len = (int)cap - 1;
-    return elotto_chunk(req, buf, len);
-}
-
 /* /status goes out in chunks, so its buffer bounds one part, never the whole
  * document: before every part (a pool entry, a node, a pair, a row, a trip, …)
  * the buffer is sent and restarted once less than STATUS_PART_MAX is left.
@@ -177,7 +164,7 @@ static void status_spill(httpd_req_t *req, char *buf, size_t cap, int *pos,
         ESP_LOGE(TAG, "/status: a part overran the %u-byte buffer, the JSON is cut",
                  (unsigned)cap);
     if ((size_t)*pos + STATUS_PART_MAX < cap) return;
-    if (*err == ESP_OK) *err = send_chunk(req, buf, *pos, cap);
+    if (*err == ESP_OK) *err = elotto_chunk_buf(req, buf, *pos, cap);
     *pos = 0;
 }
 
@@ -550,7 +537,7 @@ esp_err_t status_handler(httpd_req_t *req)
     buf_append(buf, sizeof(buf), &pos, "]}");
 
     status_spill(req, buf, sizeof(buf), &pos, &err);
-    if (err == ESP_OK) err = send_chunk(req, buf, pos, sizeof(buf));
+    if (err == ESP_OK) err = elotto_chunk_buf(req, buf, pos, sizeof(buf));
     if (err == ESP_OK) err = elotto_chunk(req, NULL, 0);
     /* ESP_FAIL makes httpd close the socket instead of keeping a half-sent
      * response alive. */
@@ -575,14 +562,14 @@ static esp_err_t evlog_send(httpd_req_t *req)
     char buf[EVLOG_TXT + 64];
     int len = snprintf(buf, sizeof(buf), "{\"ev_seq\":%lu,\"ev\":[",
                        (unsigned long)evlog_seq());
-    send_chunk(req, buf, len, sizeof(buf));
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
     for (int i = 0; i < n; i++) {
         for (char *c = ev[i].txt; *c; c++)          /* JSON-safe: no escapes needed */
             if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '\'';
         len = snprintf(buf, sizeof(buf), "%s{\"seq\":%lu,\"t_ms\":%lu,\"txt\":\"%s\"}",
                        i ? "," : "", (unsigned long)ev[i].seq,
                        (unsigned long)ev[i].t_ms, ev[i].txt);
-        send_chunk(req, buf, len, sizeof(buf));
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
     return elotto_chunk_end(req);
@@ -608,7 +595,7 @@ esp_err_t loops_handler(httpd_req_t *req)
         g_blocks.loops_done, n, LOOP_HIST,
         g_blocks.drift_slope, g_blocks.drift_t,
         g_blocks.sigma_lo, g_blocks.sigma_hi);
-    send_chunk(req, buf, len, sizeof(buf));
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < n; i++) {
         const LoopStat *L = &g_blocks.loop_hist[i];
@@ -627,7 +614,7 @@ esp_err_t loops_handler(httpd_req_t *req)
             i ? "," : "", i + 1, (unsigned long)L->t_s,
             L->mean_n[0], L->mean, L->sigma, (int)L->cal_ms,
             L->win_ms, L->gap_ms, L->clear_sig, (int)L->quarantined, nn);
-        send_chunk(req, buf, len, sizeof(buf));
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
         for (int k = 0; k < nn; k++) {
             char lt_txt[16];                       /* NAN -> null, see status_handler */
             if (isfinite(L->die_temp[k]))
@@ -648,7 +635,7 @@ esp_err_t loops_handler(httpd_req_t *req)
                 L->cam_bias[k], L->cam_sig[k], L->cam_rsig[k], L->cam_px[k],
                 (L->soft_mask >> k) & 1, (L->trip_mask >> k) & 1,
                 (L->mean_mask >> k) & 1, lt_txt);
-            send_chunk(req, buf, len, sizeof(buf));
+            elotto_chunk_buf(req, buf, len, sizeof(buf));
         }
         elotto_chunk(req, "]}", 2);
     }
@@ -680,7 +667,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
         "{\"n\":%d,\"dropped\":%d,"
         "\"snaps\":[",
         nsnap, drop);
-    send_chunk(req, sb, sl, sizeof(sb));
+    elotto_chunk_buf(req, sb, sl, sizeof(sb));
     for (int i = 0; i < nsnap; i++) {
         const ScoreSnap *S = score_snap_at(i);
         if (!S) continue;
@@ -690,7 +677,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
         sl = snprintf(sb, sizeof(sb),
                       "{\"round\":%u,\"euro\":%u,\"passes\":%u,\"rows\":[",
                       (unsigned)S->round, (unsigned)S->euro, (unsigned)S->passes);
-        send_chunk(req, sb, sl, sizeof(sb));
+        elotto_chunk_buf(req, sb, sl, sizeof(sb));
         for (int k = 1; k <= mv; k++) {
             if (k > 1) elotto_chunk(req, ",", 1);
             /* Σ Z* and the passes that added to it; null/0 = nothing added. */
@@ -699,7 +686,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
             else
                 sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"sum\":%.4f,\"k\":%u}", k,
                               (double)S->sum[k], (unsigned)S->cnt[k]);
-            send_chunk(req, sb, sl, sizeof(sb));
+            elotto_chunk_buf(req, sb, sl, sizeof(sb));
         }
         elotto_chunk(req, "]}", 2);
     }
@@ -727,7 +714,7 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
     char sb[384];
     int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"wsig_sd\":%.4f,\"jumps\":[",
                       n, g_arch.wsig_sd);
-    send_chunk(req, sb, sl, sizeof(sb));
+    elotto_chunk_buf(req, sb, sl, sizeof(sb));
     for (int i = 0; i < n; i++) {
         const WsigEvent *e = &jb[i];
         char z[16], zr[16], dsp[16], nsd[16], ser[16], mau[16], byt[16], key[16];
@@ -756,7 +743,7 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
             i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             (double)e->prev, (double)e->now, (double)e->jump, (long long)e->t_ms,
             nums, euro, (int)e->k, key, z, zr, dsp, nsd, ser, mau, byt);
-        send_chunk(req, sb, sl, sizeof(sb));
+        elotto_chunk_buf(req, sb, sl, sizeof(sb));
     }
     elotto_chunk(req, "]}", 2);
     return elotto_chunk_end(req);
@@ -795,7 +782,8 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
     for (int i = from; i < next; ) {
         int n = results_full_rows(i, next, rb, kb, FULL_BATCH, &i);
         for (int j = 0; j < n; j++) {
-            if (pos > (int)sizeof(pg) - FULL_ROW_MAX - 1) {
+            /* Room for a comma, a row and the closing "]}" with its NUL. */
+            if (pos > (int)sizeof(pg) - FULL_ROW_MAX - 3) {
                 elotto_chunk(req, pg, pos);
                 pos = 0;
             }
@@ -900,7 +888,7 @@ esp_err_t extremes_handler(httpd_req_t *req)
         char sb[448];
         int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"pass\":%d,\"extremes\":[",
                           nr, g_run.scoring_pass);
-        send_chunk(req, sb, sl, sizeof(sb));
+        elotto_chunk_buf(req, sb, sl, sizeof(sb));
         bool first = true;
         for (int i = 0; i < nr; i++) {
             const ScoreItem *s = &R[i];
@@ -910,7 +898,7 @@ esp_err_t extremes_handler(httpd_req_t *req)
                      (double)s->sum, (int)s->sum_n, (int)s->passes);
             if (!first) elotto_chunk(req, ",", 1);
             sl = emit_row(sb, sizeof(sb), &s->r, (double)s->key, tail);
-            send_chunk(req, sb, sl, sizeof(sb));
+            elotto_chunk_buf(req, sb, sl, sizeof(sb));
             first = false;
         }
         elotto_chunk(req, "]}", 2);
@@ -928,11 +916,11 @@ esp_err_t extremes_handler(httpd_req_t *req)
     int len = snprintf(buf, sizeof(buf),
                        "{\"n\":%d,\"held\":%d,\"crit\":\"%s\",\"dir\":\"%s\",\"extremes\":[",
                        n, held, SCORE_SUM_NAME[sc], low ? "low" : "high");
-    send_chunk(req, buf, len, sizeof(buf));
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
     for (int i = 0; i < n; i++) {
         if (i) elotto_chunk(req, ",", 1);
         len = emit_run(buf, sizeof(buf), &ex[i], euro);
-        send_chunk(req, buf, len, sizeof(buf));
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
     return elotto_chunk_end(req);

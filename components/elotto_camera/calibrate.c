@@ -500,7 +500,7 @@ esp_err_t camera_cal_send_json(void *httpd_req, const camera_cal_t *c)
         c->raw_bias, c->raw_sigma, c->raw_runs_z,
         c->kept ? "true" : "false", camera_get_isp(),
         c->autocorr_max, c->mean_pixel_level, (unsigned long)c->elapsed_ms);
-    elotto_chunk(req, buf, len);
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < c->nsteps && i < CAM_CAL_MAX_STEPS; i++) {
         const camera_cal_step_t *s = &c->step[i];
@@ -519,7 +519,7 @@ esp_err_t camera_cal_send_json(void *httpd_req, const camera_cal_t *c)
             s->mean_pixel_level, s->zero_diff_frac,
             (unsigned long)s->stuck_frames, (unsigned long)s->fail,
             s->fail ? "false" : "true");
-        elotto_chunk(req, buf, len);
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
     return elotto_chunk_end(req);

@@ -473,7 +473,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     int len = snprintf(buf, sizeof(buf),
         "{\"ok\":true,\"gain\":%lu,\"restored_exposure\":%lu,\"settle_ms\":%d,"
         "\"steps\":[", (unsigned long)g0, (unsigned long)e0, settle);
-    elotto_chunk(req, buf, len);
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < nexp; i++) {
         /* ratio is against the PREVIOUS rung, and only when the exposure
@@ -489,7 +489,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
             i ? "," : "", (unsigned long)exps[i],
             applied[i] ? "true" : "false", px[i],
             px[i] / (double)exps[i], ratio, eratio, rs[i], ac[i]);
-        elotto_chunk(req, buf, len);
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
     elotto_chunk(req, NULL, 0);

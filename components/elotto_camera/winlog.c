@@ -161,7 +161,7 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
         (double)ss.max[3], (double)ss.max[4],
         (unsigned long)ss.tag[0], (unsigned long)ss.tag[1], (unsigned long)ss.tag[2],
         (unsigned long)ss.tag[3], (unsigned long)ss.tag[4]);
-    elotto_chunk(req, buf, len);
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     /* Oldest first: head is the next slot to write, so the oldest of n entries
      * sits n back from it. */
@@ -203,7 +203,7 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
             (double)e.rsig, (double)e.rbias,
             (double)e.sig, (double)e.bias, (double)e.px, (double)e.ac1,
             (double)e.zdiff);
-        elotto_chunk(req, buf, len);
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
     return elotto_chunk_end(req);

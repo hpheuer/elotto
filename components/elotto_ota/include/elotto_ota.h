@@ -97,6 +97,16 @@ static inline esp_err_t elotto_chunk(httpd_req_t *req, const char *buf, ssize_t 
     if (err != ESP_OK) req->user_ctx = ELOTTO_SEND_FAILED;
     return err;
 }
+/* The same for text formatted into buf[cap] by ONE snprintf, whose return value
+ * is the length it WOULD have written: sent as it is, a cut text would carry
+ * whatever follows the buffer in memory. ⚠ A zero-length chunk is the END of the
+ * response, so none is ever sent from here. */
+static inline esp_err_t elotto_chunk_buf(httpd_req_t *req, const char *buf, int len, size_t cap)
+{
+    if (len <= 0) return ESP_OK;
+    if ((size_t)len >= cap) len = (int)cap - 1;
+    return elotto_chunk(req, buf, len);
+}
 static inline esp_err_t elotto_chunk_end(httpd_req_t *req)
 {
     return elotto_chunk(req, NULL, 0) == ESP_OK ? ESP_OK : ESP_FAIL;
