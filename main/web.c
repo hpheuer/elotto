@@ -160,10 +160,9 @@ static bool session_running(void) { return g_ctl.state == ELOTTO_RUNNING; }
 void start_webserver(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    /* 17 here + 5 registered by elotto_ota = 22 against a cap of 25. Keep
-     * headroom: registration past this limit fails, and the return value is not
-     * checked at either call site, so an endpoint would simply 404 with nothing
-     * logged. Count them when adding one, and raise the cap before it bites. */
+    /* 17 here + 5 registered by elotto_ota = 22 against a cap of 25. Registration
+     * past the cap fails: the endpoint answers 404 and the UART log names it.
+     * Raise the cap when adding one. */
     cfg.max_uri_handlers  = 25;   /* 17 here + 5 from elotto_ota = 22 */
     cfg.stack_size        = 8192;
     cfg.recv_wait_timeout = 20;   /* /update streams a ~700 KB body */
@@ -201,8 +200,11 @@ void start_webserver(void)
         {"/camlog", HTTP_GET, camlog_handler, NULL},
         {"/linearity", HTTP_GET, linearity_handler, NULL},
     };
-    for (int i = 0; i < (int)(sizeof(uris) / sizeof(uris[0])); i++)
-        httpd_register_uri_handler(srv, &uris[i]);
+    for (int i = 0; i < (int)(sizeof(uris) / sizeof(uris[0])); i++) {
+        esp_err_t err = httpd_register_uri_handler(srv, &uris[i]);
+        if (err != ESP_OK)
+            ESP_LOGE(TAG, "register %s: %s", uris[i].uri, esp_err_to_name(err));
+    }
 
     /* /update, /boot, /reboot, /poison, /otainfo — the same shared code the
      * factory updater runs. */

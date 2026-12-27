@@ -5,7 +5,7 @@
   (`www/gen_page.py`). `{{RUN_S_MAX}}` is the value of that C macro, `{{>nodes.js}}` the node names, `{{@favicon.svg}}` the tab icon.
   ⚠ Comments must START their line, and JavaScript goes out with its line breaks: no break after
   `return`, none inside a string.
-- ⚠ The URI-handler cap fails silently (404, return value unchecked) — the count lives at
+- ⚠ The URI-handler cap answers 404 and is named only in the UART log — the count lives at
   `start_webserver()`; prefer `?all=1` on an existing endpoint over a new handler.
 - ⚠ **`max_open_sockets` 12 (lwIP 16 minus the 3 httpd reserves minus 1 for the node link) exists so the UI cannot lock an
   external client out**. With a smaller table one open page fills it, and `lru_purge_enable`

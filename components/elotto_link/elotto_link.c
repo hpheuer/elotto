@@ -6,8 +6,9 @@
 
 int elotto_link_pack(char *buf, int cap, uint32_t seq, const char *payload)
 {
-    return snprintf(buf, cap, ELOTTO_LINK_MAGIC " %lu %s",
-                    (unsigned long)seq, payload);
+    int n = snprintf(buf, cap, ELOTTO_LINK_MAGIC " %lu %s",
+                     (unsigned long)seq, payload);
+    return n < cap ? n : 0;
 }
 
 void el_slots_fmt(char *buf, int cap, const float *z)

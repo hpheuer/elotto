@@ -830,8 +830,9 @@ void recompute_pass_ranks(void)
     /* Built into LOCAL lists and published at the end: /status reads
      * top[] from the HTTP task, and zeroing the counts
      * before refilling them let a poll land on an empty or half-built table.
-     * The counts still move last, so a racing reader sees either the old list
-     * or the new one, never a partial one. */
+     * The count moves last, but the reader takes no lock: a poll that races the
+     * copy can mix rows of the old and the new list. Display only, and the next
+     * poll is right again. */
     RunResult ltop[TOP_N];
     int       ltn = 0;
 

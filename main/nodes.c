@@ -205,7 +205,9 @@ static void link_send(uint32_t seq, const char *cmd)
 {
     char msg[ELOTTO_LINK_MAX];
     int  n = elotto_link_pack(msg, sizeof(msg), seq, cmd);
-    if (n > 0)
+    if (n <= 0)
+        printf("link: command '%c' does not fit a frame, not sent\n", cmd[0]);
+    else
         sendto(s_sock, msg, n, 0, (struct sockaddr *)&s_bcast, sizeof(s_bcast));
 }
 

@@ -109,8 +109,9 @@ bool el_slots_parse(const char *reply, float *z);
 #define ELOTTO_LINK_MAGIC        "EL1"
 #define ELOTTO_LINK_MAX          160   /* longest frame: the 'D:' diagnostics reply */
 
-/* Formats "EL1 <seq> <payload>" into buf; returns the length written (snprintf
- * semantics), or a negative value on error. */
+/* Formats "EL1 <seq> <payload>" into buf and returns the length to send. 0 if it
+ * does not fit cap, negative on error: send nothing then. A cut frame would lose
+ * its last tagged fields, which the receiver reads as "not reported". */
 int elotto_link_pack(char *buf, int cap, uint32_t seq, const char *payload);
 
 /* Splits a NUL-terminated received frame in place. On success *payload points
