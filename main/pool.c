@@ -283,7 +283,7 @@ static volatile int   s_snap_drop;
  * every pass, and Save must not get the sums of two passes. */
 static portMUX_TYPE   s_snap_mux = portMUX_INITIALIZER_UNLOCKED;
 
-_Static_assert(SCORE_PASSES_MAX <= 255, "WsigEvent.spass and ScoreItem.passes are one byte");
+_Static_assert(SCORE_PASSES_MAX <= 255, "WsigEvent.spass is one byte");
 _Static_assert(sizeof(ScoreSnap) <= 2048, "ScoreSnap");
 
 static void score_snap_reset(void)
@@ -309,7 +309,7 @@ static void score_snap_write(int slot, const ScoreAcc *A, bool euro, int passes)
         .passes = (uint16_t)(passes > UINT16_MAX ? UINT16_MAX : passes),
     };
     for (int k = 1; k <= mv; k++) {
-        S.cnt[k] = (uint8_t)(A->n[k] > 255 ? 255 : A->n[k]);
+        S.cnt[k] = (uint16_t)(A->n[k] > UINT16_MAX ? UINT16_MAX : A->n[k]);
         S.sum[k] = A->n[k] ? (float)A->sum[k] : 0.0f;
     }
     portENTER_CRITICAL(&s_snap_mux);

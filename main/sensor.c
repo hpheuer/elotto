@@ -356,8 +356,8 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             row->sum       = (float)A->sum[k];
             /* Saturate: continuous scoring (accumulate) runs far past 255
              * passes, and a wrap would read as "0 closed passes". */
-            if (isfinite(rk[k]) && row->sum_n < 255) row->sum_n++;
-            if (row->passes < 255) row->passes++;
+            if (isfinite(rk[k]) && row->sum_n < UINT16_MAX) row->sum_n++;
+            if (row->passes < UINT16_MAX) row->passes++;
         }
         closed++;
         wsig_fill_scoring(euro_pool, (uint8_t)(pass + 1));

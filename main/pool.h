@@ -24,8 +24,8 @@ typedef struct {
     /* ΣR over the closed passes; the pool is picked on sum/√sum_n.
      * sum_n = passes that added to it. */
     float     sum;
-    uint8_t   sum_n;
-    uint8_t   passes;    // closed passes of this number
+    uint16_t  sum_n;
+    uint16_t  passes;    // closed passes of this number
 } ScoreItem;
 
 #define SCORE_ROWS_MAX 62   // 50 main + 12 bonus (Eurojackpot)
@@ -43,7 +43,7 @@ typedef struct {
     uint16_t passes;                     /* closed passes in the sum; less if aborted.
                                           * Continuous scoring: the session's, past 255 */
     float    sum[51];
-    uint8_t  cnt[51];
+    uint16_t cnt[51];                    /* continuous scoring runs past 255 */
 } ScoreSnap;
 
 /* Written by pool.c. */

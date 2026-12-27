@@ -345,7 +345,7 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <!-- The number scoring's own ranking: its single measurements. -->
 <div class='card' id='resCardMeas' style='display:none'>
 <h3 id='resTitleMeas' style='color:#6ab0e8;margin-bottom:4px'></h3>
-<div class='tblwrap'><table><thead><tr><th>#</th><th>Round/Pass</th><th title='R of this one scoring measurement'>R</th><th>Z</th><th>Disp</th><th>&#916;n</th><th>Ser</th><th>Mau</th><th>Byt</th><th>Sync</th><th>Number</th></tr></thead>
+<div class='tblwrap'><table><thead><tr><th>#</th><th>Round/Pass</th><th title='R of this one scoring measurement'>R</th><th id='chHead'>Chance</th><th>Z</th><th>Disp</th><th>&#916;n</th><th>Ser</th><th>Mau</th><th>Byt</th><th>Sync</th><th>Number</th></tr></thead>
 <tbody id='resBodyMeas'></tbody></table></div>
 </div>
 <!-- The camera-sigma jump board. Deliberately the LAST card and in a
@@ -553,6 +553,45 @@ if(on(y))t.push(fmtW(y)+'\u00b7Sync');
 el.innerHTML='R = ( '+(t.length?t.join(' + '):'0')+' ) / \u221a\u03a3w\u00b2'
 +"<div style='font-size:.78em;color:#8fae8f;margin-top:2px'>each channel: Q = "+fmtW(1-a)+"\u00b7\u03a3u\u00b2 + "+fmtW(a)+"\u00b7(\u03a3u)\u00b2 over the cameras, scaled to mean 0 and \u03c3 1 for chance \u00b7 u = one camera against its other measurements \u00b7 \u207a\u207b = only that side counts</div>";
 }
+/* Chance: how many of n measurements reach at least this R when all cameras
+   are independent. The distribution of R is drawn once per weight set and
+   camera count from N(0,1) values through the formula of rank_span()
+   (stats.c); the sample span does not enter (n = 12 … 400 read the same).
+   q of a two-sided and of a one-sided channel are drawn once and recombined at
+   random. The last 1/500 of the draws gives the exponential tail beyond. */
+var CHN={},CHQ={};
+var GA=null;
+function gauss(){var a,b,s;if(GA!==null){a=GA;GA=null;return a;}
+do{a=2*Math.random()-1;b=2*Math.random()-1;s=a*a+b*b;}while(s>=1||s===0);
+s=Math.sqrt(-2*Math.log(s)/s);GA=b*s;return a*s;}
+function chQ(k,l){
+var id=k+'/'+l;if(CHQ[id])return CHQ[id];
+var N=60000,A=new Float64Array(N),B=new Float64Array(N);
+var pr=k*(k-1),p2=1/(2*Math.PI),vp=.5*pr*(.25-p2*p2)+pr*(k-2)*p2*(.5-p2);
+var mb=.5*k+l*pr*p2,sb=Math.sqrt(1.25*k+4*l*l*vp+6*l*pr*p2),sa=Math.sqrt(2*k+2*l*l*pr);
+for(var i=0;i<N;i++){var s=0,q=0,t=0,v=0;
+for(var j=0;j<k;j++){var u=gauss();s+=u;q+=u*u;if(u>0){t+=u;v+=u*u;}}
+A[i]=((1-l)*q+l*s*s-k)/sa;B[i]=((1-l)*v+l*t*t-mb)/sb;}
+return CHQ[id]=[A,B];}
+function chNull(w,k){
+var W=[w.z,w.e,w.b,w.g,w.h],id=W.join()+'/'+w.y+'/'+w.a+'/'+k;
+if(CHN[id])return CHN[id];
+var Q=chQ(k,w.a),n=Q[0].length,M=150000,X=new Float64Array(M),w2=w.y*w.y;
+W.forEach(function(x){w2+=x*x;});if(!(w2>0))return null;
+for(var c=0;c<5;c++)if(W[c]>0){var q=Q[c<2?0:1];
+for(var i=0;i<M;i++)X[i]+=W[c]*q[Math.floor(Math.random()*n)];}
+for(i=0;i<M;i++)X[i]=(X[i]+(w.y>0?w.y*gauss():0))/Math.sqrt(w2);
+X.sort();
+var m=M/500,u=X[M-m],e=0;for(i=M-m;i<M;i++)e+=X[i]-u;
+return CHN[id]={x:X,u:u,p:m/M,e:e/m};}
+function chance(r,k,w,n){
+if(r===null||r===undefined||!(k>0)||!(n>0))return null;
+var D=chNull(w,k);if(!D)return null;
+if(r>D.u)return n*D.p*Math.exp(-(r-D.u)/D.e);
+var lo=0,hi=D.x.length;while(lo<hi){var m=(lo+hi)>>1;if(D.x[m]<r)lo=m+1;else hi=m;}
+return n*(D.x.length-lo)/D.x.length;}
+function chTxt(c){return c===null?'\u2014':c<.01?'<0.01':c.toFixed(c<1?2:c<10?1:0);}
+var CHTIP='How many of all measurements so far would reach at least this R by pure chance.\nCompare it with the place in the ranking on R: place 12 with chance 11 is ordinary, place 12 with chance 2 is not. A top row with 0.3 turns up in about one session of four.';
 function zW(d){return {a:+d.lam||0,b:+d.k_mau||0,e:+d.k_ser||0,g:+d.k_disp||0,h:+d.k_byt||0,y:+d.k_sync||0,z:kzOf(d)};}
 /* k_z missing (older firmware) reads as weight 1. */
 function kzOf(d){return (d&&d.k_z!=null)?+d.k_z:1;}
@@ -843,23 +882,26 @@ L.push('R = sum(w\u00b7q) / sqrt(sum(w^2)) over the channels; Sync enters as its
 L.push('q = (Q - mean) / sigma for independent cameras, Q = (1-\u03bb)\u00b7sum(u^2) + \u03bb\u00b7(sum u)^2');
 L.push('u = one camera against its other measurements of the block (leave-one-out); Mau only -, Disp and Byt only +');
 L.push('0 leaves that channel out');
+L.push('Chance: how many of all measurements reach at least this R when the cameras are independent (simulated)');
 return L;}
 var d=new Date(),p=function(n){return (n<10?'0':'')+n;};
 var stamp=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes());
 /* The held items with the largest R (a running session), and every
    ranked pass item by round and combination (a finished one). */
-function topFile(x){
+function chCol(r,w,n){var c=chance(r.key,r.k,w,n);return c===null?'':f(c.toFixed(c<1?4:2));}
+function topFile(x,st){
 var R=x.extremes||[];
 var cr=x.crit?x.crit+'_'+x.dir:'';
-var L=['Rank;Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
+var L=['Rank;Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Sync;Chance'],w=zW(st);
 R.forEach(function(r,i){L.push([i+1,r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
-f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync)].join(';'));});
+f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync),chCol(r,w,st.comparisons)].join(';'));});
 return {name:'elotto_top'+R.length+(cr?'_'+cr:'')+'_'+stamp+'.csv',body:textOf(L)};}
-function allFile(all){
+function allFile(all,st){
+var w=zW(st),nk=all.filter(function(r){return r.key!=null;}).length;
 all.sort(function(a,b){return (a.round-b.round)||(a.run-b.run);});
-var La=['Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync'];
+var La=['Round;Comb;Numbers;Euro;R;Z;Z_raw;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync;Chance'];
 all.forEach(function(r){La.push([r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
-f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync)].join(';'));});
+f(r.key),f(r.z_ctr),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync),chCol(r,w,nk)].join(';'));});
 return {name:'elotto_all'+all.length+'_'+stamp+'.csv',body:textOf(La)};}
 function filesOf(pair){
 var st=pair[0]||{},x=pair[1],s=pair[2],j=pair[3];
@@ -877,7 +919,7 @@ rows.forEach(function(row,i){
 L.push([i+1,sn.euro?'euro':'main',row.n,pc,row.k?f(row.sum):'',row.k?String(row.k):''].join(';'));});});
 files.push({name:'elotto_scored_'+stamp+'.csv',body:textOf(L)});
 }else if(x){
-files.push(topFile(x));
+files.push(topFile(x,st));
 }
 if(s&&snaps.length){
 var L2=['Round;Kind;Number;Passes;SumR;nR'];
@@ -886,11 +928,11 @@ var c=[sn.round,sn.euro?'euro':'main',row.n,sn.passes,
 row.k?f(row.sum):'',row.k?String(row.k):''];
 L2.push(c.join(';'));});});
 files.push({name:'elotto_sums_'+stamp+'.csv',body:textOf(L2)});}
-var M=pair[4];
+var M=pair[4]&&pair[4].rows,mw=zW(st);
 if(M&&M.length){
 M.sort(function(a,b){return b.key-a.key;});
-var Lm=['Rank;Round;Pass;Kind;Number;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Sync'];
-M.forEach(function(r,i){Lm.push([i+1,r.round,r.pass,r.euro?'euro':'main',r.num,f(r.key),f(r.z_ctr),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync)].join(';'));});
+var Lm=['Rank;Round;Pass;Kind;Number;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Sync;Chance'];
+M.forEach(function(r,i){Lm.push([i+1,r.round,r.pass,r.euro?'euro':'main',r.num,f(r.key),f(r.z_ctr),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync),chCol(r,mw,pair[4].total)].join(';'));});
 files.push({name:'elotto_scoremeas'+M.length+'_'+stamp+'.csv',body:textOf(Lm)});}
 files.push({name:'elotto_params_'+stamp+'.txt',body:textOf(paramsOf(st))});
 /* The whole board from /extremes?jumps=1; if that fetch failed, the ten
@@ -932,7 +974,7 @@ return Promise.all([st,
 st.state==='running'?fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}):null,
 fetch('/extremes?sums=1').then(function(r){return r.json();}).catch(function(){return null;}),
 fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;}),
-st.state==='running'?fetch('/extremes?meas=1&n=100').then(function(r){return r.json();}).then(function(x){return x.rows;}).catch(function(){return null;})
+st.state==='running'?fetch('/extremes?meas=1&n=100').then(function(r){return r.json();}).catch(function(){return null;})
 :fetchMeasAll().catch(function(){return null;})
 ]);});}
 /* Every single scoring measurement of a finished session, page by page. */
@@ -942,19 +984,19 @@ function page(from){
 return fetch('/extremes?meas=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
 if(!x)return null;
 (x.rows||[]).forEach(function(r){R.push(r);});
-return x.next<x.held?page(x.next):R;});}
+return x.next<x.held?page(x.next):{rows:R,total:x.total};});}
 return page(0);}
 /* The pass items of a finished session are the full table, which can take a
    while to load. If it cannot be had, the held extremes are saved instead;
    without those either, the other files are still saved. */
-function passFile(){
+function passFile(st){
 return fetchFull().then(function(all){
-if(all)return all.length?allFile(all):null;
-return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}).then(topFile);});}
+if(all)return all.length?allFile(all,st):null;
+return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}).then(function(x){return topFile(x,st);});});}
 fetchAll().then(function(pair){
 var st=pair[0]||{},built=filesOf(pair),warn=built.sumsOk?'':'\u26a0 Sums save failed';
 var more=(st.state==='running'||st.runs_cap===0)?Promise.resolve(null)
-:passFile().catch(function(){warn='\u26a0 Saved without the pass items';return null;});
+:passFile(st).catch(function(){warn='\u26a0 Saved without the pass items';return null;});
 return more.then(function(file){
 if(file)built.files.unshift(file);
 dl('elotto_'+stamp+'.zip',zipOf('elotto_'+stamp,built.files));
@@ -1481,9 +1523,11 @@ fetch('/extremes?meas=1&n=10').then(function(r){return r.json();}).then(function
 var c=document.getElementById('resCardMeas'),R=(x&&x.rows)||[];
 c.style.display=R.length?'block':'none';if(!R.length)return;
 document.getElementById('resTitleMeas').textContent='\uD83C\uDFAF Number scoring \u2014 top '+R.length+' of '+x.total+' single measurements';
+document.getElementById('chHead').title=CHTIP;
+var w=zW(d);
 function n2(v){return v==null?'\u2014':v.toFixed(2);}
 document.getElementById('resBodyMeas').innerHTML=R.map(function(r,i){
-return '<tr><td>'+(i+1)+'</td><td>'+r.round+'/'+r.pass+'</td><td>'+r.key.toFixed(4)+'</td><td>'
+return '<tr><td>'+(i+1)+'</td><td>'+r.round+'/'+r.pass+'</td><td>'+r.key.toFixed(4)+'</td><td>'+chTxt(chance(r.key,r.k,w,x.total))+'</td><td>'
 +[n2(r.z_ctr),n2(r.disp),n2(r.nsd)+' ('+r.k+')',n2(r.ser),n2(r.mau),n2(r.byt),n2(r.sync)].join('</td><td>')
 +'</td><td><span class="num'+(r.euro?' euro':'')+'">'+r.num+'</span></td></tr>';}).join('');
 }).catch(function(){msOver=false;});}
@@ -1550,7 +1594,7 @@ document.getElementById('resTitle').innerHTML=
 +(isEuro?' \u2014 Eurojackpot':' \u2014 6-of-49')+title;
 renderRunTable('resHead','resBody',top,isEuro,d,st);
 if(EXF&&!top.length)document.getElementById('resBody').innerHTML=
-'<tr><td colspan="13" style="color:#d0b0b0;padding:10px">No held item carries a '
+'<tr><td colspan="14" style="color:#d0b0b0;padding:10px">No held item carries a '
 +lab[inv[lk[0]]]+' value yet.</td></tr>';
 /* The pool being measured, e.g. "pool of round 3: 9 numbers". Items of
    earlier rounds came from their own pools. */
@@ -1580,6 +1624,7 @@ function renderRunTable(headId,bodyId,res,isEuro,d,st,opt){
 document.getElementById(headId).innerHTML=
 '<tr><th>#</th>'+(opt?'<th style="cursor:pointer" title="'+sumTip()+'" onclick="sortBy(\'sum\')">\u03a3R'+exArrow('sum')+'</th>':'<th>Item/Round</th>')
 +(st?'<th style="cursor:pointer" title="'+zTip()+'" onclick="sortBy(\'key\')">'+'R'+exArrow('key')+'</th>'
++(opt?'':'<th title="'+CHTIP+'">Chance</th>')
 +'<th style="cursor:pointer" title="block-centred combined z. Click to sort the 50" onclick="sortBy(\'z_ctr\')">'+'Z'+exArrow('z_ctr')+'</th>'
 /* Disp: the dispersion of the bits inside the window, the cameras together. Enters R, only its + side, when ?kdisp= is above 0. */
 +'<th title="Did the cameras\u2019 ones come in bursts more on this item than on the others, together?\nEach camera cuts its window into pieces of 3200 bits and takes the spread of the ones-count over those pieces. That spread is taken against the camera\u2019s own average over the block, combined over the cameras, in units of this block\u2019s spread.\naround 0 (within \u00b12) = ordinary\nlarge + = the ones-rate wandered inside the window more than usual\nlarge \u2212 = the bits were more even than usual\n\u2014 = block (scoring: pass) still open, or no camera reported it\nWhen its weight at the top is above 0, it enters R, only each camera\u2019s + side. Click to sort." style="cursor:pointer" onclick="sortBy(\'disp\')">'+'Disp'+exArrow('disp')+'</th>'
@@ -1641,7 +1686,7 @@ if(st)det+='\nweights: Z \u00d7'+(st.z==null?1:st.z).toFixed(2)+' \u00b7 \u03bb 
 +' \u00b7 Mau \u00d7'+(st.b||0).toFixed(2)
 +' \u00b7 Ser \u00d7'+(st.e||0).toFixed(2)+' \u00b7 Disp \u00d7'+(st.g||0).toFixed(2)+' \u00b7 Byt \u00d7'+(st.h||0).toFixed(2)
 +' \u00b7 Sync \u00d7'+(st.y||0).toFixed(2);
-tb.innerHTML+='<tr><td'+(inP?' style="color:#90ee90;font-weight:700" title="in the pool"':'')+'>'+(i+1)+'</td><td>'+itm+'</td>'+(st?'<td title="'+det+'">'+zs+'</td>'
+tb.innerHTML+='<tr><td'+(inP?' style="color:#90ee90;font-weight:700" title="in the pool"':'')+'>'+(i+1)+'</td><td>'+itm+'</td>'+(st?'<td title="'+det+'">'+zs+'</td>'+(opt?'':'<td>'+chTxt(chance(r.key,r.k,st,d.comparisons))+'</td>')
 +'<td'+dim+'>'+zTxt+'</td><td'+(dispCol?' style="color:'+dispCol+'"':'')+'>'+dispTxt+'</td>'
 +'<td'+(nsdCol?' style="color:'+nsdCol+'"':'')+'>'+nsdTxt+'</td>'
 +'<td'+(serCol?' style="color:'+serCol+'"':'')+'>'+serTxt+'</td>'
