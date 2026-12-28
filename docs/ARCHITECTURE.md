@@ -138,7 +138,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `GET /status` | state, progress, pass statistics, nodes, parameters |
 | `GET /extremes` | Top-10; `?sort=key\|z\|disp\|nsd\|ser\|mau\|byt\|sync`, `&dir=high\|low`, `?n=1000` |
 | `GET /extremes?score=1`, `?sums=1` | the scoring table; the sums of every scoring |
-| `GET /extremes?meas=1`, `&n=100`, `&from=0` | single scoring measurements ranked on R; all of them page by page after the session |
+| `GET /extremes?meas=1`, `&n=100`, `&sort=`, `&dir=`, `&from=0` | single scoring measurements ranked on R or another column; all of them page by page after the session |
 | `GET /extremes?jumps=1` | largest jumps of a camera's σ: a list of suspects, not a ranking |
 | `GET /extremes?full=1&from=0` | every item, page by page, after the session |
 | `GET /loops`, `?ev=1` | one row per block; the event log |

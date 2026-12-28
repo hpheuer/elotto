@@ -28,11 +28,12 @@ static inline float scorelog_v(int16_t c)
 }
 
 #define SCORELOG_MAX 150000   /* 28 B each, PSRAM */
-#define SCORELOG_TOP 100      /* kept sorted for the live table */
+#define SCORELOG_TOP 100      /* rows of each ranking kept for the live table */
 
 void scorelog_init(void);                      /* app_main, before the web server */
 void scorelog_session_begin(void);
 void scorelog_add(const ScoreMeas *m);         /* sensor task */
-/* Readers (HTTP). *total = measurements ranked this session, *held = in the log. */
-int  scorelog_top(ScoreMeas *out, int max, int *total, int *held);
+/* Readers (HTTP). *total = measurements ranked this session, *held = in the log.
+ * scorelog_top: the best of ALL of them on column `ch` (ScoreSum), smallest first when `low`. */
+int  scorelog_top(ScoreMeas *out, int max, int ch, bool low, int *total, int *held);
 int  scorelog_rows(int from, ScoreMeas *out, int max);   /* log order, not ranked */

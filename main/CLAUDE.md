@@ -88,7 +88,7 @@ only — the pool is picked from the sum in `elotto_task()`. Until a pass has cl
 number's Σ is a dash and the rows stand in number order; the table runs at least 10 rows and down
 to the last pool member. **The scoring key is the pass key** — `rank_span()` over the pass.
 **Every single scoring measurement** is also ranked on its own R in `scorelog.c` (`SCORELOG_MAX` 150000, 28 B, PSRAM;
-full = the smallest R makes room): `GET /extremes?meas=1[&n=1..100]`, all of them with `&from=` once the session is over.
+full = the smallest R makes room): `GET /extremes?meas=1[&n=1..100][&sort=&dir=]` (the best 100 per column and direction are kept while measuring, out of every measurement, no scan), all of them with `&from=` once the session is over.
 ⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
 numbers each camera actually answered, then
 the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.

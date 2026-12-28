@@ -804,11 +804,11 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
 }
 
 /* ?meas=1: the single measurements of the number scoring, ranked on their own R
- * — the largest `n` (≤ SCORELOG_TOP) first, at any time. ?meas=1&from=<i>:
+ * or on ?sort=&dir= — the best `n` (≤ SCORELOG_TOP) of all of them, at any time. ?meas=1&from=<i>:
  * every one held, in pages of FULL_PAGE in log order (unsorted), for Save; 409
  * while a session runs. `total` counts every ranked measurement, `held` those
  * still in the log (the best SCORELOG_MAX). */
-static esp_err_t extremes_meas(httpd_req_t *req, int want, int from)
+static esp_err_t extremes_meas(httpd_req_t *req, int want, int from, int ch, bool low)
 {
     static ScoreMeas mb[SCORELOG_TOP];   /* httpd serialises handlers */
     static char      pg[4096];
@@ -820,7 +820,7 @@ static esp_err_t extremes_meas(httpd_req_t *req, int want, int from)
         httpd_resp_sendstr(req, "session running - the scoring log is served once it is over");
         return ESP_OK;
     }
-    int n = scorelog_top(mb, want, &total, &held);
+    int n = scorelog_top(mb, want, ch, low, &total, &held);
     int next = 0;
     if (page) {
         if (from > held) from = held;
@@ -920,20 +920,6 @@ esp_err_t extremes_handler(httpd_req_t *req)
         if (end == v || *end || nv < 1 || nv > PASS_KEEP_EXTREME) goto bad;
         want = (int)nv;
     }
-    int  qm = QPARAM("meas");
-    if (qm < 0) goto bad;
-    if (qm > 0 && v[0] == '1') {
-        int  from = -1;
-        int  qfr  = QPARAM("from");
-        if (qfr < 0) goto bad;
-        if (qfr > 0) {
-            char *end;
-            long fv = strtol(v, &end, 10);
-            if (end == v || *end || fv < 0 || fv > SCORELOG_MAX) goto bad;
-            from = (int)fv;
-        }
-        return extremes_meas(req, want < SCORELOG_TOP ? want : SCORELOG_TOP, from);
-    }
     /* ?sort=<column name>&dir=high|low — the column the set is chosen on.
      * Absent = largest R (-1). dir= belongs to sort= (absent = high);
      * an unknown or truncated value, or dir= without sort=, answers 400. */
@@ -951,6 +937,21 @@ esp_err_t extremes_handler(httpd_req_t *req)
     if (qd > 0) {
         if (strcmp(v, "low") == 0)        sort_low = true;
         else if (strcmp(v, "high") != 0)  goto bad;
+    }
+    int  qm = QPARAM("meas");
+    if (qm < 0) goto bad;
+    if (qm > 0 && v[0] == '1') {
+        int  from = -1;
+        int  qfr  = QPARAM("from");
+        if (qfr < 0 || (qfr > 0 && qso > 0)) goto bad;   /* the pages are unsorted */
+        if (qfr > 0) {
+            char *end;
+            long fv = strtol(v, &end, 10);
+            if (end == v || *end || fv < 0 || fv > SCORELOG_MAX) goto bad;
+            from = (int)fv;
+        }
+        return extremes_meas(req, want < SCORELOG_TOP ? want : SCORELOG_TOP, from,
+                             sort_ch < 0 ? SUM_KEY : sort_ch, sort_low);
     }
     int qsc = QPARAM("score");
     if (qsc < 0) goto bad;
@@ -1002,7 +1003,7 @@ bad:
     httpd_resp_set_status(req, "400 Bad Request");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "n=1.." EL_STR(PASS_KEEP_EXTREME)
-                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, meas=1[&from=], full=1[&from=]");
+                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, meas=1[&sort=&dir= | &from=], full=1[&from=]");
     return ESP_OK;
 }
 

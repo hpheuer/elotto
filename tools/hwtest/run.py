@@ -29,7 +29,7 @@ GETS = ['/status', '/loops', '/loops?ev=1', '/focus', '/calibrate', '/camlog', '
         '/diagjson?all=1', '/otainfo', '/extremes', '/extremes?sort=z&dir=low', '/extremes?n=1000',
         '/extremes?full=1&from=0', '/extremes?score=1', '/extremes?sums=1', '/extremes?jumps=1',
         '/extremes?meas=1', '/extremes?meas=1&from=0']
-BAD_GETS = ['/extremes?sort=nix', '/extremes?meas=1&from=x', '/extremes?n=0', '/extremes?dir=x', '/nix']
+BAD_GETS = ['/extremes?sort=nix', '/extremes?meas=1&from=x', '/extremes?meas=1&from=0&sort=z', '/extremes?n=0', '/extremes?dir=x', '/nix']
 BAD_STARTS = ['loops=3', 'runs=1', 'rank=1', 'calint=5', 'nix=3', '=x', 'mode=2', 'mode=', 'run=0.1',
               'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=0.5', 'lam=1.1', 'kz=2', 'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&ksync=0', 'fix=9',
               'fix=2&mode=1', 'fix=6', 'fix=3&maxruns=0', 'maxruns=9', 'maxruns=401', 'passes=0',
@@ -193,6 +193,14 @@ def check_pool(rows):
     check('euro: scoring measurements ranked', meas and x['total'] == x['held'] == len(meas)
           and len({(r['round'], r['pass'], r['euro'], r['num']) for r in meas}) == len(meas)
           and top == sorted((r['key'] for r in meas), reverse=True)[:100], (len(meas), x['total']))
+    wrong = []
+    for col in COLUMNS:
+        field = 'z_ctr' if col == 'z' else col
+        values = sorted(r[field] for r in meas if r[field] is not None)
+        for direction, want in (('low', values[:10]), ('high', values[::-1][:10])):
+            if [r[field] for r in get('/extremes?meas=1&n=10&sort=%s&dir=%s' % (col, direction))['rows']] != want:
+                wrong.append((col, direction))
+    check('euro: scoring measurements in every column, both directions', not wrong, wrong)
     add = {}
     for r in meas:
         k = (r['round'], r['euro'], r['num'])

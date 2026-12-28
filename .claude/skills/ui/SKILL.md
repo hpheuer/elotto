@@ -24,6 +24,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   `dir=` without `sort=`, an unknown value and a truncated value or query (> 95
   characters) answer **400**. A row without a value in the sorted column is not listed. The sort
   never changes the compaction archive or the pool.
+- **Number scoring card** — `GET /extremes?meas=1&sort=&dir=`, same names as the Top-10: the best of
+  every scoring measurement of the session, also while it runs. `sort=` with `from=` answers **400**.
 - **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to five files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
   the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's ΣR for every
   scoring still in RAM), `elotto_params_….txt` (the parameters that ran, both windows, the formula
@@ -37,6 +39,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   `/status` rows.
   ⚠ The ZIP is built in the page and downloads only when every file has loaded; if the pass items
   cannot be had at all, it holds the other files and the page says so.
+  Progress and outcome stand in `saveLine` under the button (`saveProg()`), not in `msg`, which the
+  `/status` poll rewrites. The button is locked until the Save ends.
   ⚠ In **scoring-only mode** (`maxruns=0`) the first file is built client-side from the sums — the
   numbers ranked by the selected criterion (`elotto_scored_<crit>_<dir>_…`).
   ⚠ `Passes` is the passes closed into the sum, continuous scoring included; after an abort
@@ -50,6 +54,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   the first ten). Only a node that was in that item's combine enters it; every node's jump still
   feeds `wsig_sd`. A row's measurement values are provisional until its block is centred; a scoring
   run's are empty until that pass closes.
+  The card's headers sort: ×σ ▾ is the board's own order (`/status`), any other order takes its ten from
+  the 100 rows held. ⚠ So "smallest jump" is the smallest of the 100 largest.
   ⚠ One row per NODE: two nodes on the same item is a shared cause, one node alone is that camera.
   ⚠ Read the **×σ** column, not the raw jump: it scales against `wsig_sd`, the session's own
   measured jump noise. There is deliberately **no minimum jump** — a quiet session shows ten rows

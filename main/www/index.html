@@ -250,6 +250,11 @@ style='background:#a08030;color:#fff'>&#9208; Pause</button>
 <button class='btn' id='btnSave' onclick='doSave()'
 style='background:#2e6b9e;color:#fff'>&#128190; Save</button>
 </div>
+<!-- What a running Save is doing (saveProg); its outcome stays here. -->
+<div id='saveLine' style='display:none;text-align:center;font-size:.9em;margin-bottom:16px'>
+<div id='saveTxt'></div>
+<progress id='saveBar' max='1' value='0' style='width:min(420px,100%);height:14px;accent-color:#5ab0f0'></progress>
+</div>
 <div id='progArea' style='display:none'>
 <!-- The parameters this session is actually running on. The form is hidden while a
    session runs, and a session started by curl never showed one — so without this
@@ -345,7 +350,7 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <!-- The number scoring's own ranking: its single measurements. -->
 <div class='card' id='resCardMeas' style='display:none'>
 <h3 id='resTitleMeas' style='color:#6ab0e8;margin-bottom:4px'></h3>
-<div class='tblwrap'><table><thead><tr><th>#</th><th>Round/Pass</th><th title='R of this one scoring measurement'>R</th><th id='chHead'>Chance</th><th>Z</th><th>Disp</th><th>&#916;n</th><th>Ser</th><th>Mau</th><th>Byt</th><th>Sync</th><th>Number</th></tr></thead>
+<div class='tblwrap'><table><thead id='resHeadMeas'><tr><th>#</th><th>Round/Pass</th><th data-k='key' title='R of this one scoring measurement. Click to sort.' style='cursor:pointer' onclick='measSort(this.dataset.k)'>R<span></span></th><th id='chHead'>Chance</th><th data-k='z_ctr' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Z<span></span></th><th data-k='disp' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Disp<span></span></th><th data-k='nsd' style='cursor:pointer' onclick='measSort(this.dataset.k)'>&#916;n<span></span></th><th data-k='ser' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Ser<span></span></th><th data-k='mau' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Mau<span></span></th><th data-k='byt' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Byt<span></span></th><th data-k='sync' style='cursor:pointer' onclick='measSort(this.dataset.k)'>Sync<span></span></th><th>Number</th></tr></thead>
 <tbody id='resBodyMeas'></tbody></table></div>
 </div>
 <!-- The camera-sigma jump board. Deliberately the LAST card and in a
@@ -827,7 +832,38 @@ document.getElementById('btnAbort').style.display=run?'':'none';}
    ⚠ A ZIP, because the browsers offer the folder dialog
    (showDirectoryPicker) only on a secure page, which the master's http
    address is not. */
+/* Progress of a Save, right under its button (the message line is rewritten by
+   the /status poll). One bar over all parts, weighted by their rows; a part
+   that is one reply counts SAVE_ONE. The bar never runs backwards when a part
+   turns out larger than guessed. The seconds tick even while one reply takes
+   long. Building the files blocks the page, so step() lets it paint first. */
+var SAVE_ONE=1000;
+function saveProg(){
+var P={},top=0,over=false,t0=Date.now(),what='Loading',b=document.getElementById('btnSave'),keep=b.innerHTML;
+var L=document.getElementById('saveLine'),T=document.getElementById('saveTxt'),B=document.getElementById('saveBar');
+function paint(){
+if(over)return;
+var n=0,m=0;for(var k in P){n+=P[k][0];m+=P[k][1];}
+if(m>0)top=Math.max(top,Math.min(1,n/m));
+B.value=top;
+T.textContent='\u23f3 '+what+'\u2026 '+Math.floor(top*100)+' % \u00b7 '+Math.floor((Date.now()-t0)/1000)+' s';}
+b.disabled=true;b.innerHTML='\u23f3 Saving\u2026';b.style.opacity='.6';
+L.style.display='block';B.style.display='';
+var tick=setInterval(paint,500);
+paint();
+return {
+part:function(k,n,m){P[k]=[Math.min(n,m),m];paint();},
+one:function(k,p){P[k]=[0,SAVE_ONE];
+function end(){P[k][0]=SAVE_ONE;paint();}
+p.then(end,end);return p;},
+step:function(w){what=w;paint();return new Promise(function(ok){setTimeout(ok,40);});},
+end:function(txt,ok){
+over=true;clearInterval(tick);b.disabled=false;b.innerHTML=keep;b.style.opacity='';
+B.style.display='none';T.textContent=txt;
+if(ok)setTimeout(function(){if(T.textContent===txt)L.style.display='none';},8000);}};}
 function doSave(){
+if(document.getElementById('btnSave').disabled)return;
+var SP=saveProg();
 function f(v){return v===null||v===undefined?'':String(v).replace('.',',');}
 function textOf(lines){return '\ufeff'+lines.join('\r\n')+'\r\n';}
 function dl(name,blob){
@@ -952,29 +988,33 @@ row.push(f(e.key),f(e.z_ctr),f(e.z),f(e.disp),f(e.nsd),f(e.ser),f(e.mau),f(e.byt
 Lj.push(row.join(';'));});
 files.push({name:'elotto_jumps_'+stamp+'.csv',body:textOf(Lj)});
 return {files:files,sumsOk:!!s};}
-/* The full table, page by page (/extremes?full=1&from=), with a bar in the
-   message line while it loads; the line gets its earlier text back after.
+/* The full table, page by page (/extremes?full=1&from=).
    null on a refusal (409, a session started meanwhile) or any failure. */
 function fetchFull(){
-var R=[],m=document.getElementById('msg'),keep=m.textContent;
+var R=[];
 function page(from){
 return fetch('/extremes?full=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
-if(!x){m.textContent=keep;return null;}
+if(!x)return null;
 (x.rows||[]).forEach(function(r){R.push(r);});
-m.innerHTML='Full table <progress value="'+x.next+'" max="'+(x.span||1)+'"></progress> '+x.next+' / '+x.span;
+SP.part('full',x.next,x.span||1);
 if(x.next<x.span)return page(x.next);
-m.textContent=keep;return R;});}
-return page(0).catch(function(){m.textContent='\u26a0 Full table save failed';return null;});}
+return R;});}
+return page(0).catch(function(){return null;});}
 /* /status first: its state says whether the pass items are the held
    extremes (running: fetched here) or the full table (over: fetched after
    the others, see passFile()). */
 function fetchAll(){
+function get(k,u){return SP.one(k,fetch(u).then(function(r){return r.json();}));}
+/* Not a part of the bar: alone in it, it would fill it. */
 return fetch('/status').then(function(r){return r.json();}).catch(function(){return LD||{};}).then(function(st){
+/* The paged parts enter the bar at a guess until their first page says. */
+if(st.state!=='running'){SP.part('meas',0,SAVE_ONE);
+if(st.runs_cap!==0)SP.part('full',0,Math.max(SAVE_ONE,st.comparisons||0));}
 return Promise.all([st,
-st.state==='running'?fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}):null,
-fetch('/extremes?sums=1').then(function(r){return r.json();}).catch(function(){return null;}),
-fetch('/extremes?jumps=1').then(function(r){return r.json();}).catch(function(){return null;}),
-st.state==='running'?fetch('/extremes?meas=1&n=100').then(function(r){return r.json();}).catch(function(){return null;})
+st.state==='running'?get('items','/extremes?n={{PASS_KEEP_EXTREME}}'):null,
+get('sums','/extremes?sums=1').catch(function(){return null;}),
+get('jumps','/extremes?jumps=1').catch(function(){return null;}),
+st.state==='running'?get('meas','/extremes?meas=1&n=100').catch(function(){return null;})
 :fetchMeasAll().catch(function(){return null;})
 ]);});}
 /* Every single scoring measurement of a finished session, page by page. */
@@ -984,6 +1024,7 @@ function page(from){
 return fetch('/extremes?meas=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
 if(!x)return null;
 (x.rows||[]).forEach(function(r){R.push(r);});
+SP.part('meas',x.next,x.held||1);
 return x.next<x.held?page(x.next):{rows:R,total:x.total};});}
 return page(0);}
 /* The pass items of a finished session are the full table, which can take a
@@ -991,17 +1032,22 @@ return page(0);}
    without those either, the other files are still saved. */
 function passFile(st){
 return fetchFull().then(function(all){
-if(all)return all.length?allFile(all,st):null;
+if(!all)warn='\u26a0 Full table failed, saved the best items instead';
+if(all)return all.length?SP.step('Building the item file').then(function(){return allFile(all,st);}):null;
 return fetch('/extremes?n={{PASS_KEEP_EXTREME}}').then(function(r){return r.json();}).then(function(x){return topFile(x,st);});});}
+var warn='';
 fetchAll().then(function(pair){
-var st=pair[0]||{},built=filesOf(pair),warn=built.sumsOk?'':'\u26a0 Sums save failed';
+return SP.step('Building the files').then(function(){return pair;});}).then(function(pair){
+var st=pair[0]||{},built=filesOf(pair);
+if(!built.sumsOk)warn='\u26a0 Sums save failed';
 var more=(st.state==='running'||st.runs_cap===0)?Promise.resolve(null)
-:passFile(st).catch(function(){warn='\u26a0 Saved without the pass items';return null;});
+:SP.step('Loading the items').then(function(){return passFile(st);}).catch(function(){warn='\u26a0 Saved without the pass items';return null;});
 return more.then(function(file){
 if(file)built.files.unshift(file);
+return SP.step('Packing the ZIP').then(function(){
 dl('elotto_'+stamp+'.zip',zipOf('elotto_'+stamp,built.files));
-if(warn)document.getElementById('msg').textContent=warn;});})
-.catch(function(){document.getElementById('msg').textContent='\u26a0 Save failed';});}
+SP.end(warn||'\u2713 Saved: elotto_'+stamp+'.zip',!warn);});});})
+.catch(function(){SP.end('\u26a0 Save failed',false);});}
 function doAbort(){
 fetch('/abort',{method:'POST'});
 document.getElementById('msg').textContent='Aborting...';
@@ -1231,14 +1277,18 @@ var ph='';
 /* While numbers are scored the card describes the scoring: its health line is
    the last closed scoring pass's own channel σ (what that pass's keys divide
    by), the twin of the pass line below. */
-/* View: by default the running phase decides — scoring shows the
-   numbers, everything else the items. The button over the table overrides it
-   until the phase changes; it is offered only when both views have data. */
+/* View: without items yet the numbers show while they are scored. The items
+   take over once there are some, and a new scoring never pushes them away:
+   only the button over the table does, and its choice holds for the session.
+   A page opened during a scoring starts on the numbers. The button is offered
+   only when both views have data. */
 var live=(d.state==='running'&&d.scoring_pass>0);
-if(live!==lastLive){VIEW=null;lastLive=live;}
 var hasNums=(d.scoring_total>0),hasItems=(d.completed>0)||(d.top&&d.top.length>0);
-if(!(hasNums&&hasItems))VIEW=null;
-SCM=(VIEW===null)?live:(VIEW==='num');
+if(!hasItems)VIEW=null;
+if(!hasItems||!viewSet)SCM=live;
+else if(VIEW===null||!hasNums)SCM=SCM&&live;
+else SCM=VIEW==='num';
+viewSet=true;
 var vb=document.getElementById('viewBtn');
 if(hasNums&&hasItems){vb.style.display='';
 vb.textContent=SCM?'\u21c4 measurement results':'\u21c4 number scoring';}
@@ -1473,7 +1523,7 @@ return 'used: bits entering z per second of session time'
 var EX=[],SORTK='key',SORTD=-1,LD=null;
 /* The scoring table keeps its own sort: it opens on the running sum, the key
    that picks the pool, and the item table keeps whatever the operator chose. */
-var SC=[],SCM=false,SSK='sum',SSD=-1,lastSc=0,VIEW=null,lastLive=null;
+var SC=[],SCM=false,SSK='sum',SSD=-1,lastSc=0,VIEW=null,viewSet=false;
 function toggleView(){VIEW=SCM?'item':'num';lastEx=0;lastSc=0;if(LD)showResults(LD);}
 function colVal(r,k){var v;
 if(k==='key')v=r.key;
@@ -1498,7 +1548,9 @@ return (sum?'Ranked by \u03a3R':'Ranked by R')
 +(lo?', smallest first \u2014 the most ordinary items.'
 :' \u2014 the most unusual items first.');}
 function exArrow(k){var K=SCM?SSK:SORTK,D=SCM?SSD:SORTD;
-if(K!==k)return ' <span style="color:#667">\u21c5</span>';
+return sortArrow(K===k,D);}
+function sortArrow(on,D){
+if(!on)return ' <span style="color:#667">\u21c5</span>';
 return D<0?' \u25be':' \u25b4';}
 function sortBy(k){
 if(SCM){if(SSK===k)SSD=-SSD;else{SSK=k;SSD=-1;}renderScoreTable();return;}
@@ -1512,24 +1564,43 @@ if(now-lastSc<5000){renderScoreTable();return;}
 lastSc=now;
 fetch('/extremes?score=1').then(function(r){return r.json();}).then(function(x){
 SC=(x&&x.extremes)?x.extremes:[];renderScoreTable();}).catch(function(){});}
-/* The scoring's own ranking: the ten single measurements with the largest R
-   (/extremes?meas=1). Every 10 s; once after the session. */
-var lastMs=0,msOver=false;
+/* The scoring's own ranking: the ten single measurements that rank best on the
+   clicked column and direction, out of all of them (/extremes?meas=1&sort=&dir=).
+   Every 10 s; once after the session. A header click fetches at once, but never
+   sooner than 1 s after the last fetch; the timer picks up a deferred one,
+   because /status is no longer polled after the session. MEK is the sort of the
+   rows on screen. */
+var lastMs=0,msOver=false,MSK='key',MSD=-1,MEK='',MLD=null,msT=0;
+function msKey(){return EXS[MSK]+'&dir='+(MSD<0?'high':'low');}
+function measHead(){
+document.querySelectorAll('#resHeadMeas th[data-k]').forEach(function(h){
+h.lastElementChild.innerHTML=sortArrow(h.dataset.k===MSK,MSD);});}
+function measSort(k){
+if(MSK===k)MSD=-MSD;else{MSK=k;MSD=-1;}
+measHead();if(MLD)fetchMeas(MLD);}
 function fetchMeas(d){
-var now=Date.now(),over=d.state!=='running';
-if(over&&msOver)return;if(now-lastMs<10000&&!over)return;
+var now=Date.now(),over=d.state!=='running',k=msKey();
+MLD=d;
+if(k===MEK){if(over&&msOver)return;if(now-lastMs<10000&&!over)return;}
+else if(now-lastMs<1000){clearTimeout(msT);
+msT=setTimeout(function(){fetchMeas(MLD);},1000-(now-lastMs));return;}
 lastMs=now;msOver=over;
-fetch('/extremes?meas=1&n=10').then(function(r){return r.json();}).then(function(x){
+fetch('/extremes?meas=1&n=10&sort='+k).then(function(r){return r.json();}).then(function(x){
+if(k!==msKey())return;
+MEK=k;
 var c=document.getElementById('resCardMeas'),R=(x&&x.rows)||[];
-c.style.display=R.length?'block':'none';if(!R.length)return;
-document.getElementById('resTitleMeas').textContent='\uD83C\uDFAF Number scoring \u2014 top '+R.length+' of '+x.total+' single measurements';
+c.style.display=x&&x.total>0?'block':'none';if(!(x&&x.total>0))return;
+measHead();
+document.getElementById('resTitleMeas').textContent='\uD83C\uDFAF Number scoring \u2014 top '+R.length+' of '+x.total+' single measurements ('
++(MSK==='key'?(MSD<0?'largest R':'smallest R'):(MSD<0?'highest ':'lowest ')+LAB[MSK])+')';
 document.getElementById('chHead').title=CHTIP;
 var w=zW(d);
 function n2(v){return v==null?'\u2014':v.toFixed(2);}
 document.getElementById('resBodyMeas').innerHTML=R.map(function(r,i){
 return '<tr><td>'+(i+1)+'</td><td>'+r.round+'/'+r.pass+'</td><td>'+r.key.toFixed(4)+'</td><td>'+chTxt(chance(r.key,r.k,w,x.total))+'</td><td>'
 +[n2(r.z_ctr),n2(r.disp),n2(r.nsd)+' ('+r.k+')',n2(r.ser),n2(r.mau),n2(r.byt),n2(r.sync)].join('</td><td>')
-+'</td><td><span class="num'+(r.euro?' euro':'')+'">'+r.num+'</span></td></tr>';}).join('');
++'</td><td><span class="num'+(r.euro?' euro':'')+'">'+r.num+'</span></td></tr>';}).join('')
+||'<tr><td colspan="12" style="color:#d0b0b0;padding:10px">No measurement carries a '+LAB[MSK]+' value yet.</td></tr>';
 }).catch(function(){msOver=false;});}
 function renderScoreTable(){
 if(!LD)return;var d=LD,isEuro=d.mode==='euro';
@@ -1565,6 +1636,7 @@ if(!top.length)document.getElementById('resBody').innerHTML=
    overwrite the reply to a later click. */
 var lastEx=0,EXH=0,EXK='',EXF=false;
 var EXS={key:'key',z_ctr:'z',disp:'disp',nsd:'nsd',ser:'ser',mau:'mau',byt:'byt',sync:'sync'};
+var LAB={key:'R',z_ctr:'Z',disp:'Disp',nsd:'\u0394n',ser:'Ser',mau:'Mau',byt:'Byt',sync:'Sync'};
 function exKey(){return (EXS[SORTK]||'key')+'&dir='+(SORTD<0?'high':'low');}
 function fetchExtremes(){
 var now=Date.now(),k=exKey();
@@ -1576,7 +1648,6 @@ EX=(x&&x.extremes)?x.extremes:[];EXH=(x&&x.held)||0;EXK=k;EXF=true;
 renderExtremeTables();}).catch(function(){});}
 function renderExtremeTables(){
 if(!LD)return;var d=LD,isEuro=d.mode==='euro',st=zW(d);
-var lab={key:'R',z_ctr:'Z',disp:'Disp',nsd:'\u0394n',ser:'Ser',mau:'Mau',byt:'Byt',sync:'Sync'};
 var top,title;
 /* One table: the master's ten on the active sort. The other end is one
    header click away (direction flips). Until the reply for a new sort lands
@@ -1587,7 +1658,7 @@ var lk=EXK.split('&dir='),inv={key:'key',z:'z_ctr',disp:'disp',nsd:'nsd',ser:'se
 var rankAbs=true,col=null,lo=false;
 if(EXF){top=EX.slice(0,10);col=inv[lk[0]];lo=lk[1]==='low';rankAbs=(col==='key');
 title=' ('+(rankAbs?(lo?'smallest R':'largest R')
-:((lo?'lowest ':'highest ')+lab[col]))+')';}
+:((lo?'lowest ':'highest ')+LAB[col]))+')';}
 else{top=(d.top||[]).slice(0,10);title=' (largest R)';}
 document.getElementById('resTitle').innerHTML=
 '\uD83C\uDFC6 Top '+top.length+' of '+(EXF?EXH:(d.comparisons||top.length))
@@ -1595,7 +1666,7 @@ document.getElementById('resTitle').innerHTML=
 renderRunTable('resHead','resBody',top,isEuro,d,st);
 if(EXF&&!top.length)document.getElementById('resBody').innerHTML=
 '<tr><td colspan="14" style="color:#d0b0b0;padding:10px">No held item carries a '
-+lab[inv[lk[0]]]+' value yet.</td></tr>';
++LAB[inv[lk[0]]]+' value yet.</td></tr>';
 /* The pool being measured, e.g. "pool of round 3: 9 numbers". Items of
    earlier rounds came from their own pools. */
 var poolTxt=(d.pool_used_n>0)
@@ -1776,15 +1847,52 @@ h+='</tbody></table>';
 document.getElementById('resBodyTrip').innerHTML=h;
 document.getElementById('resCardTrip').style.display='block';
 }
+/* Sorting the jump card. It opens on ×σ, largest first: the board's own order,
+   whose first ten rows /status carries. Any other order picks its ten from the
+   whole board (/extremes?jumps=1, the largest jumps of the session), loaded
+   every 10 s while such an order is on, once after the session. */
+var WSK='xs',WSD=-1,WLD=null,JB=null,lastJb=0,jbOver=false;
+var WLAB={node:'Node',t:'time',was:'was',jump:'jump',xs:'\u00d7\u03c3',key:'R'};
+function wsVal(d,e,k){
+if(k==='node'){var m=/^slave(\d+)/.exec(wsigNode(d,e.node));return m?+m[1]:-1;}
+if(k==='t')return e.t_ms;
+if(k==='was')return e.prev;
+if(k==='jump')return e.jump;
+if(k==='xs')return Math.abs(e.jump);
+return (typeof e.key==='number')?e.key:null;}
+function wsSort(k){
+if(WSK===k)WSD=-WSD;else{WSK=k;WSD=-1;}
+if(WLD)showWsig(WLD);}
+function wsTh(k,tip){return '<th style="cursor:pointer" title="'+tip+'. Click to sort" onclick="wsSort(\''+k+'\')">'
++WLAB[k]+sortArrow(WSK===k,WSD)+'</th>';}
+function fetchJumps(d){
+var now=Date.now(),over=d.state!=='running';
+if(JB&&over&&jbOver)return;
+if(!over&&now-lastJb<(JB?10000:1000))return;
+lastJb=now;jbOver=over;
+fetch('/extremes?jumps=1').then(function(r){return r.json();}).then(function(x){
+if(!x||!Array.isArray(x.jumps))return;
+JB=x.jumps;showWsig(WLD);}).catch(function(){jbOver=false;});}
 function showWsig(d){
-var ev=d.wsig,isEuro=d.mode==='euro';
+var ev=d.wsig,isEuro=d.mode==='euro',byBoard=WSK==='xs'&&WSD<0,held=0;
+WLD=d;
 /* Shown even with nothing on it. An empty board is a STATEMENT -- the
    cameras were quiet -- and hiding the card makes that look like a missing
    feature instead. The ranking table hides when empty because an empty ranking
    says nothing; this one is not a ranking. */
 ev=ev||[];
+/* An empty /status board is a new session: the loaded one is the old one's. */
+if(!ev.length)JB=null;
+else if(!byBoard){
+fetchJumps(d);
+ev=(JB&&JB.length?JB:ev).slice();held=ev.length;
+ev.sort(function(a,b){var x=wsVal(d,a,WSK),y=wsVal(d,b,WSK);
+if(x===null||y===null)return (x===null)-(y===null);
+return WSD<0?y-x:x-y;});
+ev=ev.slice(0,10);}
 document.getElementById('resTitleWsig').innerHTML=
-'\u26A0 Camera jumps'+(ev.length?' '+ev.length:'')+' (largest change in window sigma)';
+'\u26A0 Camera jumps'+(ev.length?' '+ev.length:'')
++(held?' of the '+held+' largest, sorted by '+WLAB[WSK]+(WSD<0?' \u25be':' \u25b4'):' (largest change in window sigma)');
 /* The measured scale belongs beside the table, not in anyone's head: a
    jump of 0,05 is noise and one of 0,20 is not, and only this number
    says which is which. */
@@ -1792,12 +1900,12 @@ document.getElementById('resSubWsig').innerHTML=
 'Largest change in a node\u2019s camera noise from its previous measurement to this one.'
 +((d.wsig_sd>0)?' Jump-to-jump noise this session: \u00b1'+d.wsig_sd.toFixed(4)+' over '+d.wsig_sd_n+' node-measurements.':'');
 document.getElementById('resHeadWsig').innerHTML=
-'<tr><th>#</th><th>Item/Round</th><th title="m = master, s0..s8 = slave0..slave8">Node</th>'
-+'<th title="when the jump happened (day.month. hour:minute)">time</th>'
-+'<th title="that node\u2019s camera sigma on its previous measurement. A quiet window reads 1,0">was</th>'
-+'<th title="the change to this measurement; the board ranks its size, either direction">jump</th>'
-+'<th title="the jump measured in this session\u2019s own jump-to-jump noise. Below about 3 this is ordinary sampling scatter">\u00d7\u03c3</th>'
-+'<th title="R of this measurement. Empty until its block (scoring: its pass) has been centred">R</th>'
+'<tr><th>#</th><th>Item/Round</th>'+wsTh('node','m = master, s0..s8 = slave0..slave8')
++wsTh('t','when the jump happened (day.month. hour:minute)')
++wsTh('was','that node\u2019s camera sigma on its previous measurement. A quiet window reads 1,0')
++wsTh('jump','the change to this measurement, with its sign; the board ranks its size, either direction')
++wsTh('xs','the jump measured in this session\u2019s own jump-to-jump noise. Below about 3 this is ordinary sampling scatter')
++wsTh('key','R of this measurement. Empty until its block (scoring: its pass) has been centred')
 +'<th>Numbers</th>'+(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
 var tb=document.getElementById('resBodyWsig');tb.innerHTML='';
 if(ev.length===0){
