@@ -10,12 +10,12 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 /* v3: rounds until Abort. Inside a round every combination is measured
  * exactly ONCE; results[] holds it in MEASUREMENT order and ACCUMULATES across
  * rounds, so NUM_RUNS is the hard cap on the buffer, not on the session.
- * 1400 rows. A row is 48 B (the double in RunResult forces 8-byte
+ * 2000 rows. A row is 48 B (the double in RunResult forces 8-byte
  * alignment). Compaction keeps at most PASS_KEEP_EXTREME rows (1000) and the
  * next round is appended after them, so the resident peak is 1000 + ?maxruns=;
- * UNLIM_RUNS_MAX 400 is what keeps every round whole. A combination space
+ * UNLIM_RUNS_MAX 1000 is what keeps every round whole. A combination space
  * larger than NUM_RUNS aborts — the shuffle buffer is this wide. */
-#define NUM_RUNS      1400
+#define NUM_RUNS      2000
 #define TOP_N            5
 /* ── Round-boundary compaction  ──────────────────────────────────────
  * Unlimited rounds keep the 1000 RANKED items with the largest R (the key
@@ -180,16 +180,16 @@ static inline int segs_from_run_ms(int run_ms)
  * CYCLE_LOAD_MBIT_X100 is the per-node rate UNDER LOAD, not the idle rate:
  * during a session the GCP consumer outranks the extraction task. The model
  * must use the SLOWEST node, not an average — the slowest node sets how long a
- * run takes.
+ * run takes. It is the rate of the window calibration in elotto_link.h.
  *
  * CYCLE_FIXED_MS is what is left over per run and does not scale with the
  * window: the ring flush, the trigger, the reply collect and the publish.
  *
- * ⚠ Still an ESTIMATE, and the live UI prefers the measured pace wherever it
- * has one — including the slowest node's own cam_mbit from /status, which makes
- * the constant a cold-start value rather than the answer. */
+ * Measured on ten IMX219 nodes at windows of 0,2 to 3 s: 162..187 ms, no trend.
+ *
+ * ⚠ Still an ESTIMATE; a running session shows its measured pace instead. */
 #define CYCLE_LOAD_MBIT_X100  2984   // slowest node's rate under load x100 (the window cal above)
-#define CYCLE_FIXED_MS         780   // per-run overhead that does not scale
+#define CYCLE_FIXED_MS         175   // per-run overhead that does not scale
 
 /* ── Unlimited mode ───────────────────────────────────────────────────────
  * A session that does not end with the combination space. Instead of measuring
@@ -206,7 +206,7 @@ static inline int segs_from_run_ms(int run_ms)
  * meaningful WITHIN a round: the pool it enumerates changes every round. */
 #define UNLIM_RUNS_DEFAULT     100   // measurement runs per round
 #define UNLIM_RUNS_MIN          10
-#define UNLIM_RUNS_MAX         400   // NUM_RUNS minus the compaction survivors
+#define UNLIM_RUNS_MAX        1000   // NUM_RUNS minus the compaction survivors
 _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
                "a round of ?maxruns= must fit beside the compaction survivors");
 #define UNLIM_RUNS_STEP         10
@@ -224,12 +224,17 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
  * items; for the open block it comes from however many it holds so far. Below
  * this count the estimate is worse than useless — with one item per node the
  * mean IS that item and centring zeroes it — so the open block stays out and
- * the tables say so. Above it, the open block is centred live at every publish
+ * the tables say so. Above it, the open block is centred live every LIVE_RANK_MS
  * and ranks alongside the closed ones.
  * ⚠ A block-centred value is deflated by √(1−1/n) per node, which at n = 4 items is
  * 13 %. That is real but it is the SAME bargain every closed block already
  * makes, only noisier, and it shrinks as the block fills. */
 #define PASS_OPEN_MIN_N        4    // items in the open block before it is ranked
+/* The open block is re-centred and re-ranked at most this often: one walk costs
+ * ~0,5 ms per item of the block, and only the live tables read it. The page
+ * polls /extremes every 5 s. The block close always computes everything. */
+#define LIVE_RANK_MS        5000
+#define LIVE_RANK_US_ITEM    500    // that cost, for the page's round estimate
 #define NODE_SOFT_TRIP_K       1.5   // trip if block σ > K × peer-median σ
 /* ── |block mean| REPORTS, it no longer excludes ──────────────────────────
  *

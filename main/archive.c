@@ -154,8 +154,10 @@ static void node_col_store(float *arch, int j, const double *v, const bool *have
  * nothing at all. */
 static int s_blocks_centred;
 
-/* The OPEN block has been centred on its own running per-node means and holds
- * enough items for those means to be worth having (PASS_OPEN_MIN_N).
+/* Rows of results[] the last centring of the OPEN block covered; 0 = not
+ * centred yet (fewer than PASS_OPEN_MIN_N items). The open block is centred on
+ * its own running per-node means every LIVE_RANK_MS, not per item.
+ * ⚠ A row at or past this slot still holds its RAW z in z_ctr.
  *
  * Uncentred items must not be shown: raw per-node LSB offsets run 20..95
  * sigma, so an uncentred live table ranks WHICH NODES ANSWERED. Centring the
@@ -166,7 +168,7 @@ static int s_blocks_centred;
  * ⚠ The items themselves are still provisional. `pass_n_open` in /status counts
  * them and the UI marks the tables, because "provisional" here means the VALUES
  * will change, not that they are meaningless. */
-static bool s_open_centred;
+static int s_open_rows;
 
 /* True if this row enters pass mean/σ and the ranking tables. Void and quarantined
  * trigger-block rows stay in results[] but not in the ranking. */
@@ -182,9 +184,10 @@ static bool result_ranked(const RunResult *r)
 
 /* Is this item's z_ctr a centred value, i.e. may it enter a statistic?
  *
+ * r must point into results[].
  * Two ways to qualify and they are not the same thing: a FINAL block (closed,
- * centred, sums — its values will not move again), or the OPEN block
- * once it holds enough items to estimate its own per-node means. The open
+ * centred, sums — its values will not move again), or a row of the OPEN block
+ * that its last provisional centring covered (s_open_rows). The open
  * block's index is always s_blocks_centred exactly, because blocks close in
  * order and the counter is bumped at the close.
  *
@@ -195,7 +198,8 @@ static bool result_ranked(const RunResult *r)
 static bool result_centred(const RunResult *r)
 {
     int b = (int)r->block;
-    return b < s_blocks_centred || (s_open_centred && b == s_blocks_centred);
+    return b < s_blocks_centred ||
+           (b == s_blocks_centred && r - g_arch.results < s_open_rows);
 }
 
 /* R of a row, the ranking key; NaN = not ranked. */
@@ -671,7 +675,7 @@ static double s_drop_sum, s_drop_sumsq;
 static int    s_drop_n, s_drop_void, s_drop_excl;
 
 /* Recompute pass mean/σ/χ² and Top-N / Bottom-N from the ranked prefix.
- * O(n·TOP_N) after each valid item. R is rank_key() itself, so nothing
+ * O(n·TOP_N), every LIVE_RANK_MS inside a block. R is rank_key() itself, so nothing
  * here rescales the tables — no session moments of the key exist. */
 void recompute_pass_ranks(void)
 {
@@ -888,14 +892,14 @@ bool pass_compact(void)
  * partial block is simply a noisier estimate of the same offsets, and it is
  * re-derived from the s_node_z archive every time rather than applied
  * cumulatively. What it does NOT do is decide whether a block counts as
- * centred: that is s_blocks_centred / s_open_centred, set by the callers, so
+ * centred: that is s_blocks_centred / s_open_rows, set by the callers, so
  * that a live re-centring cannot promote an open block to final.
  *
  * Returns the nodes that entered the block's combines: record_loop() decides by
  * it whether a trip could have contaminated anything.
  *
  * ⚠ Call it with archive_lock() held, together with the s_blocks_centred /
- * s_open_centred update that belongs to it: /extremes ranks the
+ * s_open_rows update that belongs to it: /extremes ranks the
  * same rows on the HTTP task and must see all of it or none.
  *
  * A node with fewer than 2 runs in the block gets no correction (its mean would
@@ -1061,12 +1065,12 @@ static node_mask_t center_block(int block_idx, const NodeAcc *acc)
 }
 
 /* Re-centre the OPEN block on its own running per-node means. It does NOT mark
- * the block final: the values still move, with every item and at the close. */
+ * the block final: the values still move, with every call and at the close. */
 node_mask_t archive_center_open(int block_idx, const NodeAcc *acc)
 {
     archive_lock();
     node_mask_t contrib = center_block(block_idx, acc);
-    s_open_centred = true;
+    s_open_rows = g_arch.runs_completed;
     archive_unlock();
     return contrib;
 }
@@ -1082,7 +1086,7 @@ node_mask_t archive_close_block(int block_idx, const NodeAcc *acc)
     archive_lock();
     node_mask_t contrib = center_block(block_idx, acc);
     if (block_idx + 1 > s_blocks_centred) s_blocks_centred = block_idx + 1;
-    s_open_centred = false;              // the next block starts with nothing in it
+    s_open_rows = 0;                     // the next block starts with nothing in it
     archive_unlock();
     return contrib;
 }
@@ -1128,8 +1132,8 @@ void archive_session_begin(void)
     s_sel_valid = false;
     archive_unlock();
     s_blocks_centred = 0;   /* with loops_done: both count blocks, differently */
-    s_open_centred   = false;
-    /* results[] stays internal; these do not. ~56 KB per node archive. */
+    s_open_rows      = 0;
+    /* results[] stays internal; these do not. ~80 KB per node archive. */
     const size_t cells = (size_t)NUM_RUNS * MAX_NODES;
     col_begin(&s_node_z,    cells);
     col_begin(&s_node_disp, cells);

@@ -126,7 +126,7 @@ typedef struct {
     /* ── Pass-level health (GCP primary endpoints) ─────────────────────
      * Under H₀ with a working instrument: mean ≈ 0, σ ≈ 1, Σz² ≈ n.
      * Ranking is secondary: read these three before any table. Updated after
-     * every valid item from the valid prefix.
+     * LIVE_RANK_MS and at every block close, from the valid prefix.
      * ⚠ They are PUBLISHED, not enforced. The software draws no
      * verdict from them and excludes nothing on them — exclusion is soft-down
      * and block quarantine, and neither reads this block. */

@@ -32,7 +32,7 @@ GETS = ['/status', '/loops', '/loops?ev=1', '/focus', '/calibrate', '/camlog', '
 BAD_GETS = ['/extremes?sort=nix', '/extremes?meas=1&from=x', '/extremes?meas=1&from=0&sort=z', '/extremes?n=0', '/extremes?dir=x', '/nix']
 BAD_STARTS = ['loops=3', 'runs=1', 'rank=1', 'calint=5', 'nix=3', '=x', 'mode=2', 'mode=', 'run=0.1',
               'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=0.5', 'lam=1.1', 'kz=2', 'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&ksync=0', 'fix=9',
-              'fix=2&mode=1', 'fix=6', 'fix=3&maxruns=0', 'maxruns=9', 'maxruns=401', 'passes=0',
+              'fix=2&mode=1', 'fix=6', 'fix=3&maxruns=0', 'maxruns=9', 'maxruns=1001', 'passes=0',
               'passes=101', 'confirm=2', 'cal=120001', 'unlimited=0', 'fakepool=x', 'run=' + '1' * 32,
               'run=1%00', 'nix=' + 'a' * 260]
 

@@ -72,7 +72,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   ⚠ The block number shown is 1-based like `/loops`; `results[].block` is 0-based.
 - The **Runs per round** field previews pool size and round length from the rate model in
   `sensor.h`: `cycle_ms ≈ 224·segments/rate + CYCLE_FIXED_MS + gap_ms`; the page takes
-  `CYCLE_FIXED_MS` and the rate pair from the headers at build time; the live ETA uses
+  `CYCLE_FIXED_MS` and the rate from the header at build time and adds the live re-ranking of the pass
+  (`LIVE_RANK_US_ITEM`); a value above `UNLIM_RUNS_MAX` is previewed at that limit. The live ETA uses
   measured pace. ⚠ It prints the length **split into scoring and pass** and warns about nothing
    — the field moves only the pass, which at 20 scoring passes is under 1 % of a Eurojackpot
   round.

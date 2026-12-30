@@ -17,7 +17,7 @@ out='''#include <stdint.h>
 #include <math.h>
 #define EX __declspec(dllexport)
 typedef uint16_t node_mask_t;
-#define NUM_RUNS 1400
+#define NUM_RUNS 2000
 #define MAX_NODES 10
 #define EL_SLOTS 10
 #define SPAN_ROBUST_MAX 64
@@ -26,13 +26,13 @@ typedef uint16_t node_mask_t;
 typedef struct { double s, ss; int n; } NodeAcc;
 static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; static struct { int node_count; } g_net;
 static struct { int runs_completed, compacted; RunResult results[NUM_RUNS]; } g_arch;
-static NodeAcc s_nacc[MAX_NODES]; static int s_blocks_centred; static bool s_open_centred;
+static NodeAcc s_nacc[MAX_NODES]; static int s_blocks_centred; static int s_open_rows;
 static float A[6][NUM_RUNS*MAX_NODES];
 static float *s_node_z=A[0],*s_node_mau=A[1],*s_node_ser=A[2],*s_node_disp=A[3],*s_node_byt=A[4],*s_item_sync=A[5];
 #define printf(...) ((void)0)
 /* compaction: one chunk of full table, the heap and the lock of the PC */
 #define PASS_KEEP_EXTREME 1000
-#define UNLIM_RUNS_MAX 400
+#define UNLIM_RUNS_MAX 1000
 #define WSIG_KEEP_N 100
 #define FULL_CAP 25000
 enum { SUM_KEY=-1, SUM_Z=100, SUM_DISP, SUM_NSD, SUM_SER, SUM_BYT, SUM_MAU, SUM_SYNC };
@@ -54,7 +54,7 @@ EX void setw(const double *w){g_cfg.k_z=w[0];g_cfg.lam=w[1];g_cfg.k_mau=w[2];g_c
 /* one block: cols[5][n][10], sync[n]; NaN z = node absent. out[n][8] = z_ctr dn mau ser disp byt sync key */
 EX void block(const float *cols,const float *sync,int n,double *o){
   memset(&g_arch.results,0,sizeof g_arch.results); memset(s_nacc,0,sizeof s_nacc);
-  g_net.node_count=10; g_arch.runs_completed=n; s_blocks_centred=0; s_open_centred=false;
+  g_net.node_count=10; g_arch.runs_completed=n; s_blocks_centred=0; s_open_rows=0;
   for(int c=0;c<5;c++) memcpy(A[c],cols+(size_t)c*n*10,sizeof(float)*n*10);
   memcpy(A[5],sync,sizeof(float)*n);
   for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j];
@@ -67,7 +67,7 @@ EX void block(const float *cols,const float *sync,int n,double *o){
 EX double q_null(int k,float lam,int one,int want){float m,s;rank_q_null(k,lam,one!=0,&m,&s);return want?s:m;}
 EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
   memset(g_arch.results,0,sizeof g_arch.results);
-  g_arch.runs_completed=n; s_blocks_centred=1; s_open_centred=false; s_full_cap=cap; s_full_n=used;
+  g_arch.runs_completed=n; s_blocks_centred=1; s_open_rows=0; s_full_cap=cap; s_full_n=used;
   for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; r->index=(int16_t)j; r->k=10; r->z_ctr=0; r->key=v[j];}
   int end=pass_compact();
   *nh=g_arch.runs_completed; for(int j=0;j<*nh;j++) held[j]=g_arch.results[j].index;

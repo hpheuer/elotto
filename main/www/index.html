@@ -402,9 +402,6 @@ h+='<div title="'+dt.toLocaleString()+'"><span style="color:#7a9a7a">'
 +z(dt.getHours())+':'+z(dt.getMinutes())+':'+z(dt.getSeconds())
 +'</span> <span style="color:'+col+'">'+t+'</span></div>';}
 document.getElementById('evBody').innerHTML=h;}
-/* Slowest node rate seen in a /status poll, for the round estimate. 0 until
-   the first poll carries one, which is what the cold-start constant is for. */
-var lastSlowMbit=0;
 function fmt(ms){
 var m=Math.floor(ms/60000),h=Math.floor(m/60);m=m%60;
 return h>0?h+':'+('0'+m).slice(-2)+' h':m+' min';}
@@ -456,36 +453,40 @@ return {p:bp,q:bq,c:bc};}
    after that the ETA comes from the device's measured pace instead.
 
    A round is: `Scoring passes` passes over every number (49 or 62 runs each), the
-   pool's combinations once, and TWO camera sweeps — the round boundary and the
-   one before the pass.
+   pool's combinations once, and the pause and sweeps around them.
 
    ⚠ The split is printed because the parts are wildly unequal: at 20 passes the
    scoring is 1240 of a Eurojackpot round's ~1340 cycles, so `Runs per round`
    barely moves the total and `?run=` sets it. */
 /* One measurement cycle, in ms. Model in sensor.h: the bits a run needs over
-   the rate the SLOWEST node produces them at, plus the fixed per-run overhead
-   and the requested gap. `mbit` is the live minimum from /status when there is
-   one and the cold-start constant otherwise. */
-function cycleMs(segs,gapS,mbit){
-if(!(mbit>0))mbit={{CYCLE_LOAD_MBIT_X100}}/100;return {{GCP_SEGMENT_BITS}}*segs/(mbit*1e6)*1000+
+   the rate of the window calibration, plus the fixed per-run overhead and the
+   requested gap.
+   ⚠ Not over cam_mbit from /status: that is what a camera PRODUCED, pauses
+   included, and reads low — the estimate would be too long. */
+function cycleMs(segs,gapS){
+return {{GCP_SEGMENT_BITS}}*segs/({{CYCLE_LOAD_MBIT_X100}}*1e4)*1000+
 {{CYCLE_FIXED_MS}}+gapS*1000;}
 function segsFor(runS){
 /* The gap the form sends: Gap (%) of the phase's own window, the device's
    ?gappct= rule mirrored for the preview. */
-return Math.round(runS*1000*{{RUN_SEGS_REF}}/{{RUN_MS_REF}});}function slowMbit(d){var m=0;if(!d||!d.nodes)return 0;for(var i=0;i<d.nodes.length;i++){var r=d.nodes[i].cam_mbit;if(r>0&&(m===0||r<m))m=r;}return m;}function formGapPct(){var v=parseInt(document.getElementById('numGapPct').value);if(isNaN(v)||v<0)v=0;if(v>{{GAP_PCT_MAX}})v={{GAP_PCT_MAX}};return v;}function gapFor(runS){var g=runS*formGapPct()/100;
+return Math.round(runS*1000*{{RUN_SEGS_REF}}/{{RUN_MS_REF}});}
+function formGapPct(){var v=parseInt(document.getElementById('numGapPct').value);if(isNaN(v)||v<0)v=0;if(v>{{GAP_PCT_MAX}})v={{GAP_PCT_MAX}};return v;}function gapFor(runS){var g=runS*formGapPct()/100;
 if(g<{{GAP_S_MIN}})g={{GAP_S_MIN}};if(g>{{GAP_S_MAX}})g={{GAP_S_MAX}};return g;}
 function formRunS(id){var v=parseFloat(document.getElementById(id).value);
 if(!(v>0))v={{RUN_S_DEFAULT}};else if(v<{{RUN_S_MIN}})v={{RUN_S_MIN}};
 if(v>{{RUN_S_MAX}})v={{RUN_S_MAX}};return v;}
 function roundParts(euro,combos){
 var runS=formRunS('numRunS'),srunS=formRunS('numSRunS');
-var cyc=cycleMs(segsFor(runS),gapFor(runS),lastSlowMbit);
-var scyc=cycleMs(segsFor(srunS),gapFor(srunS),lastSlowMbit);
-/* Sweeps per round: the round boundary, one mid-scoring per scoring run (two
-   of them in Eurojackpot, main numbers and euro numbers), and one before the
-   pass. None is a function of elapsed time; there is still no time trigger. */
-var ins=(euro?4:3)*{{CAL_BUDGET_DEFAULT_MS}};
-return {s:(euro?62:49)*formPasses()*scyc,m:combos*cyc,i:ins};}
+var cyc=cycleMs(segsFor(runS),gapFor(runS));
+var scyc=cycleMs(segsFor(srunS),gapFor(srunS));
+/* The live re-ranking of the pass: LIVE_RANK_US_ITEM per item of the open
+   round, so half the round on average, at most once per LIVE_RANK_MS; only
+   what exceeds the gap costs time. */
+var over=Math.max(0,combos/2*{{LIVE_RANK_US_ITEM}}/1000-gapFor(runS)*1000);
+cyc+=over*Math.min(1,cyc/{{LIVE_RANK_MS}});
+/* The start pause of the scoring and the sweeps, most of which are not due:
+   one sweep budget covers them. */
+return {s:(euro?62:49)*formPasses()*scyc,m:combos*cyc,i:{{CAL_BUDGET_DEFAULT_MS}}};}
 function formPasses(){var n=parseInt(document.getElementById('numPasses').value);
 if(isNaN(n))n={{SCORE_PASSES_DEFAULT}};
 if(n<0)n=0;else if(n>0&&n<{{SCORE_PASSES_MIN}})n={{SCORE_PASSES_MIN}};
@@ -500,6 +501,8 @@ if(c===0){h.innerHTML=(pp===0)
 ?'Runs 0 \u00b7 Passes 0 \u2192 ein durchgehendes Number-Scoring, Summen akkumulieren, endlos bis Abort'
 :'Runs 0 \u2192 nur Number-Scoring (kein Pass), jede Runde neu, endlos bis Abort';return;}
 if(!(c>=1)){h.innerHTML='';return;}
+/* Start clamps to the same limit: never preview a round that cannot run. */
+var capped=c>{{UNLIM_RUNS_MAX}};if(capped)c={{UNLIM_RUNS_MAX}};
 if(pp===0){h.innerHTML='\u26a0 Passes 0 geht nur mit Runs per round 0';return;}
 var fx=formFix();
 if(fx>0&&!fixOk(true,fx)&&!fixOk(false,fx)){h.innerHTML='\u26a0 Fixed numbers: 6 of 49 3\u20136, Euro-Lotto 2\u20135';return;}
@@ -513,7 +516,7 @@ function rl(lbl,p,q){return lbl+' = '+q+' runs · ≈ '+fmt(p.s+p.m+p.i)
 +'/round ('+fmt(p.s)+' scoring + '+fmtEta(p.m)+' pass)';}
 function fl(eu,p){if(!(fx>0))return String(p);
 return fx+' fixed + '+(p-fx);}
-h.innerHTML=(fixOk(true,fx)?rl('Euro '+fl(true,e.p)+'+'+e.q,pe,e.c):'Euro: fixed '+fx+' n/a (2\u20135)')+'<br>'
+h.innerHTML=(capped?'\u26a0 max. {{UNLIM_RUNS_MAX}} runs per round<br>':'')+(fixOk(true,fx)?rl('Euro '+fl(true,e.p)+'+'+e.q,pe,e.c):'Euro: fixed '+fx+' n/a (2\u20135)')+'<br>'
 +(fixOk(false,fx)?rl('6of49 '+fl(false,l.p),pl,l.c):'6of49: fixed '+fx+' n/a (3\u20136)');}
 /* Fixed numbers: 0 = off, 6 of 49 3..6, Euro-Lotto 2..5 (sensor.h FIX_MIN_*). */
 function formFix(){var v=parseInt(document.getElementById('numFix').value);return (v>0)?v:0;}
@@ -611,7 +614,6 @@ showRunBtns(true);
 document.getElementById('progArea').style.display='block';
 startFocus();
 applyPaused(d.paused);
-lastSlowMbit=slowMbit(d)||lastSlowMbit;
 updatePoolBadge(d);updateParamBadge(d);
 setScoreTotal(d);
 if(d.scoring_total>0){
@@ -685,7 +687,7 @@ var n=(d.scoring_done||0)+(d.completed||0);
 if(n>=5&&d.elapsed_ms>0)
 p.push(pItem('per run',(d.elapsed_ms/n/1000).toFixed(1)+' s measured'));
 else p.push(pItem('per run','≈ '+(cycleMs(sc?(d.srun_segs||segsFor(d.srun_s||0)):(d.run_segs||segsFor(d.run_s||0)),
-sc?(d.sgap_s||0):(d.gap_s||0),slowMbit(d))/1000).toFixed(1)+' s est.'));
+sc?(d.sgap_s||0):(d.gap_s||0))/1000).toFixed(1)+' s est.'));
 if(d.focus_win_ms>0)p.push(pItem('window/gap',Math.round(d.focus_win_ms)
 +' / '+Math.round(d.focus_gap_ms||0)+' ms'));
 /* Dynamic interval: 15 min, doubling on every ok sweep up to 2 h. */
@@ -1145,7 +1147,6 @@ else if(dn>=tt)eta='\u2714';
 document.getElementById('sScTime').textContent=fmt(ms)+' / '+eta;}
 function poll(){
 fetch('/status').then(function(r){return r.json();}).then(function(d){
-lastSlowMbit=slowMbit(d)||lastSlowMbit;
 updatePoolBadge(d);updateParamBadge(d);paintFormula(d);
 updateFocusInfo(d);
 evPoll(d);

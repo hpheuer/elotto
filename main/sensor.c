@@ -1118,26 +1118,30 @@ static void record_loop(double loop_mean, int loop_idx)
 }
 
 /* Merge one VALID item into the pass. Ranks and pass mean/σ recompute from
- * results[] (recompute_pass_ranks(), on rank_z()). */
+ * results[] (recompute_pass_ranks(), on rank_z()), at most every LIVE_RANK_MS. */
 static void publish_valid(const RunResult *r)
 {
+    static int64_t s_live_us;            /* end of the last recompute */
+    if (s_blk_n > PASS_OPEN_MIN_N &&
+        esp_timer_get_time() - s_live_us < LIVE_RANK_MS * 1000LL) return;
     /* Re-centre the OPEN block on its own running per-node means, so the live
      * tables have something in them from the first few items instead of after a
      * whole round. s_nacc already includes this item -- pairs_add_run() ran
      * before we were called -- and center_block() re-derives every z_ctr in the
-     * block from the s_node_z archive, so repeating it per item corrects rather
+     * block from the s_node_z archive, so repeating it corrects rather
      * than compounds.
      *
      * ⚠ It does NOT mark the block final; only close_block() and the abort path
      * do that. The values here still move, both as the block's means settle and
      * once at the close.
-     * ⚠ Cost is one walk of the current block per item, i.e. O(items_in_block),
-     * which at a 15-minute block is a few hundred rows of float arithmetic
-     * between two ~5 s measurement windows. */
+     * ⚠ Cost is one walk of the current block, ~0,5 ms per item in it: per
+     * item it would take longer than the gap from ~100 items on. The items
+     * since the last walk stay out of the tables (s_open_rows, archive.c). */
     if (s_blk_n >= PASS_OPEN_MIN_N) {
         s_blk_contrib = archive_center_open((int)r->block, s_nacc);
     }
     recompute_pass_ranks();
+    s_live_us = esp_timer_get_time();
 }
 /* ── Block close (v3) ──────────────────────────────────────────────────
  * A block is one round. Closing one centres results[] for that block
@@ -1545,9 +1549,12 @@ static void item_measure(const Session *s, int j, int main_combos)
     g_arch.runs_completed = slot + 1;  // AFTER the row is complete: readers
                                          // (/status, /extremes) trust the rows
     g_run.items_done++;               // session progress; compaction never lowers it
+    /* The recompute runs inside the gap: only what it left of it is waited. */
+    int64_t calc_us = esp_timer_get_time();
     if (k > 0) publish_valid(r);      // top/low + pass health
     g_run.elapsed_ms     = elapsed_ms_now();
-    run_gap_ms(gap_for(false));
+    calc_us = esp_timer_get_time() - calc_us;
+    run_gap_ms(gap_for(false) - (int)(calc_us / 1000));   /* < 0 = no wait */
 }
 
 /* One round: boundary, scoring, the pass over the pool, block close. */

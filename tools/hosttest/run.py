@@ -196,13 +196,13 @@ ck('R: same strength, more agreeing nodes rank higher',all(a>b for a,b in zip(o,
 o=[av([s]*10) for s in (0,1,2,4,8,30)]; ck('R: grows with the strength, no bound',all(a<b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
 ck('R: Mau only -, Disp only +',av([-3]*10,1)>3>0>av([3]*10,1) and av([3]*10,3)>3>0>av([-3]*10,3))
 # 6b compaction: no row may disappear
-n=1300; v=[F(R.gauss(0,1)) for _ in range(n)]
+n=1900; v=[F(R.gauss(0,1)) for _ in range(n)]
 def compact(cap,used=0):
-    h=(C.c_int16*1400)(); f=(C.c_int16*1400)(); a=C.c_int(); b=C.c_int()
+    h=(C.c_int16*2000)(); f=(C.c_int16*2000)(); a=C.c_int(); b=C.c_int()
     e=L.compact((C.c_float*n)(*v),n,cap,used,h,C.byref(a),f,C.byref(b)); return e,h[:a.value],f[:b.value]
 e,h,f=compact(25000); top=sorted(sorted(range(n),key=lambda j:-v[j])[:1000])
 ck('compaction: top 1000 held, the rest in the full table',not e and h==top and sorted(h+f)==list(range(n)))
-ck('compaction: ends the session while one more still fits',compact(25000,25000-700+1)[0]==1 and compact(25000,25000-700)[0]==0)
+ck('compaction: ends the session while one more still fits',compact(25000,25000-1000-900+1)[0]==1 and compact(25000,25000-1000-900)[0]==0)
 e,h,f=compact(0); ck('compaction: without a full table every row is held',not e and h==list(range(n)) and not f)
 # 7 null of Sync, independent cameras
 def job(a): o=(d*13)(); L.mc(C.c_uint64(a[0]),a[1],a[2],a[3],o); return list(o)

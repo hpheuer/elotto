@@ -29,7 +29,7 @@
   (`WSIG_KEEP_N` 100 rows, ~7 KB), and the full table (`FULL_MAX` 250000 rows, ~13 MB of the
   ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
-  `NUM_RUNS` 1400.
+  `NUM_RUNS` 2000.
   ⚠ A session with a pass is aborted at its start (`fault`) when the z archive or
   the archive of a weighted channel cannot be had (its weight above 0). The full table is
   optional, see **The full table** below.
@@ -66,7 +66,7 @@
   session ends, so the table is never incomplete. RAM only, like `results[]`. The selection of a
   finished session is kept, so the page's repeat polls cost no scan. It is allocated at the
   session start in ten pieces; pieces that cannot be had shorten the table (the session then
-  ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 1400.
+  ends earlier) and the Log says by how much, none at all turns compaction off: every row stays in `results[]` and the session ends at `NUM_RUNS` 2000.
   Save writes the whole table (`elotto_all<n>_….csv`).
   The counter and round-base semantics after a compaction (`completed`/`runs_completed`,
   `round_base`/`round_item_base`) are subtle and documented at their definitions in `archive.h` and `sensor.h` —

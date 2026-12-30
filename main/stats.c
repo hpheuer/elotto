@@ -289,7 +289,7 @@ static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd
  * per item or NULL. A node with fewer than 4 values in the span stays out.
  * NaN where no weighted channel has a value.
  * Single precision on purpose: the FPU has no double, and the open block is
- * re-ranked after every item. */
+ * re-ranked every LIVE_RANK_MS. */
 void rank_span(const float *const cols[AGREE_COLS], const float *sync,
                const int *idx, const node_mask_t *mask, int n, float *out)
 {

@@ -61,9 +61,9 @@ across rounds a combination can recur — identity is **(round, index)**.
 
 - **No loops, no Runs cap, no ranking modes.** `/start` is a **whitelist** (unknown key → **400**,
   out-of-range value → **400**, no fallback), and ⚠ a refused /start changes nothing. Every key, range
-  and default — `?run=`/`?srun=` 0,2–22 s, `?gap=`, `?maxruns=` 0 or 10..400 (`?maxruns=0` =
+  and default — `?run=`/`?srun=` 0,2–22 s, `?gap=`, `?maxruns=` 0 or 10..1000 (`?maxruns=0` =
   scoring-only), `?passes=0` (continuous, only with `?maxruns=0`), `?cal=`: skill `start-params`.
-  `NUM_RUNS` 1400 caps `results[]`; a round is sized to `?maxruns=` and never truncated.
+  `NUM_RUNS` 2000 caps `results[]`; a round is sized to `?maxruns=` and never truncated.
 - **`results[]` is in MEASUREMENT order** (`.index` = combination id, `.block` stamped), so the
   prefix is always complete: aborts need no compaction. ⚠ RAM only — a master reboot or the
   next session start ends it; Save (see UI) writes it out while it is still in RAM.
@@ -123,7 +123,7 @@ columns. NaN = not ranked, never 0.
   with fewer than three values in that block (scoring: that pass) has no σ and stays out of the
   recombine; with no σ at all the combine is centred only, with no mean either it is the raw one. Single
   accessor `rank_z()`. An open block is
-  centred provisionally from `PASS_OPEN_MIN_N` 4 items on; below that `z_ctr` is the raw value.
+  centred provisionally from `PASS_OPEN_MIN_N` 4 items on, at most every `LIVE_RANK_MS` 5 s; newer rows stay out of the tables until then; below that `z_ctr` is the raw value.
 
 ⛔ **Centring removes any real effect CONSTANT across a whole block.** Pre-registration decision:
 what remains visible is an effect varying **between items inside a block**.
@@ -232,7 +232,7 @@ through `archive.h`, which takes the archive lock.
 `/start` parameters), `g_ctl` (state, phase, abort, pause, fault — the only one with several writers), `g_run`,
 `g_blocks` in `sensor.h` · `g_arch` `archive.h` · `g_pool` `pool.h` · `g_net` `nodes.h` · `g_focus` `focus.h` · `g_eth` `eth.h`.
 A per-session field is cleared in its owner's `*_session_begin()`. ⚠ No initialiser on `g_arch`: one would put the
-whole 67 KB `results[]` into the firmware image.
+whole 96 KB `results[]` into the firmware image.
 File-local traps live next to the code: `main/CLAUDE.md` (webserver sockets, `/diagjson`,
 `/expose`, PSRAM, task priority and core) and `components/*/CLAUDE.md`.
 ⛔ Polling the master during a measuring pass costs measurement — the HTTP task shares the consumer

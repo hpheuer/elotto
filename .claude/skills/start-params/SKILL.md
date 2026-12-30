@@ -14,11 +14,11 @@ description: Every /start key, its range and default, the 400 refusals, the meas
   `g_cfg` only after every one validates, so a 400 leaves the finished session's `/status` —
   the R weights above all — describing that session. A 500 (task create failed) restores
   the snapshot, including `state`; `prefs_save()` runs only after the task exists. 100 % of the progress bar is the
-  full combination space. `NUM_RUNS` 1400 is the hard cap on `results[]`.
+  full combination space. `NUM_RUNS` 2000 is the hard cap on `results[]`.
 - ⚠ **A combination space larger than `NUM_RUNS` aborts** rather than compacting mid-round.
   Eurojackpot's 7920 and 6-of-49's 5005 are both over it; the pool is sized down to `?maxruns=`.
   Compaction keeps at most 1000 rows (the ranked extremes) and the next round is appended after
-  them, so `?maxruns=` is capped at `UNLIM_RUNS_MAX` 400 = `NUM_RUNS` − 1000 and a round is never
+  them, so `?maxruns=` is capped at `UNLIM_RUNS_MAX` 1000 = `NUM_RUNS` − 1000 and a round is never
   truncated.
 
 ## Measuring time — one per phase
@@ -29,13 +29,14 @@ rate (`EL_SEG_MAX / (RUN_SEGS_REF/RUN_MS_REF)` ≈ 22,5 s), not a camera limit; 
 `?gap=<s>` if present must be 0–10 s, else **400**, and applies to both phases. `?gappct=<p>` (whole
 percent 0–100, else **400**) sets each phase's gap to p % of its own window, capped at 10 s; both
 keys at once answer **400**. Neither → `GAP_AUTO_PCT` 40 % of each phase's own window
-(`gap_s` / `sgap_s`), no floor. A gap of 0 is legal — the flush on `M`, not the gap, separates items.
+(`gap_s` / `sgap_s`), no floor. The live re-ranking (every `LIVE_RANK_MS` 5 s in a pass) runs inside the gap;
+one longer than the gap lengthens it. A gap of 0 is legal — the flush on `M`, not the gap, separates items.
 The start form sends `?gappct=` (field **Gap (%)**, starts at `GAP_PCT_FORM_DEFAULT` 5).
 The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring window.
 - ⚠ z is normalised by √segments, so a number's scoring z and an item's z are comparable in unit;
   the scoring sums and the pass blocks are never mixed anyway.
 - Channel weights `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` 0..1, default 1, all 0 → **400**; `lam` 0..1, default 0,5.
-- `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 10..400** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
+- `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 10..1000** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
 - **`?maxruns=0` is scoring-only**: no combination pass, the session just scores numbers round after round,
   until Abort or the 72 h limit — `results[]`, blocks, compaction, drift and the pairwise matrix are
   bypassed entirely (no pass → none of their counters move), no pool is picked (`pool_n_main/euro`
