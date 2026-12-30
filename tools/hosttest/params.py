@@ -64,6 +64,7 @@ def ref(q):
         if ps == 0 and cap or fix and (cap == 0 or not (3 <= fix <= 6 if mode else 2 <= fix <= 5)) or 'gap' in p and 'gappct' in p: raise ValueError
     except ValueError: return None
     run = g('run', 5000); srun = g('srun', run)
+    if not any(g(k, 1) > 0 for k in KEYS[1:] if k != 'ksync') and (srun < 500 or cap and run < 500): return None
     gap = [p['gap']] * 2 if 'gap' in p else [min(10000, int(w * (g('gappct', 40) / 100) + .5)) for w in (run, srun)]
     return [mode, cap, ps, run, srun, *gap, g('cal', 10000), g('fakepool', 0), *[g(k, .5 if k == 'lam' else 1) for k in KEYS], fix, g('confirm', 0)]
 
@@ -72,6 +73,9 @@ def queries(R, n):
          'fix': '0 1 2 3 5 6 7', 'maxruns': '0 9 10 100 1000 1001', 'passes': '0 1 20 255 256', 'confirm': '0 1 01', 'cal': '0 6000 120000 120001',
          'unlimited': '1 0 x', 'fakepool': '0 1', **{k: '0 1 0.8 1.01 -0.1 80' for k in KEYS}, 'went': '1', 'kdn': '0.5', 'loops': '', 'nix': '3', '': 'x'}
     bad = ['', ' 1', '1 ', '%31', '1%00', '%2', '9' * 31, '9' * 32, '+1', '0x10', '1%2E5', 'NaN', '.5', '1.']
+    for run in ('0.2', '0.499', '0.5', '3'):      # Sync alone needs a window that has it
+        for rest in ('', '&srun=0.2', '&srun=0.5', '&maxruns=0', '&maxruns=0&srun=1', '&kz=1'):
+            yield 'kmau=0&kser=0&kdisp=0&kbyt=0&run=' + run + rest + ('' if 'kz' in rest else '&kz=0')
     for _ in range(n):
         ks = R.sample(sorted(V), R.choice((0, 1, 1, 2, 3, 4, 6)))
         parts = []

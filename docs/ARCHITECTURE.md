@@ -15,8 +15,7 @@ flowchart LR
     ring --> win["one window:<br/>z + window statistics"]
   end
   win -- "UDP reply" --> comb["master combines<br/>Σz / √k"]
-  comb --> block["block closes:<br/>centre, scale by σ"]
-  block --> key["R"]
+  comb --> key["R of this window"]
   key --> pool["scoring:<br/>pick the pool"]
   key --> table["pass:<br/>rank combinations"]
 ```
@@ -29,16 +28,15 @@ flowchart LR
    window statistics below.
 3. **Combine.** The master adds the z of the k nodes that answered and divides by √k. A missing reply
    costs that window some gain, not the session.
-4. **Block.** One round is one block. When it closes, each node's block mean is subtracted and each
-   node is divided by its own σ, so a camera with an offset or a wide spread does not decide the table.
-5. **Rank.** Every single measurement gets its own key, R. Combinations and scoring measurements are ranked
+4. **Rank.** Every single measurement gets its own key, R, from its own window alone. Combinations and scoring measurements are ranked
    separately; a number's place in the pool comes from the sum of its R.
 
 ## The ranking key
 
 R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
 
-u is one camera's value against its own other values of the block, in σ. Σu² says how unusual the cameras
+u is one camera's value in units of chance: mean 0 and σ 1 for pure noise. No other measurement enters, so R is final
+when the window ends. The master checks every camera's session mean and σ against 0 and 1 and reports one that is off. Σu² says how unusual the cameras
 are one by one; (Σu)² grows only when they deviate the same way, and λ (`lam`, default 0.5) weighs it.
 With ten cameras and λ = 0.5: all at +1 gives q = 5.58, one camera alone at 3.16 gives 0, five at +1 and five at −1
 give −0.62. R is signed: 0 is an ordinary measurement.
@@ -72,7 +70,7 @@ stateDiagram-v2
 - **Scoring** measures every number `passes` times in random order. The numbers with the largest
   sums form the pool.
 - **The pass** measures every combination of the pool once, in random order.
-- **Closing the block** centres it, updates drift and the pairwise matrix, and takes a node that is
+- **Closing the block** (one round is one block) updates drift and the pairwise matrix, and takes a node that is
   too loud out of the combine (*soft-down*).
 - **Compaction** keeps the 1000 best rows in internal RAM and moves the rest to PSRAM.
 - Results live in RAM only. *Save* on the page downloads them as one ZIP; the next start or a reboot
@@ -83,7 +81,7 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
   web["web*.c, www/<br/>pages and HTTP"] --> sensor["sensor.c<br/>the session"]
-  sensor --> archive["archive.c<br/>rows, centring, ranking"]
+  sensor --> archive["archive.c<br/>rows, ranking"]
   sensor --> nodes["nodes.c<br/>the slaves"]
   sensor --> focus["focus.c<br/>display, pause, log"]
   archive --> pool["pool.c<br/>scoring sums, pool"]

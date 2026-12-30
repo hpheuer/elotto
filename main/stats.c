@@ -1,16 +1,9 @@
-/* The statistics: sigma estimators, the per-node span columns, Sync and R.
- * Pure functions of their arguments; only rank_span() reads the session's
+/* The statistics: sigma, Sync, and R with every column of one window.
+ * Pure functions of their arguments; only rank_window() reads the session's
  * weights (g_cfg.k_*). No locks, no I/O. tools/hosttest checks this file on
  * the PC against independent references: run it after every change here. */
-#include <stdlib.h>
 #include <math.h>
 #include "stats.h"
-
-static int dbl_cmp(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
 
 /* Sample σ (n − 1) of n values from their sum and sum of squares; 0 when
  * n < 2 or the variance is not positive. */
@@ -19,129 +12,6 @@ double sample_sigma(int n, double sum, double sumsq)
     if (n < 2) return 0.0;
     double pss = sumsq - sum * sum / (double)n;
     return pss > 0.0 ? sqrt(pss / (double)(n - 1)) : 0.0;
-}
-
-/* MAD×1,4826×n/(n−0,8) (= σ for Gaussian noise; the n/(n−0,8) factor removes
- * MAD's small-sample bias, n = 12: E = 0,93 σ uncorrected, 0,996 σ corrected)
- * of n finite values, sorted in place. Falls back to sample_sigma() (from
- * sum/sumsq, the same n values) when the set is too small for a median
- * (n < 5) or the MAD degenerates to 0. */
-double robust_sigma(double *v, int n, double sum, double sumsq)
-{
-    if (v && n >= 5) {
-        qsort(v, (size_t)n, sizeof(double), dbl_cmp);
-        double med = (n & 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
-        for (int j = 0; j < n; j++) v[j] = fabs(v[j] - med);
-        qsort(v, (size_t)n, sizeof(double), dbl_cmp);
-        double mad = (n & 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
-        double sig = 1.4826 * mad * (double)n / ((double)n - 0.8);
-        if (sig > 0.0) return sig;
-    }
-    return sample_sigma(n, sum, sumsq);
-}
-
-/* A per-node column over one centring span (a block, or a scoring pass):
- * Mau. Item t has the per-node values vals[idx[t]*MAX_NODES + i] and the combine mask mask[t].
- * Each node is centred on its own mean over the span (n >= 2, otherwise it
- * stays out: an uncentred per-camera offset would rank nodes), the rest
- * Stouffer-combined, and the combine divided by its own σ over the span
- * (n >= 3). out[t] = NaN where there is nothing to say.
- * robust: that σ is MAD×1,4826 (robust_sigma(), sample σ below 5 values) —
- * the scoring pass, where at 12..50 numbers a lone extreme would inflate the
- * sample σ that divides it. The pass block keeps the sample σ. */
-void node_span_col(const float *vals, const int *idx, const node_mask_t *mask,
-              int n, double *out, bool robust)
-{
-    double rv[SPAN_ROBUST_MAX];   /* robust_sigma() sorts in place: a copy */
-    double m[MAX_NODES] = {0};
-    int    c[MAX_NODES] = {0};
-    for (int t = 0; t < n; t++) {
-        const float *row = vals + (size_t)idx[t] * MAX_NODES;
-        for (int i = 0; i < MAX_NODES; i++)
-            if ((mask[t] & (1u << i)) && isfinite((double)row[i])) {
-                m[i] += (double)row[i]; c[i]++;
-            }
-    }
-    for (int i = 0; i < MAX_NODES; i++) if (c[i] >= 2) m[i] /= (double)c[i];
-    double s = 0.0, ss = 0.0;
-    int    ns = 0;
-    for (int t = 0; t < n; t++) {
-        const float *row = vals + (size_t)idx[t] * MAX_NODES;
-        double sum = 0.0;
-        int    kk  = 0;
-        for (int i = 0; i < MAX_NODES; i++)
-            if ((mask[t] & (1u << i)) && c[i] >= 2 && isfinite((double)row[i])) {
-                sum += (double)row[i] - m[i]; kk++;
-            }
-        out[t] = kk ? sum / sqrt((double)kk) : NAN;
-        if (kk) {
-            if (ns < SPAN_ROBUST_MAX) rv[ns] = out[t];
-            s += out[t]; ss += out[t] * out[t]; ns++;
-        }
-    }
-    double sd = 0.0;
-    if (ns >= 3)
-        sd = (robust && ns <= SPAN_ROBUST_MAX) ? robust_sigma(rv, ns, s, ss)
-                                               : sample_sigma(ns, s, ss);
-    for (int t = 0; t < n; t++)
-        out[t] = (sd > 0.0 && isfinite(out[t])) ? out[t] / sd : NAN;
-}
-
-/* Δn — node agreement POOLED over every per-node channel (Z, Mau, Ser, Disp,
- * Byt) over one centring span. Per channel each node is centred on its own
- * span mean and divided by its own span σ (÷ n, n >= 3, else it stays out of
- * that channel); per item the squared deviations from the nodes' mean are summed
- * over the channels:  Δn² = Σ_c Σ_i (u_ic − ū_c)² / df,  df = Σ_c (k_c − 1).
- * With independent cameras df·Δn² is χ² with df degrees of freedom, Δn ≈ 1.
- * 10 nodes, 5 channels → df = 45, null σ of Δn ≈ 1/√(2·45) ≈ 0,105.
- * out[t] = NaN and df_out[t] = 0 where no channel has two scaled nodes. */
-void node_span_agree(const float *const cols[AGREE_COLS], const int *idx,
-                     const node_mask_t *mask, int n,
-                     double *out, int *df_out)
-{
-    for (int t = 0; t < n; t++) { out[t] = 0.0; df_out[t] = 0; }
-    for (int c = 0; c < AGREE_COLS; c++) {
-        const float *vals = cols[c];
-        if (!vals) continue;
-        double s[MAX_NODES] = {0}, ss[MAX_NODES] = {0};
-        int    cn[MAX_NODES] = {0};
-        for (int t = 0; t < n; t++) {
-            const float *row = vals + (size_t)idx[t] * MAX_NODES;
-            for (int i = 0; i < MAX_NODES; i++)
-                if ((mask[t] & (1u << i)) && isfinite((double)row[i])) {
-                    double v = (double)row[i];
-                    s[i] += v; ss[i] += v * v; cn[i]++;
-                }
-        }
-        double m[MAX_NODES], sd[MAX_NODES];
-        for (int i = 0; i < MAX_NODES; i++) {
-            m[i] = sd[i] = 0.0;
-            if (cn[i] < 3) continue;
-            m[i] = s[i] / cn[i];
-            /* ÷ n, not n − 1: the σ is taken over the same n values it then
-             * scales, so Σ u² over the span is n − 1 with the sample σ and
-             * E[u²] = (n−1)/n — Δn would read ≈ 0,93 at n = 7 with nothing
-             * there. With ÷ n, E[u²] = 1 for every n (the n/(n−1) correction). */
-            double v = (ss[i] - cn[i] * m[i] * m[i]) / cn[i];
-            if (v > 0.0) sd[i] = sqrt(v);
-        }
-        for (int t = 0; t < n; t++) {
-            const float *row = vals + (size_t)idx[t] * MAX_NODES;
-            double u[MAX_NODES], um = 0.0;
-            int    ku = 0;
-            for (int i = 0; i < MAX_NODES; i++)
-                if ((mask[t] & (1u << i)) && sd[i] > 0.0 && isfinite((double)row[i])) {
-                    u[ku] = ((double)row[i] - m[i]) / sd[i];
-                    um += u[ku++];
-                }
-            if (ku < 2) continue;
-            um /= ku;
-            for (int q = 0; q < ku; q++) out[t] += (u[q] - um) * (u[q] - um);
-            df_out[t] += ku - 1;
-        }
-    }
-    for (int t = 0; t < n; t++)
-        out[t] = df_out[t] > 0 ? sqrt(out[t] / df_out[t]) : NAN;
 }
 
 /* The product sum c of window_sync() as a N(0,1) z under independent cameras.
@@ -206,8 +76,8 @@ static double sync_rstar(double c, const int *m, int nt)
  * nt − 1 dimensions and c has the null of nt − 1 independent slots: one term
  * less, the one of the slot with the fewest nodes. Exact for equal, disjoint,
  * full slots; the split of a pair over two slots leaves a small rest.
- * ⚠ The null assumes unit-variance slot z; the block centring and σ that
- * follow (center_block(), sync_scale()) absorb a scale off 1. */
+ * ⚠ The null assumes unit-variance slot z: the array check of the nodes
+ * (ref_check(), sensor.c) does not see a slot scale off 1. */
 double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
 {
     double c = 0.0;
@@ -238,19 +108,12 @@ static float rank_w01(double w)
     return w > 1.0 ? 1.0f : (float)w;
 }
 
-/* One value against the OTHER n − 1 values of its span, as a N(0,1) z.
- * e = value − mean and ss = Σe², both over all n values: the leave-one-out t
- * follows from them exactly, t² = e²(n−2) / (ss(1−1/n) − e²), n − 2 degrees
- * of freedom, then Wallace's map from t to z. The value never enters its own
- * mean or σ, so an extreme one does not shrink itself: no (n−1)/√n bound.
- * The floor under the denominator only keeps a constant rest finite. */
-static float loo_z(float e, float ss, int n)
+/* The window σ of a node (,wsig=, 1 under chance) as a N(0,1) z: a sample σ
+ * over `pieces` mini-runs has the SE 1/√(2(pieces − 1)). 5595 pieces (0,6 s):
+ * wsig 1,0095 is +1,0. */
+float disp_u(float wsig, float pieces)
 {
-    float df  = (float)(n - 2);
-    float den = ss * (1.0f - 1.0f / (float)n) - e * e;
-    if (den < 1e-6f * ss) den = 1e-6f * ss;
-    float z = sqrtf(df * log1pf(e * e / den)) * (8.0f * df + 1.0f) / (8.0f * df + 3.0f);
-    return e < 0.0f ? -z : z;
+    return pieces > 1.0f ? (wsig - 1.0f) * sqrtf(2.0f * (pieces - 1.0f)) : NAN;
 }
 
 /* Mean and σ of Q = (1−λ)·Σa² + λ·(Σa)² over k independent nodes, a = u for a
@@ -270,10 +133,10 @@ static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd
     *sd   = (float)sqrt(1.25 * n + 4.0 * l * l * vp + 6.0 * l * pr * p2);
 }
 
-/* R — the ranking key of every item of one centring span (a block, or a
- * scoring pass).
+/* R and every column of ONE window, from that window alone: no other
+ * measurement, no block, round or pass enters.
  *
- *   u   = a node's value against its own OTHER values of the span (loo_z())
+ *   u   = a node's value of a channel, N(0,1) under chance (WindowMeas.u)
  *   Q   = (1−λ)·Σu² + λ·(Σu)² over the k combined nodes, per channel
  *   q   = (Q − mean)/σ of Q for k independent nodes (rank_q_null())
  *   R   = (Σ_c w_c·q_c + w_sync·Sync) / √(Σ w²) over the channels present
@@ -285,95 +148,57 @@ static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd
  * ⛔ Mau counts only −, Disp and Byt only + (the low-entropy side), per NODE:
  * the other side is 0. Z and Ser count either sign.
  * R is signed and never clamped: 0 is an ordinary item, there is no tie group.
- * cols = Z, Mau, Ser, Disp, Byt (as node_span_agree()); sync = one raw value
- * per item or NULL. A node with fewer than 4 values in the span stays out.
  * NaN where no weighted channel has a value.
- * Single precision on purpose: the FPU has no double, and the open block is
- * re-ranked every LIVE_RANK_MS. */
-void rank_span(const float *const cols[AGREE_COLS], const float *sync,
-               const int *idx, const node_mask_t *mask, int n, float *out)
+ *
+ * Columns Mau, Ser, Disp, Byt: Σu/√k. Sync: `sync` as it is.
+ * Δn, the node agreement pooled over the five channels:
+ *   Δn² = Σ_c Σ_i (u_ic − ū_c)² / df,  df = Σ_c (k_c − 1);
+ * ≈ 1 for independent nodes, null σ ≈ 1/√(2·45) ≈ 0,105 at ten of them.
+ * NaN = no node reported the channel (Δn: fewer than two).
+ * ⚠ The reference is chance itself. A camera with a constant offset or a σ
+ * off 1 in a channel would rank its windows by it: ref_check() reports one. */
+void rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
+                 RunResult *r)
 {
     static const int side[AGREE_COLS] = { 0, -1, 0, 1, 1 };
     const float w[AGREE_COLS] = { rank_w01(g_cfg.k_z),    rank_w01(g_cfg.k_mau),
                                   rank_w01(g_cfg.k_ser),  rank_w01(g_cfg.k_disp),
                                   rank_w01(g_cfg.k_byt) };
     const float wy = rank_w01(g_cfg.k_sync), lam = rank_w01(g_cfg.lam);
-    float m[AGREE_COLS + 1][MAX_NODES], ss[AGREE_COLS + 1][MAX_NODES];
-    int   cn[AGREE_COLS + 1][MAX_NODES];
-    float qm[2][MAX_NODES + 1], qs[2][MAX_NODES + 1];
-    for (int k = 1; k <= MAX_NODES; k++) {
-        rank_q_null(k, lam, false, &qm[0][k], &qs[0][k]);
-        rank_q_null(k, lam, true,  &qm[1][k], &qs[1][k]);
+    float col[AGREE_COLS], q = 0.0f, w2 = 0.0f, dev = 0.0f;
+    int   df = 0;
+    for (int c = 0; c < AGREE_COLS; c++) {
+        float s = 0.0f, ss = 0.0f;      /* both sides: column and Δn */
+        float s1 = 0.0f, s2 = 0.0f;     /* the side that counts in R */
+        int   k = 0;
+        for (int i = 0; i < MAX_NODES; i++) {
+            float v = u[c][i];
+            if (!(mask & (1u << i)) || !isfinite(v)) continue;
+            k++;
+            s += v; ss += v * v;
+            if (side[c] && v * (float)side[c] <= 0.0f) continue;
+            s1 += v; s2 += v * v;
+        }
+        col[c] = k ? s / sqrtf((float)k) : NAN;
+        if (!k) continue;
+        dev += ss - s * s / (float)k;
+        df  += k - 1;
+        if (!(w[c] > 0.0f)) continue;
+        float mean, sd;
+        rank_q_null(k, lam, side[c] != 0, &mean, &sd);
+        q  += w[c] * ((1.0f - lam) * s2 + lam * s1 * s1 - mean) / sd;
+        w2 += w[c] * w[c];
     }
-    /* Sums in double: a raw value carries its node's offset, up to ~100 σ. */
-    for (int c = 0; c <= AGREE_COLS; c++) {
-        const bool   sy = c == AGREE_COLS;      /* Sync: one series, "node" 0 */
-        const float *v  = sy ? sync : cols[c];
-        for (int i = 0; i < (sy ? 1 : MAX_NODES); i++) {
-            double s = 0.0, q = 0.0;
-            int    k = 0;
-            cn[c][i] = 0;
-            if (!v || !((sy ? wy : w[c]) > 0.0f)) continue;
-            #define VAL(t) (sy ? v[idx[t]] : v[(size_t)idx[t] * MAX_NODES + i])
-            #define HAS(t) ((sy || (mask[t] & (1u << i))) && isfinite(VAL(t)))
-            for (int t = 0; t < n; t++) if (HAS(t)) { s += (double)VAL(t); k++; }
-            if (k < 4) continue;
-            const float mu = (float)(s / k);
-            for (int t = 0; t < n; t++)
-                if (HAS(t)) { float e = VAL(t) - mu; q += (double)(e * e); }
-            if (!(q > 1e-12)) continue;         /* a constant series has no σ */
-            m[c][i] = mu; ss[c][i] = (float)q; cn[c][i] = k;
-            #undef HAS
-            #undef VAL
-        }
+    if (!mask) sync = NAN;
+    if (wy > 0.0f && isfinite(sync)) {
+        q  += wy * (float)sync;
+        w2 += wy * wy;
     }
-    for (int t = 0; t < n; t++) {
-        float r = 0.0f, w2 = 0.0f;
-        for (int c = 0; c < AGREE_COLS; c++) {
-            float s1 = 0.0f, s2 = 0.0f;
-            int   k  = 0;
-            if (!cols[c] || !(w[c] > 0.0f)) continue;
-            const float *row = cols[c] + (size_t)idx[t] * MAX_NODES;
-            for (int i = 0; i < MAX_NODES; i++) {
-                if (!cn[c][i] || !(mask[t] & (1u << i)) || !isfinite(row[i])) continue;
-                float u = loo_z(row[i] - m[c][i], ss[c][i], cn[c][i]);
-                k++;
-                if (side[c] && u * (float)side[c] <= 0.0f) continue;
-                s1 += u; s2 += u * u;
-            }
-            if (!k) continue;
-            const int o = side[c] != 0;
-            r  += w[c] * ((1.0f - lam) * s2 + lam * s1 * s1 - qm[o][k]) / qs[o][k];
-            w2 += w[c] * w[c];
-        }
-        if (cn[AGREE_COLS][0] && isfinite(sync[idx[t]])) {
-            r  += wy * loo_z(sync[idx[t]] - m[AGREE_COLS][0], ss[AGREE_COLS][0],
-                             cn[AGREE_COLS][0]);
-            w2 += wy * wy;
-        }
-        out[t] = w2 > 0.0f ? r / sqrtf(w2) : NAN;
-    }
-}
-
-/* Sync over one scoring pass, in place: centred on the pass mean and divided
- * by the pass's own MAD span σ (robust_sigma(), sample σ below 5 values; NaN
- * below 3 finite values) — the MAD rule the other scoring channels use
- * (node_span_col(…, robust)), so a lone extreme does not mask itself. */
-void sync_scale(double *v, int n)
-{
-    double s = 0.0, ss = 0.0;
-    double rv[SPAN_ROBUST_MAX];   /* robust_sigma() sorts in place: a copy */
-    int    ns = 0;
-    for (int t = 0; t < n; t++)
-        if (isfinite(v[t])) {
-            s += v[t]; ss += v[t] * v[t];
-            if (ns < SPAN_ROBUST_MAX) rv[ns] = v[t];
-            ns++;
-        }
-    double mu = ns ? s / ns : 0.0;
-    double sd = ns >= 3 && ns <= SPAN_ROBUST_MAX ? robust_sigma(rv, ns, s, ss)
-              : ns >= 3                          ? sample_sigma(ns, s, ss)
-              :                                    0.0;
-    for (int t = 0; t < n; t++)
-        v[t] = (sd > 0.0 && isfinite(v[t])) ? (v[t] - mu) / sd : NAN;
+    r->key     = w2 > 0.0f ? q / sqrtf(w2) : NAN;
+    r->node_sd = df > 0 ? sqrtf(dev > 0.0f ? dev / (float)df : 0.0f) : NAN;
+    r->mau     = col[1];
+    r->disp    = col[3];
+    run_ser_set(r, col[2]);
+    run_byt_set(r, col[4]);
+    run_sync_set(r, sync);
 }

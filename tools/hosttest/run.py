@@ -1,4 +1,4 @@
-"""Host tests of the statistics, the block centring and the pool sizes and the /start parameters in main/: python tools/hosttest/run.py
+"""Host tests of the statistics, the ranking and the pool sizes and the /start parameters in main/: python tools/hosttest/run.py
 Needs clang (LLVM) with the MSVC build tools; CLANG= overrides its path. The C code is
 the firmware's own (extract.py), every reference here is computed independently."""
 import ctypes as C, itertools, math, os, random, shutil, subprocess, sys, tempfile
@@ -11,7 +11,8 @@ _clang=os.environ.get('CLANG') or shutil.which('clang') or r'C:\Program Files\LL
 _dir=tempfile.mkdtemp(prefix='elotto_hosttest_'); extract.write(os.path.join(_dir,'lib.c'))
 subprocess.run([_clang,'-std=c11','-O2','-Wno-deprecated-declarations','-shared','lib.c','-o','lib.dll'],cwd=_dir,check=True)
 L=C.CDLL(os.path.join(_dir,'lib.dll')); d=C.c_double; nan=math.nan; N=NormalDist()
-for f in 'sample_sigma robust_sigma sync_rstar window_sync q_null'.split(): getattr(L,f).restype=d
+for f in 'sample_sigma sync_rstar window_sync q_null'.split(): getattr(L,f).restype=d
+L.disp_u.restype=C.c_float; L.disp_u.argtypes=[C.c_float,C.c_float]
 fail=0
 def ck(name,ok,info=''):
     global fail; fail+=not ok; print(('ok   ' if ok else 'FAIL ')+name,info,flush=True)
@@ -49,12 +50,8 @@ for eu in (False,True):
             bad+=f(p,q)>cap or not nm<=p or any(f(u,v)<=cap and f(u,v)>f(p,q) for u in range(nm,pm+1) if fix or u<=p for v in (range(2,q+1) if eu else (0,)))
 ck('unlimited_pool_sizes fits and is maximal',bad==0 and sizes(False,0,100)==(9,0),f'{bad} violations')
 def W(*w): L.setw((d*7)(*w))
-# 1 the key R from first principles: every value against the others alone, null moments by enumeration of E[..]
+# 1 the key R from first principles: one window alone, null moments by enumeration of E[..]
 SIDE=(0,-1,0,1,1)
-def loo(v,j):
-    o=[x for i,x in enumerate(v) if i!=j]; m=math.fsum(o)/len(o); s=math.sqrt(math.fsum((x-m)**2 for x in o)/(len(o)-1))
-    t=(v[j]-m)/(s*math.sqrt(1+1/len(o))); f=len(o)-1
-    return math.copysign(math.sqrt(f*math.log1p(t*t/f))*(8*f+1)/(8*f+3),t)
 def moments(k,lam,one):
     # E and sd of (1-l)*S2+l*S1^2 through the raw moments of a, summed over all index tuples
     M=[1,1/math.sqrt(2*math.pi),.5,2/math.sqrt(2*math.pi),1.5] if one else [1,0,1,0,3]
@@ -70,39 +67,29 @@ b=max(abs(L.q_null(k,C.c_float(l),o,q)-moments(k,l,o)[q]) for k in (1,2,3,6,10) 
 ck('null moments of Q, exact',b<1e-5,f'max err {b:.1e}')
 g=[(.5*10+.5*x*x-10)/L.q_null(10,C.c_float(.5),0,1) for x in (10,math.sqrt(10),0)]
 ck('R doc examples',all(abs(a-b)<.005 for a,b in zip(g,(5.58,0,-.62))),str([round(x,2) for x in g]))
-def refR(cols,sy,w,n):
-    lam=w[1]; cw=(w[0],w[2],w[3],w[4],w[5]); U=[[{} for _ in range(5)] for _ in range(n)]
+def ref(u,sy,w):
+    """dn mau ser disp byt sync key of one window u[5][10]"""
+    have=[i for i in range(10) if fin(u[0][i])]; o=[nan]*7; lam=w[1]; cw=(w[0],w[2],w[3],w[4],w[5]); dev=df=r=w2=0
     for c in range(5):
-        for i in range(10):
-            js=[j for j in range(n) if fin(cols[0][j][i]) and fin(cols[c][j][i])]
-            if len(js)<4: continue
-            v=[cols[c][j][i] for j in js]
-            for a,j in enumerate(js): U[j][c][i]=loo(v,a)
-    js=[j for j in range(n) if fin(sy[j]) and any(fin(x) for x in cols[0][j])]; ys={j:loo([sy[q] for q in js],a) for a,j in enumerate(js)} if len(js)>3 else {}
-    out=[]
-    for j in range(n):
-        r=w2=0
-        for c in range(5):
-            u=[max(0,x*SIDE[c]) if SIDE[c] else x for x in U[j][c].values()]
-            if not u or not cw[c]>0: continue
-            m,s=[L.q_null(len(u),C.c_float(lam),int(SIDE[c]!=0),q) for q in (0,1)]
-            r+=cw[c]*((1-lam)*sum(x*x for x in u)+lam*sum(u)**2-m)/s; w2+=cw[c]**2
-        if w[6]>0 and j in ys and any(fin(x) for x in cols[0][j]): r+=w[6]*ys[j]; w2+=w[6]**2
-        out.append(r/math.sqrt(w2) if w2 else nan)
-    return out
+        v=[u[c][i] for i in have if fin(u[c][i])]
+        if not v: continue
+        k=len(v); mu=math.fsum(v)/k; dev+=math.fsum((x-mu)**2 for x in v); df+=k-1
+        if c: o[c]=math.fsum(v)/math.sqrt(k)
+        if not cw[c]>0: continue
+        a=[max(0,x*SIDE[c]) if SIDE[c] else x for x in v]; m,s=[L.q_null(k,C.c_float(lam),int(SIDE[c]!=0),q) for q in (0,1)]
+        r+=cw[c]*((1-lam)*sum(x*x for x in a)+lam*sum(a)**2-m)/s; w2+=cw[c]**2
+    if df: o[0]=math.sqrt(dev/df)
+    if have and fin(sy):
+        o[5]=sy
+        if w[6]>0: r+=w[6]*sy; w2+=w[6]**2
+    if w2: o[6]=r/math.sqrt(w2)
+    return o
 # 4 sigma estimators
 def samp(v): m=math.fsum(v)/len(v); return math.sqrt(math.fsum((x-m)**2 for x in v)/(len(v)-1))
-def med(v): v=sorted(v);k=len(v);return (v[(k-1)//2]+v[k//2])/2
-def rob(v):
-    if len(v)>=5:
-        m=med(v); s=1.4826*med([abs(x-m) for x in v])*len(v)/(len(v)-.8)
-        if s>0: return s
-    return samp(v)
-def arr(v): return (d*len(v))(*v)
 b=0
 for _ in range(5000):
-    v=[R.gauss(1,2) for _ in range(R.randint(2,60))]; b=max(b,abs(L.sample_sigma(len(v),d(sum(v)),d(sum(x*x for x in v)))-samp(v)),abs(L.robust_sigma(arr(v),len(v),d(sum(v)),d(sum(x*x for x in v)))-rob(v)))
-ck('sample/robust sigma',b<1e-9,f'max err {b:.1e}')
+    v=[R.gauss(1,2) for _ in range(R.randint(2,60))]; b=max(b,abs(L.sample_sigma(len(v),d(sum(v)),d(sum(x*x for x in v)))-samp(v)))
+ck('sample sigma',b<1e-9,f'max err {b:.1e}')
 # 5 sync
 m10=(C.c_int*10)(*[9]*10); rs=lambda c,m: L.sync_rstar(d(c),(C.c_int*len(m))(*m),len(m)); sd=math.sqrt(450)
 got=[rs(x*sd,[9]*10) for x in (7.84,3,-2.4)]
@@ -127,70 +114,35 @@ for _ in range(3000):
     g=L.window_sync((C.c_float*100)(*[x for r in sl for x in r]),C.c_uint16(mk)); r=rs(c,sorted(ms)[1:]) if len(ms)>1 else nan
     b=max(b,0 if math.isnan(g) and math.isnan(r) else abs(g-r))
 ck('window_sync vs pair products',b<1e-6,f'max err {b:.1e}')
-# 6 whole block
-def brute(cols,sy,w,n):
-    cen=[];o=[[nan]*8 for _ in range(n)]
-    for c in range(5):
-        st=[]
-        for i in range(10):
-            v=[cols[c][j][i] for j in range(n) if fin(cols[0][j][i]) and fin(cols[c][j][i])]; mm=sum(v)/len(v) if v else 0
-            st.append((len(v),mm,math.sqrt(sum((x-mm)**2 for x in v)/len(v)) if v else 0))
-        cen.append(st)
-    for j in range(n):
-        have=[i for i in range(10) if fin(cols[0][j][i])]
-        if not have: continue
-        u=[(cols[0][j][i]-cen[0][i][1])/(cen[0][i][2]*math.sqrt(cen[0][i][0]/(cen[0][i][0]-1))) for i in have if cen[0][i][0]>=3]
-        o[j][0]=sum(u)/math.sqrt(len(u)); q=0;df=0
-        for c in range(5):
-            u=[(cols[c][j][i]-cen[c][i][1])/cen[c][i][2] for i in have if fin(cols[c][j][i]) and cen[c][i][0]>=3]
-            if len(u)>1: mu=sum(u)/len(u); q+=sum((x-mu)**2 for x in u); df+=len(u)-1
-            if c:
-                u=[cols[c][j][i]-cen[c][i][1] for i in have if fin(cols[c][j][i]) and cen[c][i][0]>=2]
-                if u: o[j][1+c]=sum(u)/math.sqrt(len(u))
-        if df: o[j][1]=math.sqrt(q/df)
-        o[j][6]=sy[j]
-    for c in (2,3,4,5,6):
-        v=[r[c] for r in o if fin(r[c])]; s=samp(v); mm=sum(v)/len(v) if c==6 else 0
-        for r in o: r[c]=(r[c]-mm)/s if fin(r[c]) else nan
-    for r,k in zip(o,refR(cols,sy,w,n)): r[7]=k
-    return o
-def run(cols,sy,n):
-    f=(C.c_float*(50*n))(*[x for c in cols for r in c for x in r]); o=(d*(8*n))(); L.block(f,(C.c_float*n)(*sy),n,o); return [list(o[8*j:8*j+8]) for j in range(n)]
+# 6 one window: every column and R
+def run(U,sy):
+    n=len(U); f=(C.c_float*(50*n))(*[x for u in U for c in u for x in c]); o=(d*(7*n))(); L.windows(f,(C.c_float*n)(*sy),n,o); return [list(o[7*j:7*j+7]) for j in range(n)]
 F=lambda x:C.c_float(x).value
-mx=[0]*8; inv=[0]*8
-for rep in range(24):
-    n=R.choice((12,20,50,100,252)); w=[R.random() for _ in range(7)]; W(*w)
-    off=[[R.uniform(-60,60) for _ in range(10)] for _ in range(5)]; scl=[[R.uniform(.6,2) for _ in range(10)] for _ in range(5)]
-    z0=[[[R.gauss(0,1) for _ in range(10)] for _ in range(n)] for _ in range(5)]; miss=[[R.random()<.08 for _ in range(10)] for _ in range(n)]
-    cols=[[[nan if miss[j][i] else F(off[c][i]+scl[c][i]*z0[c][j][i]) for i in range(10)] for j in range(n)] for c in range(5)]
-    sy=[F(R.gauss(0,1)) for _ in range(n)]; g=run(cols,sy,n); r=brute(cols,sy,w,n)
-    for a,b in zip(g,r):
-        for c in range(8):
-            if fin(a[c])!=fin(b[c]):
-                if not(c==0 and not fin(b[c]) and a[c]==0): mx[c]=9
-            elif fin(a[c]): mx[c]=max(mx[c],abs(a[c]-b[c]))
-    # a constant per-node offset must not change anything
-    c2=[[[F(x+(i-4)*32) for i,x in enumerate(row)] for row in c] for c in cols]; g2=run(c2,sy,n)
-    for a,b in zip(g,g2):
-        for c in range(8):
-            if fin(a[c]): inv[c]=max(inv[c],abs(a[c]-b[c]))
-nm='z_ctr dn mau ser disp byt sync key'.split(); tol=[1e-5,1e-5,1e-5,6e-4,1e-5,6e-4,5.1e-3,3e-3]
-ck('center_block columns and R vs brute force',all(a<t for a,t in zip(mx,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,mx)}))
-ck('block: node offsets drop out',all(a<2.1*t+1e-5 for a,t in zip(inv,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,inv)}))
-# 6a R under chance and with a planted effect; an extreme item does not mask itself; k nodes missing stay fair
-W(1,.5,1,1,1,1,1)
-def noise(n,p=0): return [[[nan if p and R.random()<p else F(R.gauss(0,1)) for _ in range(10)] for _ in range(n)] for _ in range(5)]
-ks=[]
-for _ in range(60): ks+=[r[7] for r in run(noise(252),[F(R.gauss(0,1)) for _ in range(252)],252)]
-m=sum(ks)/len(ks); s=samp(ks); ck('R of noise: mean 0, sigma 1, no ties',abs(m)<.03 and abs(s-1)<.04 and len(set(ks))>len(ks)*.999,f'mean {m:+.3f} sd {s:.3f} distinct {len(set(ks))}/{len(ks)}')
-def planted(p,c=0):
-    q=noise(100)
-    for i in range(10): q[c][7][i]=F(p[i])
-    for a in range(5):
-        if a!=c:
-            for i in range(10): q[a][7][i]=F(0)
-    return run(q,[0. if j==7 else F(R.gauss(0,1)) for j in range(100)],100)[7][7]
-av=lambda p,c=0: sum(planted(p,c) for _ in range(20))/20
+def noise(n,p=0,s=1): return [[[nan if p and R.random()<p else F(R.gauss(0,s)) for _ in range(10)] for _ in range(5)] for _ in range(n)]
+gs=lambda n: [F(R.gauss(0,1)) for _ in range(n)]
+mx=[0]*7; alone=True
+for rep in range(60):
+    n=60; w=[R.choice((0,1,R.random())) for _ in range(7)]; w[0]=w[0] or .5; W(*w)
+    U=noise(n,.08,R.choice((1,1,6)))
+    if rep%4==0: U[0]=[[nan]*10]*5; U[1]=[[x if i==3 else nan for i,x in enumerate(c)] for c in U[1]]
+    sy=[nan if R.random()<.05 else x for x in gs(n)]; g=run(U,sy)
+    for a,u,y in zip(g,U,sy):
+        for c,(p,q) in enumerate(zip(a,ref(u,y,w))): mx[c]=9 if fin(p)!=fin(q) else max(mx[c],abs(p-q)) if fin(p) and abs(q)<30 else mx[c]
+    # a measurement does not know the others: alone, or among wild neighbours, it reads the same
+    j=R.randrange(n); V=noise(n,0,50); V[j]=U[j]; vs=gs(n); vs[j]=sy[j]
+    alone&=all(str(x)==str(y)==str(z) for x,y,z in zip(g[j],run([U[j]],[sy[j]])[0],run(V,vs)[j]))
+nm='dn mau ser disp byt sync key'.split(); tol=[1e-4,1e-5,6e-4,1e-5,6e-4,5.1e-3,3e-3]
+ck('rank_window columns and R vs brute force',all(a<t for a,t in zip(mx,tol)),str({k:float(f'{v:.1e}') for k,v in zip(nm,mx)}))
+ck('rank_window: a measurement is ranked on itself alone',alone)
+W(1,.5,1,1,1,1,1); u=noise(1); u[0][1]=[F(500.)]*10; u[0][2]=[F(-500.)]*10; g=run(u,[0.])[0]
+ck('R of a broken camera array stays finite',all(fin(x) for x in g) and g[2]==-32,str([round(x,1) for x in g]))
+b=max(abs(samp([L.disp_u(math.sqrt(R.gammavariate((p-1)/2,2/(p-1))),p) for _ in range(20000)])-1) for p in (1865,5595,46000))
+ck('disp_u of noise has sigma 1',b<.02 and abs(L.disp_u(1.0095,5595)-1.005)<.01 and math.isnan(L.disp_u(nan,5595)),f'max err {b:.3f}')
+# 6a R under chance and with a planted effect; k nodes missing stay fair
+for p in (0,.3):
+    ks=[r[6] for r in run(noise(15000,p),gs(15000))]
+    m=sum(ks)/len(ks); s=samp(ks); ck(f'R of noise, {p:.0%} missing: mean 0, sigma 1, no ties',abs(m)<.03 and abs(s-1)<.04 and len(set(ks))>len(ks)*.99,f'mean {m:+.3f} sd {s:.3f} distinct {len(set(ks))}/{len(ks)}')
+def av(p,c=0): u=[[F(0)]*10 for _ in range(5)]; u[c]=[F(x) for x in p]; return run([u],[0.])[0][6]
 x=math.sqrt(10); o=[av([2]*10),av([2*math.sqrt(2)]*5+[0]*5),av([2*math.sqrt(10/3)]*3+[0]*7),av([2*x]+[0]*9),av([2]*5+[-2]*5)]
 ck('R: same strength, more agreeing nodes rank higher',all(a>b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
 o=[av([s]*10) for s in (0,1,2,4,8,30)]; ck('R: grows with the strength, no bound',all(a<b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))

@@ -141,19 +141,11 @@ static bool gcp_zscore_ok(int nseg, double *out)
     return gcp_zscore_raw(nseg, NULL, out) == GCP_OK;
 }
 
-static void score_one_run(bool *ok, float znode[MAX_NODES],
-                          float maun[MAX_NODES], float sern[MAX_NODES], float bytn[MAX_NODES],
-                          node_mask_t *mask, ScoreItem *row,
-                          float wsig[MAX_NODES], float *sync);
-static void   wsig_collect(float out[MAX_NODES]);
+static void score_one_run(RunResult *r, WindowMeas *w);
 static void   session_limit_check(void);
 
-/* The master's own window σ of the window just measured, NaN = none. */
-static float  s_master_wsig = NAN;
-
-/* Which nodes actually entered the combine during the block that was centred
- * last. record_loop() reads it right after the close to decide whether a trip
- * could have contaminated anything. */
+/* Which nodes entered a combine of the open block. record_loop() reads it at
+ * the close to decide whether a trip could have contaminated anything. */
 static node_mask_t s_blk_contrib;
 
 /* Consecutive clean blocks while a node is soft_down (sticky clear). */
@@ -208,27 +200,20 @@ static bool onset_settle(void)
 // random passes; it must NOT go back to repeats in place (onset is the payload).
 // `euro_pool` selects the bonus-number pool; it only reaches the Focus panel,
 // which styles a euro candidate differently from a main one.
-/* One scoring run: every number `passes` times, every column summed into
- * the ScoreAcc of that pool. It picks nothing — score_pick_pool() does, once the whole
+/* One scoring run: every number `passes` times, every window with its own R
+ * (rank_window()) and summed into the ScoreAcc of that pool at once: an abort
+ * loses none. It picks nothing — score_pick_pool() does, once the whole
  * scoring is over — and it no longer snaps: the caller stores the snap so
  * accumulate mode (maxruns=0, passes=0) can keep ONE growing snap instead of
  * one per pass. `reset` false keeps the accumulator across calls (accumulate);
  * `pass_base` is added to the live pass counter so a continuous scoring shows
- * its cumulative pass number. Returns the passes closed into A this call. */
+ * its cumulative pass number. Returns the passes closed this call. */
 static int score_run(int max_val, int pool_size, bool euro_pool,
                      int passes, bool reset, int pass_base)
 {
     const int ix = euro_pool ? 1 : 0;
     if (reset) score_acc_begin(ix, max_val, pool_size);
     ScoreAcc *A = score_acc(ix);
-    /* Per-node archive for ONE scoring pass. Function-static: ~10 KB of internal RAM. */
-    static float zn[51][MAX_NODES];
-    static float sg[51][MAX_NODES];   /* window σ per node (Disp) */
-    static float mn[51][MAX_NODES];   /* window Maurer z per node (Mau) */
-    static float sn[51][MAX_NODES];   /* window serial z per node (Ser) */
-    static float bn[51][MAX_NODES];   /* window byte-frequency z per node (Byt) */
-    float        sy[51];              /* window synchrony, raw (Sync) */
-    node_mask_t smask[51];
     /* The health line describes THIS scoring run's closed passes only — the
      * euro-number run must not show the main run's last span as its own. */
     score_health_reset();
@@ -240,17 +225,12 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
     /* scoring_total is set by the caller to scoring_passes × (main+bonus). */
 
     uint8_t last = 0;
-    int closed = 0;   /* passes whose sums are already in A */
+    int closed = 0;   /* whole passes */
     g_run.scoring_euro = euro_pool ? 1 : 0;
     for (int pass = 0; pass < passes; pass++) {
         g_run.scoring_pass = pass_base + pass + 1;
-        bool scored[51] = {false};
-        for (int i = 0; i < 51; i++) {
-            smask[i] = 0;
-            sy[i]    = NAN;
-            for (int n = 0; n < MAX_NODES; n++)
-                zn[i][n] = sg[i][n] = mn[i][n] = sn[i][n] = bn[i][n] = NAN;
-        }
+        double zs = 0.0, zss = 0.0;   /* health line */
+        int    zn = 0;
         for (int i = n_order - 1; i > 0; i--) {
             int j = (int)(fast_rng() % (uint32_t)(i + 1));
             uint8_t t = order[i]; order[i] = order[j]; order[j] = t;
@@ -265,102 +245,49 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             if (g_ctl.abort_requested) goto snap;
             int k = order[idx];
             focus_show_number(k, euro_pool);
-            bool ok = false;
-            float wsig[MAX_NODES];
-            score_one_run(&ok, zn[k], mn[k], sn[k], bn[k], &smask[k],
-                          score_row(euro_pool, k), wsig, &sy[k]);
-            for (int n = 0; n < MAX_NODES; n++) sg[k][n] = wsig[n];
+            ScoreItem *row = score_row(euro_pool, k);
+            WindowMeas w;
+            RunResult  r;
+            memset(&r, 0, sizeof(r));
+            r.round = (uint16_t)g_run.round;
+            r.index = k;
+            if (euro_pool) r.euro[0] = (uint8_t)k;
+            else           r.nums[0] = (uint8_t)k;
+            score_one_run(&r, &w);
             /* The jump board sees every window, scoring included: a camera
              * that moves during the hour of scoring is the same camera that
              * then measures the pass. Named by its place in the pass's order,
-             * the round and the pass within this call, not item — `pass`, not
-             * pass_base + pass: wsig_fill_scoring() matches (spass, round), and
-             * continuous scoring's pass number is its round. */
-            {
-                ScoreItem *row = score_row(euro_pool, k);
-                RunResult id;
-                memset(&id, 0, sizeof(id));
-                id.round = (uint16_t)g_run.round;
-                id.index = k;
-                if (euro_pool) id.euro[0] = (uint8_t)k;
-                else           id.nums[0] = (uint8_t)k;
-                wsig_note(row ? &row->r : &id, wsig, smask[k], (uint8_t)(pass + 1),
-                          (uint8_t)(idx + 1));
+             * the round and the pass within this call: continuous scoring's
+             * pass number is its round. */
+            wsig_note(&r, w.wsig, r.have_mask, (uint8_t)(pass + 1), (uint8_t)(idx + 1));
+            if (r.k > 0) {
+                /* Each measurement counts with its own R; ΣR picks the pool. */
+                bool ranked = isfinite(r.key);
+                if (ranked) { A->sum[k] += (double)r.key; A->n[k]++; }
+                ScoreMeas M = {
+                    .key = r.key, .z = r.z_score, .round = (uint16_t)g_run.round,
+                    .pass = (uint16_t)g_run.scoring_pass, .num = (uint8_t)k,
+                    .euro = euro_pool, .k = r.k,
+                    .disp = scorelog_c(r.disp), .nsd = scorelog_c(r.node_sd),
+                    .ser = scorelog_c(run_ser(&r)), .mau = scorelog_c(r.mau),
+                    .byt = scorelog_c(run_byt(&r)), .sync = scorelog_c(run_sync(&r)) };
+                scorelog_add(&M);
+                zs += w.z; zss += w.z * w.z; zn++;
+                if (row) {
+                    row->sum = (float)A->sum[k];
+                    /* Saturate: continuous scoring runs far past 255 passes. */
+                    if (ranked && row->sum_n < UINT16_MAX) row->sum_n++;
+                    if (row->passes < UINT16_MAX) row->passes++;
+                }
             }
-            scored[k] = ok;
+            if (row) row->r = r;
             g_run.scoring_done++;
             g_run.elapsed_ms = elapsed_ms_now();
             run_gap_ms(gap_for(true));
         }
         last = n_order ? order[n_order - 1] : 0;
-        double zc_ctr[51], nsd[51];
-        float  rk[51];    /* R of every number in this pass */
-        score_build_keys(zn, smask, scored, max_val, zc_ctr);
-        /* Mau, Ser, Disp, Byt and Sync over this pass: the pass is its own
-         * centring span. */
-        double maup[51], serp[51], dispp[51], bytp[51], syncp[51];
-        {
-            int     idx[51], nb = 0;
-            node_mask_t bm[51];
-            double  bo[51];
-            for (int k = 0; k < 51; k++) {
-                maup[k] = serp[k] = dispp[k] = bytp[k] = syncp[k] = nsd[k] = NAN;
-                rk[k] = NAN;
-            }
-            for (int k = 1; k <= max_val; k++)
-                if (scored[k]) { idx[nb] = k; bm[nb] = smask[k]; nb++; }
-            node_span_col(&mn[0][0], idx, bm, nb, bo, true);
-            for (int t = 0; t < nb; t++) maup[idx[t]] = bo[t];
-            node_span_col(&sn[0][0], idx, bm, nb, bo, true);
-            for (int t = 0; t < nb; t++) serp[idx[t]] = bo[t];
-            node_span_col(&sg[0][0], idx, bm, nb, bo, true);
-            for (int t = 0; t < nb; t++) dispp[idx[t]] = bo[t];
-            node_span_col(&bn[0][0], idx, bm, nb, bo, true);
-            for (int t = 0; t < nb; t++) bytp[idx[t]] = bo[t];
-            const float *cols[AGREE_COLS] = { &zn[0][0], &mn[0][0], &sn[0][0],
-                                              &sg[0][0], &bn[0][0] };
-            int bdf[51];
-            node_span_agree(cols, idx, bm, nb, bo, bdf);
-            for (int t = 0; t < nb; t++) { nsd[idx[t]] = bo[t]; }
-            for (int t = 0; t < nb; t++) bo[t] = (double)sy[idx[t]];
-            sync_scale(bo, nb);
-            for (int t = 0; t < nb; t++) syncp[idx[t]] = bo[t];
-            float ro[51];
-            rank_span(cols, sy, idx, bm, nb, ro);
-            for (int t = 0; t < nb; t++) rk[idx[t]] = ro[t];
-        }
-        for (int k = 1; k <= max_val; k++) {
-            if (!scored[k]) continue;
-            ScoreItem *row = score_row(euro_pool, k);
-            /* Each measurement counts with its own R; ΣR picks the pool. */
-            if (isfinite(rk[k])) { A->sum[k] += (double)rk[k]; A->n[k]++; }
-            ScoreMeas M = {
-                .key = rk[k], .z_ctr = (float)zc_ctr[k], .round = (uint16_t)g_run.round,
-                .pass = (uint16_t)g_run.scoring_pass, .num = (uint8_t)k,
-                .euro = euro_pool, .k = (uint8_t)__builtin_popcount(smask[k]),
-                .disp = scorelog_c(dispp[k]), .nsd = scorelog_c(nsd[k]),
-                .ser = scorelog_c(serp[k]), .mau = scorelog_c(maup[k]),
-                .byt = scorelog_c(bytp[k]), .sync = scorelog_c(syncp[k]) };
-            scorelog_add(&M);
-            if (!row) continue;
-            /* The pass closed: centred values, as center_block() writes an
-             * item's. */
-            row->r.z_ctr   = isnan(zc_ctr[k]) ? 0.0f : (float)zc_ctr[k];
-            row->r.disp    = (float)dispp[k];
-            row->r.node_sd = (float)nsd[k];
-            row->r.mau     = (float)maup[k];
-            run_ser_set(&row->r, serp[k]);
-            run_byt_set(&row->r, bytp[k]);
-            run_sync_set(&row->r, syncp[k]);
-            row->key       = rk[k];
-            row->sum       = (float)A->sum[k];
-            /* Saturate: continuous scoring (accumulate) runs far past 255
-             * passes, and a wrap would read as "0 closed passes". */
-            if (isfinite(rk[k]) && row->sum_n < UINT16_MAX) row->sum_n++;
-            if (row->passes < UINT16_MAX) row->passes++;
-        }
+        score_health_pass(zn, zs, zss);
         closed++;
-        wsig_fill_scoring(euro_pool, (uint8_t)(pass + 1));
         score_publish_live(ix);
 
         /* ── Sweep candidate after every scoring pass   ────────
@@ -368,12 +295,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
          * whole scoring run. Whether it actually sweeps is the dynamic
          * interval's call (calibrate_all()).
          *
-         * Why at a pass boundary and not anywhere else in the loop: score_build_keys() has
-         * just run, so this pass is centred and scaled and closed. Every pass
-         * is its own centring span, which makes a pass boundary the only place
-         * a rung may move without shifting a node's offset underneath the mean
-         * that is being subtracted from it — the same argument as the sweep
-         * between the scoring and the pass.
+         * At a pass boundary, so a pass is one operating point.
          *
          * ⚠ calibrate_all() leaves g_ctl.phase at PHASE_CALIBRATE — it is the
          * caller's job to restore it, and here the scoring is not over. */
@@ -448,7 +370,7 @@ static int gather_and_combine(double z_master, bool master_ok,
  *
  * What deliberately stays OUT: the focus panel (only the caller knows whether a
  * number or a draw belongs on screen) and everything archival — results[],
- * blocks, centring, the pairwise matrix. A scoring run is not an item and must
+ * blocks, the pairwise matrix. A scoring run is not an item and must
  * never reach the pass statistics.
  *
  * Returns k, and k == 0 means VOID: no usable combine, the caller must not
@@ -464,12 +386,49 @@ static void master_winlog(uint32_t tag)
     if (s_master_win) camera_winlog_push(tag, s_master_mau, &s_master_cs);
 }
 
+/* ── The cameras against the reference of R ─────────────────────────────
+ * R takes a node's value as N(0,1) under chance. Session moments per node and
+ * channel, scoring and pass alike; a node off that reference (REF_*, sensor.h)
+ * would rank windows by its camera, so it is named in the Log, once per
+ * channel, and flagged in /status. Excludes nothing. */
+static struct { double s, ss; uint32_t n; } s_ref[MAX_NODES][AGREE_COLS];
+static uint8_t s_ref_logged[MAX_NODES];
+
+static void ref_check(const WindowMeas *w)
+{
+    static const char *const NAME[AGREE_COLS] = { "Z", "Mau", "Ser", "Disp", "Byt" };
+    for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++) {
+        NodeStatus *N = &g_net.nodes[i];
+        if (!w->have[i]) continue;
+        N->ref_n++;
+        for (int c = 0; c < AGREE_COLS; c++) {
+            double v = (double)w->u[c][i];
+            if (!isfinite(v)) continue;
+            s_ref[i][c].s += v; s_ref[i][c].ss += v * v;
+            double n = (double)++s_ref[i][c].n, m = s_ref[i][c].s / n;
+            double sd = sample_sigma((int)n, s_ref[i][c].s, s_ref[i][c].ss);
+            N->ref_mean[c] = (float)m;
+            N->ref_sd[c]   = (float)sd;
+            if (n < REF_MIN_N) continue;
+            const uint8_t bit = (uint8_t)(1u << c);
+            bool bad = fabs(m) > fmax(REF_MEAN_MAX, REF_SE * sd / sqrt(n)) ||
+                       fabs(sd - 1.0) > fmax(REF_SD_MAX, REF_SE / sqrt(2.0 * n));
+            if (bad) N->ref_bad |= bit; else N->ref_bad &= (uint8_t)~bit;
+            if (bad && !(s_ref_logged[i] & bit)) {
+                s_ref_logged[i] |= bit;
+                evlog("%s: %s off the reference of R - mean %+.2f sigma %.2f over %d windows",
+                      i == 0 ? "master" : N->ip, NAME[c], m, sd, (int)n);
+            }
+        }
+    }
+}
+
 static int measure_window(WindowMeas *w, bool scoring)
 {
     int nseg = segments_for(scoring);
     if (scoring) g_run.win_n_score++; else g_run.win_n_pass++;
     /* Least free stack so far (bytes on this port), sampled between windows:
-     * the high-water mark keeps the peak of the sweep and centring in between. */
+     * the high-water mark keeps the peak of the sweep in between. */
     g_run.stack_free_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
     slave_trigger(nseg);
     bool   fresh = onset_settle();
@@ -484,8 +443,6 @@ static int measure_window(WindowMeas *w, bool scoring)
      * read later it would span more bits than the z above, by an amount that
      * follows the network. A slave reads its own when it replies. */
     camera_get_stats(&s_master_cs);
-    s_master_wsig = (zok && s_master_cs.win_sigma_samples > 0)
-                  ? (float)s_master_cs.win_sigma : NAN;
     s_master_mau  = maum;
     s_master_win  = zok;
     /* The master's own time slots, at the same instant and for the same reason. */
@@ -502,73 +459,58 @@ static int measure_window(WindowMeas *w, bool scoring)
     w->k = gather_and_combine(zm, zok, w->znode, w->have, &w->z, &w->mask);
     for (int i = 1; i < MAX_NODES && i < g_net.node_count; i++)
         if (w->have[i]) node_slots(i - 1, sl[i]);
-    w->sync = window_sync(sl, w->mask);
+    w->sync = el_win_ms(nseg) < SYNC_MIN_MS ? NAN : window_sync(sl, w->mask);
+    /* Now, before the next 'M' overwrites the slaves' values. */
+    /* Mini-runs behind a window σ: the node's own count — its camera runs on
+     * until the read, so it is above the nseg commanded — or, from a slave that
+     * sends none (,mn=), those of nseg. */
+    const float nominal = (float)nseg * GCP_SEGMENT_BITS / 3200.0f;
     for (int i = 0; i < MAX_NODES; i++) {
-        double a = (i == 0) ? maum
-                 : (i < g_net.node_count ? (double)g_net.nodes[i].cam_mau_now : NAN);
-        w->havemau[i] = w->have[i] && isfinite(a);
-        w->mau[i]     = w->havemau[i] ? a : 0.0;
+        const bool   slave = i > 0 && i < g_net.node_count;
+        const NodeStatus *N = &g_net.nodes[i];
+        float mau = slave ? N->cam_mau_now  : (float)maum;
+        float ser = slave ? N->cam_ser_now  : (float)serm;
+        float byt = slave ? N->cam_byt_now  : (float)bytm;
+        int mn = slave ? N->cam_wsig_n_now
+               : i == 0 ? s_master_cs.win_sigma_samples : 0;
+        w->wsig[i] = slave ? N->cam_wsig_now
+                   : (i == 0 && zok && s_master_cs.win_sigma_samples > 0)
+                   ? (float)s_master_cs.win_sigma : NAN;
+        const bool h = w->have[i];
+        w->u[0][i] = h ? (float)w->znode[i] : NAN;
+        w->u[1][i] = h ? mau : NAN;
+        w->u[2][i] = h ? ser : NAN;
+        w->u[3][i] = h ? disp_u(w->wsig[i], mn > 1 ? (float)mn : nominal) : NAN;
+        w->u[4][i] = h ? byt : NAN;
     }
-    for (int i = 0; i < MAX_NODES; i++) {
-        double a = (i == 0) ? serm
-                 : (i < g_net.node_count ? (double)g_net.nodes[i].cam_ser_now : NAN);
-        w->haveser[i] = w->have[i] && isfinite(a);
-        w->ser[i]     = w->haveser[i] ? a : 0.0;
-    }
-    for (int i = 0; i < MAX_NODES; i++) {
-        double a = (i == 0) ? bytm
-                 : (i < g_net.node_count ? (double)g_net.nodes[i].cam_byt_now : NAN);
-        w->havebyt[i] = w->have[i] && isfinite(a);
-        w->byt[i]     = w->havebyt[i] ? a : 0.0;
-    }
+    ref_check(w);
     return w->k;
 }
 
-/* One scoring run, node-combined like Phase 2: trigger every node, measure
- * locally in parallel, combine ÷√k. Both raw channels come back separately —
- * the key is formed by the CALLER, once the whole pass is in.
- *
- * *ok is set to whether the run produced a usable z (k > 0). A void run must
- * NOT be scored as 0.0 and ranked: it would sit beside every real value in
- * the sum — so a camera that dropped one run would steer which numbers enter
- * the pool. The caller excludes void
- * candidates from selection instead. */
-static void score_one_run(bool *ok, float znode[MAX_NODES],
-                          float maun[MAX_NODES], float sern[MAX_NODES], float bytn[MAX_NODES],
-                          node_mask_t *mask, ScoreItem *row,
-                          float wsig[MAX_NODES], float *sync)
+/* A window's values into its row, k = 0 = VOID: no z, no column, no R. */
+static void row_fill(RunResult *r, const WindowMeas *w)
 {
-    WindowMeas m;
-    int k = measure_window(&m, true);
-    if (sync) *sync = (k > 0) ? (float)m.sync : NAN;
-    /* Before the next 'M' overwrites them — same rule as the pass. */
-    wsig_collect(wsig);
-    if (row) {
-        /* The number's latest measurement, filled as the pass fills an item
-         *: raw z and provisional z_ctr = z until
-         * its pass closes, no key and no Δn yet. A VOID is k = 0 and zeros. */
-        RunResult *r = &row->r;
-        r->k         = (uint8_t)k;
-        r->have_mask = (k > 0) ? m.mask : 0;
-        r->round     = (uint16_t)g_run.round;
-        r->z_score   = (k > 0) ? (float)m.z : 0.0f;
-        r->z_ctr     = (k > 0) ? (float)m.z  : 0.0f;
-        r->disp      = NAN;   /* set when the pass closes */
-        run_ser_set(r, NAN);  /* set when the pass closes */
-        run_byt_set(r, NAN);  /* likewise */
-        r->sync_c    = RUN_SYNC_NONE;   /* likewise */
-        r->mau       = NAN;   /* set when the pass closes */
-        r->node_sd   = NAN;
-        row->key     = NAN;
-    }
+    r->k         = (uint8_t)w->k;
+    r->have_mask = w->k > 0 ? w->mask : 0;
+    r->z_score   = w->k > 0 ? (float)w->z : 0.0f;
+    rank_window((float (*)[MAX_NODES])w->u, r->have_mask, w->sync, r);
+}
+
+/* One scoring window into its row `r`: triggered, measured, combined and
+ * ranked like an item of the pass. A void run (r->k 0) has no R and never
+ * enters a sum: a camera that dropped one run must not steer the pool. */
+static void score_one_run(RunResult *r, WindowMeas *w)
+{
+    measure_window(w, true);
+    row_fill(r, w);
     /* The node table's Z column is the session mean of every raw per-run z,
      * scoring included. Only that display mean: the pairwise matrix and the
      * block accumulators stay pass-only (a scoring run is not an item). */
     for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
-        if (!m.have[i]) continue;
+        if (!w->have[i]) continue;
         NodeStatus *N = &g_net.nodes[i];
         N->z_n++;
-        N->z_mean += (m.znode[i] - N->z_mean) / (double)N->z_n;
+        N->z_mean += (w->znode[i] - N->z_mean) / (double)N->z_n;
     }
     /* This node's own window log, tag 0 = a scoring run: it has no item
      * to be filed under, and leaving scoring out would put an unexplained gap
@@ -576,14 +518,6 @@ static void score_one_run(bool *ok, float znode[MAX_NODES],
      * supposed to make gaps impossible to misread. The slaves log their
      * scoring windows too, tagged with the 'M' sequence. */
     master_winlog(0);
-    if (ok) *ok = (k > 0);
-    if (mask) *mask = (k > 0) ? m.mask : 0;
-    for (int i = 0; i < MAX_NODES; i++) {
-        znode[i] = m.have[i]  ? (float)m.znode[i] : NAN;
-        maun[i]  = m.havemau[i] ? (float)m.mau[i] : NAN;
-        sern[i]  = m.haveser[i] ? (float)m.ser[i] : NAN;
-        bytn[i]  = m.havebyt[i] ? (float)m.byt[i] : NAN;
-    }
 }
 
 /* Effective variance of the Stouffer combine under the measured per-node σ
@@ -619,8 +553,8 @@ static double compute_v_eff(void)
 
 /* ── The session ends by itself ───────────────────────────────────────────
  * At SESSION_MAX_MS of session time, or when the full table has less than one
- * round's worth of rows left. It takes the abort path — the open block is
- * centred, the measured prefix published — but the state is DONE and `fault`
+ * round's worth of rows left. It takes the abort path — the measured prefix
+ * published — but the state is DONE and `fault`
  * and the Log say why. */
 static bool s_limit_end;
 
@@ -650,21 +584,6 @@ static void session_limit_check(void)
 static void compact_rows(void)
 {
     if (pass_compact()) session_end_limit("full table of measurements is full");
-}
-
-/* Collect this window's camera sigma from every node. The master reads
- * its own camera directly; a slave's arrived on its 'Z' reply and nodes.c left
- * it on the node. NaN throughout means "did not report", which is not zero.
- *
- * ⚠ Called right after measure_window() and before anything can trigger the
- * next run, because cam_wsig_now holds ONE window and the next 'M' overwrites
- * it. */
-static void wsig_collect(float out[MAX_NODES])
-{
-    for (int i = 0; i < MAX_NODES; i++) out[i] = NAN;
-    out[0] = s_master_wsig;        /* taken in measure_window(), see there */
-    for (int i = 1; i < g_net.node_count && i < MAX_NODES; i++)
-        out[i] = g_net.nodes[i].cam_wsig_now;
 }
 
 /* Independence diagnostics over every pair of nodes — free bookkeeping that
@@ -961,7 +880,7 @@ static void record_loop(double loop_mean, int loop_idx)
         if (fabs(m_i) > NODE_MEAN_REPORT) {
             mean_mask |= (node_mask_t)(1u << i);
             printf("node %d: block |mean| %.3f over the %.2f report bar "
-                   "(σ %.3f, not an exclusion — centred out of the ranking)\n",
+                   "(σ %.3f, not an exclusion)\n",
                    i, m_i, NODE_MEAN_REPORT, sig);
         }
     }
@@ -1117,35 +1036,17 @@ static void record_loop(double loop_mean, int loop_idx)
     }
 }
 
-/* Merge one VALID item into the pass. Ranks and pass mean/σ recompute from
- * results[] (recompute_pass_ranks(), on rank_z()), at most every LIVE_RANK_MS. */
-static void publish_valid(const RunResult *r)
+/* A VALID item was measured: pass mean/σ and the top list of /status from
+ * results[], at most every LIVE_RANK_MS. The row's own R is final already. */
+static void publish_valid(void)
 {
     static int64_t s_live_us;            /* end of the last recompute */
-    if (s_blk_n > PASS_OPEN_MIN_N &&
-        esp_timer_get_time() - s_live_us < LIVE_RANK_MS * 1000LL) return;
-    /* Re-centre the OPEN block on its own running per-node means, so the live
-     * tables have something in them from the first few items instead of after a
-     * whole round. s_nacc already includes this item -- pairs_add_run() ran
-     * before we were called -- and center_block() re-derives every z_ctr in the
-     * block from the s_node_z archive, so repeating it corrects rather
-     * than compounds.
-     *
-     * ⚠ It does NOT mark the block final; only close_block() and the abort path
-     * do that. The values here still move, both as the block's means settle and
-     * once at the close.
-     * ⚠ Cost is one walk of the current block, ~0,5 ms per item in it: per
-     * item it would take longer than the gap from ~100 items on. The items
-     * since the last walk stay out of the tables (s_open_rows, archive.c). */
-    if (s_blk_n >= PASS_OPEN_MIN_N) {
-        s_blk_contrib = archive_center_open((int)r->block, s_nacc);
-    }
+    if (esp_timer_get_time() - s_live_us < LIVE_RANK_MS * 1000LL) return;
     recompute_pass_ranks();
     s_live_us = esp_timer_get_time();
 }
 /* ── Block close (v3) ──────────────────────────────────────────────────
- * A block is one round. Closing one centres results[] for that block
- * (z_ctr / node_sd / mau / ser / disp), freezes the per-block σ, appends the /loops
+ * A block is one round. Closing one freezes the per-block σ, appends the /loops
  * row, feeds the drift regression and merges the pairwise moments. Trigger
  * is the round boundary, not a wall clock. */
 static void close_block(int block_idx)
@@ -1157,18 +1058,13 @@ static void close_block(int block_idx)
         s = v > 0.0 ? sqrt(v) : 0.0;
     }
     g_blocks.loop_sigma = s;             // "last closed block" in /status
-    /* Centre first: record_loop may quarantine this block and re-rank, and the
-     * ranking must already see the centred values. Both read s_nacc, which
-     * pairs_commit_block() clears, so both must run before it. */
-    /* Final from here on: the sums this block was centred from are about to be
-     * cleared, so its z_ctr will not change again. */
-    s_blk_contrib = archive_close_block(block_idx, s_nacc);
     record_loop(m, block_idx);           // before the clear of the sums
-    recompute_pass_ranks();              // centring moved every item in the block
+    recompute_pass_ranks();
     pairs_commit_block();
     publish_pair_stats();
     s_blk_sum = s_blk_sumsq = 0.0;
     s_blk_n   = 0;
+    s_blk_contrib = 0;
 }
 
 /* What one session fixes at its start, and where it stands. */
@@ -1186,7 +1082,7 @@ typedef struct {
 typedef enum {
     ROUND_NEXT,      /* closed, go on */
     ROUND_LAST,      /* closed, the session ends */
-    ROUND_ABORTED,   /* left part-way: the open block still has to be centred */
+    ROUND_ABORTED,   /* left part-way: the open block still has to be merged */
 } RoundEnd;
 
 /* Clears the last session's published state and finds the nodes. */
@@ -1234,7 +1130,9 @@ static void session_reset(void)
     // operating point has to be established rather than assumed.
     calibrate_forget();
     memset(&s_drift, 0, sizeof(s_drift));
-    s_blk_sum = s_blk_sumsq = 0.0;  s_blk_n = 0;
+    s_blk_sum = s_blk_sumsq = 0.0;  s_blk_n = 0;  s_blk_contrib = 0;
+    memset(s_ref, 0, sizeof(s_ref));
+    memset(s_ref_logged, 0, sizeof(s_ref_logged));
     pool_session_begin();
     focus_reset();
     // Block history in PSRAM, for the life of the app (allocated once), so a
@@ -1325,22 +1223,6 @@ static bool session_open(const Session *s)
           g_cfg.cal_budget_ms > 0 ? "on" : "off", s->fix);
 
     archive_full_begin();
-
-    /* ── Buffers a pass cannot do without ──────────────────────────────
-     * The session ends here instead of publishing a wrong table. A scoring-only
-     * session uses none of them. */
-    if (!s->scoring_only) {
-        const char *miss = archive_missing();
-        if (miss) {
-            snprintf(g_ctl.fault, sizeof(g_ctl.fault),
-                     "no PSRAM for the %s - session aborted, reboot the master", miss);
-            printf("%s\n", g_ctl.fault);
-            evlog("No PSRAM for the %s - session aborted", miss);
-            g_ctl.abort_requested = true;
-            slave_abort();
-            return false;
-        }
-    }
 
     /* ── Opening insertion: the camera sweep ───────────────────────────
      * Before anything is displayed, so every node has its operating point
@@ -1455,8 +1337,7 @@ static void item_measure(const Session *s, int j, int main_combos)
     const int  nm = s->nm, fix = s->fix;
 
     /* ⛔ NO mid-round block boundary. A round is one block, so
-     * every block of a session holds the same item count and Z/σ
-     * compares. R itself has no such bound. */
+     * every block of a session holds the same item count. */
 
     /* Uncapped and unrepeated within the round, so slot i IS this
      * round's combination i. */
@@ -1497,15 +1378,8 @@ static void item_measure(const Session *s, int j, int main_combos)
     // through measure_window(), which is the point of it.
     WindowMeas w;
     int k = measure_window(&w, false);
-    double  z = w.z;
-    node_mask_t mask = w.mask;
 
-    /* The instrument's own noise while THIS item was measured.
-     * Read before anything can trigger the next window: cam_wsig_now
-     * holds one window and the next 'M' overwrites it. */
-    float wsig[MAX_NODES];
-    wsig_collect(wsig);
-    archive_store(slot, &w, wsig);
+    archive_store(slot, &w);
     /* The same window into this node's own ring, tagged with the
      * combination id so /camlog lines up against results[] — which
      * compaction will have eaten by the next round boundary. */
@@ -1515,35 +1389,14 @@ static void item_measure(const Session *s, int j, int main_combos)
     r->index     = i + 1;
     r->block     = (uint16_t)s->block;
     r->round     = (uint16_t)s->round;
-    r->k         = (uint8_t)k;
-    r->have_mask = mask;
+    row_fill(r, &w);    /* R and every column, final */
     r->skip_rank = 0;   /* quarantine only at block close on soft-down trip */
-    /* After index/round/have_mask and after nums/euro above, because
-     * the board copies all of them: it has to name the measurement
-     * without results[], which compaction will have taken. */
-    wsig_note(r, wsig, mask, 0, 0);
-    run_ser_set(r, NAN);   /* Ser, filled by center_block() */
-    run_byt_set(r, NAN);   /* Byt, likewise */
-    r->sync_c = RUN_SYNC_NONE;  /* Sync, likewise */
-    r->disp = NAN;  /* Disp, likewise */
-    r->mau = NAN;   /* Mau, filled by center_block() */
-    r->key = NAN;   /* R, likewise */
+    /* Once the row is complete: the board copies it, because it has to name
+     * the measurement without results[], which compaction will have taken. */
+    wsig_note(r, w.wsig, r->have_mask, 0, 0);
     if (k > 0) {
-        r->z_score = (float)z;
-        /* Provisional: the block's node means are not known until it
-         * closes, so the live ranking uses the uncentred value and
-         * center_block() replaces it a few minutes later. */
-        r->z_ctr   = (float)z;
-        /* No block σ per node yet — center_block() fills it. NaN, not
-         * 0: 0 would read as "the nodes agreed perfectly". */
-        r->node_sd = NAN;
-        s_blk_sum += z;  s_blk_sumsq += z * z;  s_blk_n++;
-    } else {
-        /* VOID: incomplete combine. Archived with k=0, never enters
-         * ranking, pass mean/σ, or block σ. */
-        r->z_score = 0.0f;
-        r->z_ctr   = 0.0f;
-        r->node_sd = NAN;
+        s_blk_sum += w.z;  s_blk_sumsq += w.z * w.z;  s_blk_n++;
+        s_blk_contrib |= w.mask;
     }
 
     g_arch.runs_completed = slot + 1;  // AFTER the row is complete: readers
@@ -1551,7 +1404,7 @@ static void item_measure(const Session *s, int j, int main_combos)
     g_run.items_done++;               // session progress; compaction never lowers it
     /* The recompute runs inside the gap: only what it left of it is waited. */
     int64_t calc_us = esp_timer_get_time();
-    if (k > 0) publish_valid(r);      // top/low + pass health
+    if (k > 0) publish_valid();      // top/low + pass health
     g_run.elapsed_ms     = elapsed_ms_now();
     calc_us = esp_timer_get_time() - calc_us;
     run_gap_ms(gap_for(false) - (int)(calc_us / 1000));   /* < 0 = no wait */
@@ -1612,8 +1465,7 @@ static RoundEnd round_run(Session *s)
      * default) against a round of tens of minutes.
      *
      * It is NOT a block boundary: the scoring span and the pass are already
-     * separate blocks, each standardised by its own σ, so a rung that moves
-     * here moves between blocks and never underneath a centring.
+     * separate, so a rung that moves here moves between blocks.
      *
      * It also makes the /loops camera fields answerable: camera_calibrate()
      * resets the statistics, so `cam_sig`/`cam_rsig`/`cam_px` on the pass
@@ -1695,8 +1547,8 @@ static RoundEnd round_run(Session *s)
         item_measure(s, j, main_combos);
     }
     /* The round's final block. Always closed here, so a
-     * round is never centred together with the one after it — the pool changed
-     * in between, and scoring sat between the two. */
+     * round never shares a block with the one after it — the pool changed in
+     * between, and scoring sat between the two. */
     close_block(s->block);
     s->block++;
     compact_rows();
@@ -1714,7 +1566,7 @@ static RoundEnd round_run(Session *s)
     return ROUND_NEXT;
 }
 
-/* After an abort: centre the open block and publish the measured prefix. */
+/* After an abort: publish the measured prefix. */
 static void session_close_open_block(const Session *s)
 {
     /* Aborted. results[0..runs_completed) is already compact and already
@@ -1722,13 +1574,6 @@ static void session_close_open_block(const Session *s)
      * partial block's pairwise moments so the matrix stays complete. The
      * partial block is deliberately NOT given a /loops row: every stored row
      * describes a full between-insertions span. */
-    /* ⚠ Centre the open block FIRST, while s_nacc still holds its per-node
-     * sums — pairs_commit_block() below clears them. Without this, an aborted
-     * session ranks the open block on RAW z and every closed block on CENTRED
-     * z under one common pass mean/σ and Top/Bottom, with no marker to tell them
-     * apart. s_blk_n guards the aborts before the measurement pass (opening
-     * sweep, scoring), where there is nothing to centre. */
-    if (s_blk_n > 0) s_blk_contrib = archive_close_block(s->block, s_nacc);
     pairs_commit_block();
     publish_pair_stats();
     recompute_pass_ranks();   /* ranks from the valid prefix */
@@ -1765,8 +1610,7 @@ void elotto_task(void *pvParam)
      *
      * results[] keeps filling across rounds — nothing is cleared between them —
      * so every ranking and the pass mean/σ run on the union of all rounds
-     * measured so far. Each round is closed as its own block, so centring
-     * never mixes items from either side of a re-scoring. */
+     * measured so far. Each round is closed as its own block. */
     RoundEnd end = session_open(s) ? ROUND_NEXT : ROUND_ABORTED;
     while (end == ROUND_NEXT) end = round_run(s);
     if (end == ROUND_ABORTED) session_close_open_block(s);

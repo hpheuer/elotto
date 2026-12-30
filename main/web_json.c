@@ -33,8 +33,7 @@ static const char *TAG = "WEB";
  * session is rounds; index alone does not identify an item. */
 /* One row as JSON — an item of the pass or a number of the scoring, the
  * same shape for both so the page renders them with one table. `key` is passed
- * in: an item's comes from rank_key() on its block, a scoring row's from its
- * pass span; NaN → null (a scoring row whose pass is still open). `tail` adds
+ * in (rank_key()); NaN → null. `tail` adds
  * fields (the scoring's `sum`/`passes`), "" for none. nums/euro carry their
  * non-zero entries: 6 or 5+2 for an item, the one number for a scoring row. */
 /* Column names on the wire (/extremes?sort=). */
@@ -44,38 +43,38 @@ static int emit_row(char *buf, int cap, const RunResult *r, double key,
                     const char *tail)
 {
     /* `key` travels per row so the UI never has to recompute it.
-     * `nsd` is the node-agreement figure and travels as JSON null while the
-     * block is uncentred — "nan" is not JSON, and 0 would be a lie. */
+     * `nsd` is the node-agreement figure, JSON null below two nodes — "nan"
+     * is not JSON, and 0 would be a lie. */
     char nsd[16];
     if (isfinite((double)r->node_sd))
         snprintf(nsd, sizeof(nsd), "%.3f", (double)r->node_sd);
     else
         snprintf(nsd, sizeof(nsd), "null");
-    /* `ser`: the cameras' combined serial z in block-σ units, null until centred. */
+    /* `ser`: the cameras' combined serial z, null = none. */
     char ser[16];
     if (isfinite((double)run_ser(r)))
         snprintf(ser, sizeof(ser), "%.2f", (double)run_ser(r));
     else
         snprintf(ser, sizeof(ser), "null");
-    /* `byt`: the cameras' combined byte-frequency z in block-σ units, null until centred. */
+    /* `byt`: the cameras' combined byte-frequency z, null = none. */
     char byt[16];
     if (isfinite((double)run_byt(r)))
         snprintf(byt, sizeof(byt), "%.2f", (double)run_byt(r));
     else
         snprintf(byt, sizeof(byt), "null");
-    /* `mau`: window Maurer z in block-σ units, null until centred. */
+    /* `mau`: combined window Maurer z, null = none. */
     char mau[16];
     if (isfinite((double)r->mau))
         snprintf(mau, sizeof(mau), "%.2f", (double)r->mau);
     else
         snprintf(mau, sizeof(mau), "null");
-    /* `disp`: the cameras' combined window dispersion, null until centred. */
+    /* `disp`: the cameras' combined window dispersion, null = none. */
     char disp[16];
     if (isfinite((double)r->disp))
         snprintf(disp, sizeof(disp), "%.2f", (double)r->disp);
     else
         snprintf(disp, sizeof(disp), "null");
-    /* `sync`: the cameras' synchrony inside the window, null until centred. */
+    /* `sync`: the cameras' synchrony inside the window, null = none. */
     char syn[16];
     if (isfinite((double)run_sync(r)))
         snprintf(syn, sizeof(syn), "%.2f", (double)run_sync(r));
@@ -95,10 +94,10 @@ static int emit_row(char *buf, int cap, const RunResult *r, double key,
             pe += snprintf(eu + pe, sizeof(eu) - pe, "%s%d", pe ? "," : "", r->euro[m]);
 
     return snprintf(buf, cap,
-        "{\"run\":%d,\"round\":%d,\"z\":%.4f,\"z_ctr\":%.4f,"
+        "{\"run\":%d,\"round\":%d,\"z\":%.4f,"
         "\"disp\":%s,\"key\":%s,\"k\":%d,\"nsd\":%s,\"ser\":%s,\"mau\":%s,\"byt\":%s,\"sync\":%s,"
         "\"nums\":[%s],\"euro\":[%s]%s}",
-        r->index, (int)r->round, r->z_score, (double)r->z_ctr,
+        r->index, (int)r->round, r->z_score,
         disp, ks, (int)r->k, nsd, ser, mau, byt, syn, nums, eu, tail ? tail : "");
 }
 
@@ -232,12 +231,9 @@ esp_err_t status_handler(httpd_req_t *req)
         "\"comparisons\":%d,"
         "\"pass_mean\":%.4f,\"pass_sigma\":%.4f,\"pass_chi2\":%.4f,"
         "\"pass_stouffer\":%.4f,\"pass_n_valid\":%d,\"pass_n_void\":%d,"
-        /* pass_n_open: measured, archived, not yet assessable — its block has
-         * not closed, so z_ctr is still the raw value. It is NOT part of
-         * pass_n_valid and no pass statistic sees it. */
-        "\"pass_n_excl\":%d,\"pass_n_open\":%d,"
+        "\"pass_n_excl\":%d,"
         "\"v_eff\":%.4f,\"flush_timeouts\":%lu,"
-        /* λ and the channel weights of R this session ran on (rank_span()). */
+        /* λ and the channel weights of R this session ran on (rank_window()). */
         "\"lam\":%.3f,\"k_mau\":%.3f,\"k_ser\":%.3f,\"k_disp\":%.3f,\"k_byt\":%.3f,\"k_sync\":%.3f,"
         "\"k_z\":%.3f,\"pool_fix\":%d,"
         "\"loop_sigma\":%.4f,"
@@ -290,7 +286,7 @@ esp_err_t status_handler(httpd_req_t *req)
         g_arch.comparisons,
         g_arch.pass_mean, g_arch.pass_sigma, g_arch.pass_chi2,
         g_arch.pass_stouffer, g_arch.pass_n_valid, g_arch.pass_n_void,
-        g_arch.pass_n_excl, g_arch.pass_n_open,
+        g_arch.pass_n_excl,
         g_blocks.v_eff, (unsigned long)g_net.flush_timeouts,
         g_cfg.lam, g_cfg.k_mau, g_cfg.k_ser, g_cfg.k_disp, g_cfg.k_byt,
         g_cfg.k_sync, g_cfg.k_z, g_cfg.pool_fix,
@@ -419,6 +415,11 @@ esp_err_t status_handler(httpd_req_t *req)
             "\"cam_fault\":%d,\"reboots\":%lu,\"die_temp\":%s,"
             "\"cam_exp\":%lu,\"cam_gain\":%d,\"cam_cal\":%d,"
             "\"cam_bias\":%.6f,\"cam_cal_mbit\":%.3f,\"cam_rsig\":%.4f,"
+            /* Session mean and σ of the node's values as R takes them (Z, Mau,
+             * Ser, Disp, Byt; 0 and 1 under chance), `ref_bad` = channel bits
+             * off that reference (ref_check()). */
+            "\"ref_n\":%lu,\"ref_bad\":%d,"
+            "\"ref\":[[%.3f,%.3f],[%.3f,%.3f],[%.3f,%.3f],[%.3f,%.3f],[%.3f,%.3f]],"
             /* "" = a slave too old to name its chip in the 'P' reply. */
             "\"cam_sensor\":\"%s\"}",
             i ? "," : "", i, i ? N->ip : "self", N->ok ? "true" : "false",
@@ -430,6 +431,10 @@ esp_err_t status_handler(httpd_req_t *req)
             (unsigned long)N->cam_exp, (int)N->cam_gain,
             (int)N->cam_cal_ok, N->cam_bias, N->cam_cal_mbit,
             i ? N->cam_raw_sigma : (float)st_cam.raw_sigma,
+            (unsigned long)N->ref_n, (int)N->ref_bad,
+            N->ref_mean[0], N->ref_sd[0], N->ref_mean[1], N->ref_sd[1],
+            N->ref_mean[2], N->ref_sd[2], N->ref_mean[3], N->ref_sd[3],
+            N->ref_mean[4], N->ref_sd[4],
             i ? N->cam_sensor : camera_sensor_name());
     }
     buf_append(buf, sizeof(buf), &pos, "],");
@@ -500,7 +505,6 @@ esp_err_t status_handler(httpd_req_t *req)
         buf_append(buf, sizeof(buf), &pos, "]}");
     }
     buf_append(buf, sizeof(buf), &pos, "],");
-    wsig_board_refresh_top();
     buf_append(buf, sizeof(buf), &pos,
         "\"wsig_sd\":%.4f,\"wsig_sd_n\":%d,\"wsig\":[",
         g_arch.wsig_sd, g_arch.wsig_sd_n);
@@ -516,7 +520,7 @@ esp_err_t status_handler(httpd_req_t *req)
             "\"prev\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,",
             i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             e->prev, e->jump, (long long)e->t_ms);
-        /* R of the measurement; null until known (see WsigEvent). */
+        /* R of the measurement; null = not ranked. */
         if (isfinite(e->key)) buf_append(buf, sizeof(buf), &pos, "\"key\":%.4f,\"nums\":[", (double)e->key);
         else                  buf_append(buf, sizeof(buf), &pos, "\"key\":null,\"nums\":[");
         bool f1 = true;
@@ -696,8 +700,7 @@ static esp_err_t extremes_sums(httpd_req_t *req)
 
 /* ?jumps=1 is the whole camera-jump board (WSIG_KEEP_N rows, biggest |jump|
  * first) with each measurement's own values, for Save. /status keeps the
- * first WSIG_TOP_N for the card. null = not known yet: a pass item before its
- * block was centred, a scoring run before its pass closed. Copied under the
+ * first WSIG_TOP_N for the card. null = none. Copied under the
  * archive lock, then streamed from the copy. */
 static void jnum(char *o, size_t n, const char *fmt, float v)
 {
@@ -717,9 +720,8 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
     elotto_chunk_buf(req, sb, sl, sizeof(sb));
     for (int i = 0; i < n; i++) {
         const WsigEvent *e = &jb[i];
-        char z[16], zr[16], dsp[16], nsd[16], ser[16], mau[16], byt[16], key[16];
-        jnum(z,   sizeof(z),   "%.4f", e->z_ctr);
-        jnum(zr,  sizeof(zr),  "%.4f", e->z_raw);
+        char z[16], dsp[16], nsd[16], ser[16], mau[16], byt[16], key[16];
+        jnum(z,   sizeof(z),   "%.4f", e->k ? e->z : NAN);
         jnum(dsp, sizeof(dsp), "%.2f", e->disp);
         jnum(nsd, sizeof(nsd), "%.3f", e->nsd);
         jnum(ser, sizeof(ser), "%.2f", e->ser);
@@ -738,11 +740,11 @@ static esp_err_t extremes_jumps(httpd_req_t *req)
             "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"spos\":%d,\"node\":%d,"
             "\"prev\":%.4f,\"now\":%.4f,\"jump\":%.4f,\"t_ms\":%lld,"
             "\"nums\":[%s],\"euro\":[%s],\"k\":%d,"
-            "\"key\":%s,\"z_ctr\":%s,\"z\":%s,\"disp\":%s,\"nsd\":%s,"
+            "\"key\":%s,\"z\":%s,\"disp\":%s,\"nsd\":%s,"
             "\"ser\":%s,\"mau\":%s,\"byt\":%s}",
             i ? "," : "", (int)e->round, (int)e->index, (int)e->spass, (int)e->spos, (int)e->node,
             (double)e->prev, (double)e->now, (double)e->jump, (long long)e->t_ms,
-            nums, euro, (int)e->k, key, z, zr, dsp, nsd, ser, mau, byt);
+            nums, euro, (int)e->k, key, z, dsp, nsd, ser, mau, byt);
         elotto_chunk_buf(req, sb, sl, sizeof(sb));
     }
     elotto_chunk(req, "]}", 2);
@@ -845,10 +847,10 @@ static esp_err_t extremes_meas(httpd_req_t *req, int want, int from, int ch, boo
             const int16_t v[6] = { s->disp, s->nsd, s->ser, s->mau, s->byt, s->sync };
             for (int q = 0; q < 6; q++) jnum(c[q], sizeof(c[q]), "%.2f", scorelog_v(v[q]));
             char z[16];
-            jnum(z, sizeof(z), "%.4f", s->z_ctr);
+            jnum(z, sizeof(z), "%.4f", s->z);
             int rl = snprintf(pg + pos, MEAS_ROW_MAX,
                 "%s{\"round\":%u,\"pass\":%u,\"num\":%u,\"euro\":%u,\"k\":%u,\"key\":%.6f,"
-                "\"z_ctr\":%s,\"disp\":%s,\"nsd\":%s,\"ser\":%s,\"mau\":%s,\"byt\":%s,\"sync\":%s}",
+                "\"z\":%s,\"disp\":%s,\"nsd\":%s,\"ser\":%s,\"mau\":%s,\"byt\":%s,\"sync\":%s}",
                 first ? "" : ",", s->round, s->pass, s->num, s->euro, s->k, (double)s->key,
                 z, c[0], c[1], c[2], c[3], c[4], c[5]);
             pos += rl < MEAS_ROW_MAX ? rl : MEAS_ROW_MAX - 1;
@@ -971,7 +973,7 @@ esp_err_t extremes_handler(httpd_req_t *req)
             snprintf(tail, sizeof(tail), ",\"sum\":%.4f,\"sum_n\":%d,\"passes\":%d",
                      (double)s->sum, (int)s->sum_n, (int)s->passes);
             if (!first) elotto_chunk(req, ",", 1);
-            sl = emit_row(sb, sizeof(sb), &s->r, (double)s->key, tail);
+            sl = emit_row(sb, sizeof(sb), &s->r, rank_key(&s->r), tail);
             elotto_chunk_buf(req, sb, sl, sizeof(sb));
             first = false;
         }

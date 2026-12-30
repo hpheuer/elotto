@@ -33,7 +33,7 @@ static float col(const ScoreMeas *m, int ch)
 {
     switch (ch) {
     case SUM_KEY:  return m->key;
-    case SUM_Z:    return m->z_ctr;
+    case SUM_Z:    return m->z;
     case SUM_DISP: return scorelog_v(m->disp);
     case SUM_NSD:  return scorelog_v(m->nsd);
     case SUM_SER:  return scorelog_v(m->ser);

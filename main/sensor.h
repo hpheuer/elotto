@@ -48,9 +48,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define FIX_MIN_50       2
 /* Phase-0 scoring: every number `?passes=` times (g_cfg.scoring_passes),
  * fresh shuffle each pass, keys summed, then the pool is the top by that sum.
- * Not back-to-back. Each pass is centred and scaled on its own
- * (score_build_keys runs per pass), so a sweep at a pass boundary lands on a
- * centring boundary, not inside one.
+ * Not back-to-back. Every window is ranked on its own (rank_window()).
  * ⚠ The scoring dominates the round: 20 passes put a Eurojackpot round near
  * 2,5 h at ?run=5. That is the operator's call. */
 #define SCORE_PASSES_DEFAULT 20
@@ -84,8 +82,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define CAL_BUDGET_DEFAULT_MS 10000      // exposure-sweep CAP, split over 9 rungs
 #define CAL_BUDGET_MAX_MS   120000
 /* Dynamic sweep interval. A sweep runs at a CANDIDATE point — the end
- * of every scoring pass, before the pass, the round boundary: the only places
- * no centring mean straddles — once the interval since the last sweep has run
+ * of every scoring pass, before the pass, the round boundary — once the interval since the last sweep has run
  * out. An ok sweep (every node certified, no exposure moved) doubles the
  * interval up to the max; anything else, and every soft-down trip, puts it
  * back to the min. The session-start sweep always runs. */
@@ -104,11 +101,9 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * between the scoring and the pass — but the BLOCK boundary is still only the
  * round boundary. The second sweep sits between two spans that are already
  * separate blocks (the scoring span and the pass), so it moves no operating
- * point underneath a centring and leaves n untouched.
- *
- * Why: Z' = z_ctr/σ is at most (n-1)/√n with n the block's item count, so a
- * round of one block keeps the column comparable across rounds. R is not
- * bounded by it (leave-one-out). ⚠ The last round is cut short by Abort. */
+ * point inside a block's statistics and leaves n untouched.
+ * ⛔ No ranking runs on a block: R and the columns come from their own window
+ * alone (rank_window()). ⚠ The last round is cut short by Abort. */
 /* Per-run window (one continuous window per item) and the
  * intentional blank after it. Both are session parameters on /start (?run= &
  * ?gap=). Gap defaults to 40 % of the
@@ -130,6 +125,12 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define ONSET_SETTLE_MS        700   // two pairs now: one discarded 
 #define NODE_FLUSH_LIMIT         3   // flush timeouts in a row before a node's camera
                                      // counts as failed (node_flush_result())
+
+/* Sync has no value in a window shorter than this: too few frame pairs, each
+ * split over two time slots, so window_sync()'s null (independent slots) does not
+ * hold — simulated σ 0,55 at 0,2 s, 0,79 at 0,4 s, 0,86 at 0,5 s. The page's
+ * Chance leaves Sync out on the same bar. */
+#define SYNC_MIN_MS            500
 
 #define RUN_S_MIN              0.2
 #define RUN_S_MAX               22
@@ -218,33 +219,24 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
 /* Diagnostic thresholds that appear in more than one place. */
 #define PAIR_FLAG_T            3.0   // |r|·√n above this = nodes not independent
 #define DRIFT_FLAG_T           3.0   // |drift_t| above this = real cross-block drift
-/* ── When the OPEN block joins the ranking ────────────────────────────────
- * Items are ranked on z_ctr, and z_ctr only means anything once each node's own
- * offset has been subtracted. For a closed block that mean comes from ~100
- * items; for the open block it comes from however many it holds so far. Below
- * this count the estimate is worse than useless — with one item per node the
- * mean IS that item and centring zeroes it — so the open block stays out and
- * the tables say so. Above it, the open block is centred live every LIVE_RANK_MS
- * and ranks alongside the closed ones.
- * ⚠ A block-centred value is deflated by √(1−1/n) per node, which at n = 4 items is
- * 13 %. That is real but it is the SAME bargain every closed block already
- * makes, only noisier, and it shrinks as the block fills. */
-#define PASS_OPEN_MIN_N        4    // items in the open block before it is ranked
-/* The open block is re-centred and re-ranked at most this often: one walk costs
- * ~0,5 ms per item of the block, and only the live tables read it. The page
- * polls /extremes every 5 s. The block close always computes everything. */
+/* pass mean/σ and the top list of /status are recomputed at most this often
+ * while a block is open (one walk over results[]); /extremes ranks live. */
 #define LIVE_RANK_MS        5000
-#define LIVE_RANK_US_ITEM    500    // that cost, for the page's round estimate
+/* ── The cameras against the reference of R (ref_check()) ─────────────────
+ * R takes every node value as N(0,1) under chance. A node's session mean or σ
+ * in a channel is reported (Log, /status `ref_bad`) when it is off by more than
+ * the bar AND by more than REF_SE standard errors. It excludes nothing. */
+#define REF_MIN_N            200    // windows before a node is judged
+#define REF_MEAN_MAX        0.10    // |mean| bar, in σ of one window
+#define REF_SD_MAX          0.10    // |σ − 1| bar
+#define REF_SE               5.0
 #define NODE_SOFT_TRIP_K       1.5   // trip if block σ > K × peer-median σ
 /* ── |block mean| REPORTS, it no longer excludes ──────────────────────────
  *
- * Centring (center_block()) removes each node's own block mean, so a constant
- * offset is already gone from every ranked number; excluding the arm buys
- * nothing. An arm over this is still flagged in the block's /loops row and
- * printed, because a big offset is worth seeing. It does not exclude, does not
- * quarantine, and does not block a clear.
- * ⚠ σ remains a trip wire and must: it is invariant to the run length by
- * construction, and centring does NOT fix it. */
+ * An arm over this is flagged in the block's /loops row and printed. It does
+ * not exclude, does not quarantine, and does not block a clear; ref_check()
+ * judges the session mean. σ is the trip wire: it is invariant to the run
+ * length by construction. */
 #define NODE_MEAN_REPORT       1.50  // |block mean z| above this → flagged, not excluded
 #define NODE_SOFT_MIN_N       20     // min runs in the block before soft-exclude
 /* ── Clearing a soft-down: bars RELATIVE to the peers in the same block ────
@@ -277,7 +269,7 @@ _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
  * confirm=1; /status names the ones that ran. */
 #define RANK_W_DEFAULT       1.0
 /* ?lam= λ, 0..1: how much the agreement of the nodes counts against the
- * strength of each node on its own (rank_span()). */
+ * strength of each node on its own (rank_window()). */
 #define RANK_LAM_DEFAULT     0.5
 
 /* Stringify, so the HTML/JS copies of the numbers above are the SAME token the
@@ -303,32 +295,16 @@ typedef enum { PHASE_SCORING, PHASE_MEASURING,
 typedef struct {
     int16_t    index;      // combination id (1-based slot in the enumeration, ≤ 7920)
     int16_t    sync_c;     // Sync in hundredths, RUN_SYNC_NONE = none — see run_sync()
-    /* MAURER of the bits this item was measured from (Mau): per node the
-     * NIST SP 800-22 universal-test z of its window (,mau= on the wire, the
-     * master's own gcp_last_maurer()), centred on that node's mean over the
-     * block, Stouffer over the combined nodes, then divided by the block's own
-     * σ of that combine — unit variance within the block, read against 0.
-     * − = the bits repeated sooner (more compressible) than in the rest of the
-     * block. Enters R through ?kmau=, only its − side, per node.
-     * NaN until the block (scoring: the pass) is centred, or no node reported.
-     * Sits here to fill the padding before z_score. */
+    /* Every column below is of this window alone, Σu/√k over the combined
+     * nodes, u = a node's value as N(0,1) under chance (rank_window()):
+     * read against 0, σ 1. NaN / none = no node reported it.
+     * Mau: the NIST SP 800-22 universal-test z (,mau= on the wire). − = the
+     * bits repeated sooner (more compressible). In R through ?kmau=, only its
+     * − side, per node. */
     float      mau;
     float      z_score;   // RAW combined Stouffer z (Σz_i/√k) — never rewritten
-    /* BLOCK-CENTRED combine: Σ(z_i − m_i,block)/√k over the same nodes that
-     * entered z_score, where m_i,block is node i's own mean over this block.
-     * This is what the ranking and pass mean/σ run on.
-     *
-     * ⚠ It also removes any real effect that is CONSTANT across a whole block,
-     * which is a pre-registration decision, not a detail: what this instrument
-     * can still see is an effect that varies BETWEEN items inside a block.
-     * z_score stays raw and untouched, so the uncentred view survives beside
-     * it. Provisional (= z_score) until the block closes. */
-    float      z_ctr;
-    /* R, the ranking key: rank_span() over the item's block, from the
-     * per-node archives, written by center_block() and final once the block is
-     * closed. The per-node values are gone after compaction, so it cannot be
-     * rebuilt from the row. NaN = not ranked yet, or never. A scoring row
-     * carries its key in ScoreItem instead. */
+    /* R, the ranking key (rank_window()), final with the window. NaN = no
+     * weighted channel has a value: not ranked. */
     float      key;
     uint16_t   block;      // which block this item was measured in (v3)
     /* Which ROUND measured it, 1-based. The pool is re-scored every round, so `index` enumerates a
@@ -340,79 +316,29 @@ typedef struct {
     uint8_t    skip_rank;  // 1 = exclude from pass mean/σ/Top-Bottom (trigger block)
     uint8_t    nums[6];
     uint8_t    euro[2];
-    /* ⛔ `zp_ctr` (the old second LSB channel) was DELETED: it had become a
-     * bit-for-bit alias of z_ctr and its per-node archive a copy of the
-     * per-node z. Nothing was lost.
-     * ⚠ `raw_sigma` in /diag is a DIFFERENT number: the per-mini-run sigma of
-     * one node's stream. */
-    /* DISPERSION of the bits this item was measured from (Disp), built like
-     * Mau: per node the camera's per-mini-run σ over its window (,wsig= on the
-     * wire, the master's own win_sigma), centred on that node's mean over the
-     * block, Stouffer over the combined nodes, then divided by the block's own
-     * σ of that combine — unit variance within the block, read against 0.
-     * + = the cameras' ones came in bursts more on this item than on the rest
-     * of the block, together; − = more evenly. Enters R through ?kdisp=, only
-     * its + side, per node.
-     * NaN until the block (scoring: the pass) is centred, or no node reported. */
+    /* Disp: the camera's per-mini-run σ over its window (,wsig=, the master's
+     * own win_sigma) as disp_u(). + = the ones came in bursts, − = more
+     * evenly. In R through ?kdisp=, only its + side, per node. */
     float      disp;
-    /* NODE AGREEMENT on this item, POOLED over Z, Mau, Ser, Disp and Byt
-     * (node_span_agree()): per channel the contributing nodes' block-centred
-     * values, each standardised by that NODE's own σ over the block; Δn² is
-     * the summed squared spread over all channels ÷ Σ(k_c − 1). Small = the
-     * cameras moved together on this item, large = they contradicted.
-     * The paragraphs below were written for Z and hold per channel.
-     *
-     * Why standardise per node before comparing: the per-node LSB σ is NOT 1
-     * and differs between nodes, so the raw spread of z_i would
-     * mostly measure which nodes happened to contribute. After the division the
-     * null is ≈ 1 for independent nodes whatever their scale.
-     *
-     * The mean the spread is taken around IS the combined z: Σz_i/√k = √k·mean,
-     * so "deviation from the combined R" and "deviation from each other" are
-     * the same number here.
-     *
-     * ⚠ It is a per-BLOCK quantity like z_ctr: provisional (NaN) until the
-     * block has been centred, recomputed by center_block() every time.
-     * ⚠ NaN when fewer than two nodes have a usable block σ — k < 2, or a node
-     * with fewer than 2 runs in the block. It is never 0 for "unknown".
-     * Display only: it does not enter R. */
+    /* Δn, NODE AGREEMENT on this window, pooled over Z, Mau, Ser, Disp and Byt:
+     * the spread of the nodes' u around their mean (rank_window()). ≈ 1 for
+     * independent nodes; small = they moved together, large = they
+     * contradicted. NaN below two nodes, never 0. Not in R. */
     float      node_sd;
-    /* SERIAL ORDER of the bits this item was measured from (Ser), built like
-     * Mau: per node the Stouffer z of its window's lag-1..4 bit agreement
-     * (,ser= on the wire, the master's own gcp_last_serial()), centred on that
-     * node's mean over the block, Stouffer over the combined nodes, then
-     * divided by the block's own σ of that combine — unit variance within the
-     * block, read against 0. + = the cameras' bits repeated more on this item
-     * than on the rest of the block, together. Enters R through ?kser=,
-     * either sign.
-     * NaN until the block (scoring: the pass) is centred, or no node reported.
-     * Stored as ser_m (thousandths, ±32) so the row stays 48 bytes; read and
-     * written through run_ser() / run_ser_set(). */
+    /* Ser: the Stouffer z of the lag-1..4 bit agreement (,ser=). + = the bits
+     * repeated more. In R through ?kser=, either sign. Thousandths, ±32: the
+     * row stays small; read and written through run_ser() / run_ser_set(). */
     int16_t    ser_m;
-    /* BYTE FREQUENCIES of the bits this item was measured from (Byt), built
-     * like Mau: per node the window's χ² of the 256 byte values as z (,byt=
-     * on the wire, the master's own gcp_last_bytechi(); bchi in /camlog),
-     * centred on that node's mean over the block, Stouffer over the combined
-     * nodes, then divided by the block's own σ of that combine — unit
-     * variance, read against 0. + = the cameras' byte values were more
-     * uneven on this item than on the rest of the block, together. Enters R
-     * through ?kbyt=, only its + side, per node. NaN as for Ser; stored as byt_m,
-     * run_byt() / run_byt_set(). */
+    /* Byt: χ² of the 256 byte values as z (,byt=; bchi in /camlog). + = more
+     * uneven. In R through ?kbyt=, only its + side, per node. Stored as Ser. */
     int16_t    byt_m;
-    /* SYNCHRONY of the cameras INSIDE this item's window (Sync): every node
-     * cuts its window into EL_SLOTS time slots counted from the same instant
-     * (`,sl=`, camera_win_slots()); per slot the products of every two
-     * combined nodes' slot z are summed, over all slots, divided by √(number
-     * of products). Then centred on the block's mean and divided by the
-     * block's own σ of it — unit variance, read against 0. + = the cameras'
-     * ones-rate moved together inside the window more on this item than on
-     * the rest of the block. A slot z is against its window's own bias, so
-     * neither Z nor a node offset is in it. Enters R through ?ksync=
-     * with its sign: moving together adds, against each other subtracts. A scoring row is built the
-     * same way over its pass. NaN until the block (scoring: the pass) is
-     * centred, and when fewer than two nodes sent slots.
-     * Stored as sync_c above (hundredths, ±327) so the row stays 48 bytes;
-     * read and written through run_sync() / run_sync_set(). */
+    /* Sync (sync_c above, hundredths, ±327): the cameras' synchrony INSIDE the
+     * window. Every node cuts its window into EL_SLOTS time slots counted from
+     * the same instant (`,sl=`, camera_win_slots()); per slot the products of
+     * every two combined nodes' slot z, summed over the slots, as a N(0,1) z
+     * (window_sync()). + = the ones-rates moved together. A slot z is against
+     * its window's own bias, so neither Z nor a node offset is in it. In R
+     * through ?ksync= with its sign. None below two nodes with slots. */
 } RunResult;
 
 #define RUN_SYNC_NONE INT16_MIN
@@ -427,8 +353,7 @@ static inline void run_sync_set(RunResult *r, double v)
     if (v < -327.0) v = -327.0;
     r->sync_c = (int16_t)(v * 100.0 + (v < 0 ? -0.5 : 0.5));
 }
-/* Ser and Byt in thousandths. A value standardised inside its block is at
- * most (n−1)/√n < 20 for the longest block, so ±32 never clips. */
+/* Ser and Byt in thousandths, clipped at ±32 (display; R takes the raw value). */
 #define RUN_COL_NONE INT16_MIN
 static inline float run_col_get(int16_t m)
 {
@@ -445,7 +370,7 @@ static inline float run_ser(const RunResult *r) { return run_col_get(r->ser_m); 
 static inline float run_byt(const RunResult *r) { return run_col_get(r->byt_m); }
 static inline void  run_ser_set(RunResult *r, double v) { r->ser_m = run_col_put(v); }
 static inline void  run_byt_set(RunResult *r, double v) { r->byt_m = run_col_put(v); }
-_Static_assert(sizeof(RunResult) == 48, "results[] row is the internal-RAM budget");
+_Static_assert(sizeof(RunResult) == 44, "results[] row is the internal-RAM budget");
 
 // Nodes in the array, master included as index 0.
 // 10 nodes → C(10,2) = 45 pairwise correlations.
@@ -525,8 +450,7 @@ typedef struct {
      * soft_mask  bit i = node i was soft-down at the close of THIS block
      * trip_mask  bit i = node i tripped IN this block (σ over the bar)
      * mean_mask  bit i = |mean| over NODE_MEAN_REPORT — a flag, never an
-     *            exclusion; the offsets it marks are the ones the exposure
-     *            ladder makes and centring removes
+     *            exclusion
      * clear_sig  the peer-referenced σ bar this block was judged against; it
      *            MOVES per block, so a clean/not-clean call cannot be rechecked
      *            without it

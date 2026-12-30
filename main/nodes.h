@@ -35,6 +35,11 @@ typedef struct {
     double   sigma;         // per-run σ over the session (ideal 1.0)
     double   z_mean;        // online mean of this node's raw per-run z
     uint32_t z_n;           // runs behind z_mean (for SE = 1/√n)
+    /* Session mean and σ of this node's values as R takes them, per channel
+     * (Z, Mau, Ser, Disp, Byt): 0 and 1 under chance. ref_check(). */
+    float    ref_mean[5], ref_sd[5];
+    uint32_t ref_n;         // windows behind them
+    uint8_t  ref_bad;       // bit c = channel c is off the reference (REF_*)
     uint32_t lost;          // runs this node failed to answer in time
     uint8_t  soft_down;     // 1 = excluded from combine after a block σ excursion
                             // (quality collapse, not a hard camera stall). Cleared
@@ -80,6 +85,7 @@ typedef struct {
      * per-item jump meaningful.
      * ⚠ NAN = the node did not report one, NOT a quiet window. */
     float    cam_wsig_now;
+    int      cam_wsig_n_now;    // mini-runs behind it, ,mn=; 0 = not reported
     /* The same window's Maurer universal-test z, ,mau= on the 'Z' reply.
      * NAN = not reported. */
     float    cam_mau_now;

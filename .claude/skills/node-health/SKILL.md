@@ -19,8 +19,8 @@ round of `?maxruns=` 10..19 can never trip, so a loud camera stays in the combin
 peer-referenced bar (`clear_sig`, published per block in `/loops`). It never reboots
 anything. The sweeps that follow the block close (the round boundary, then the one before that
 round's pass) are what recalibrate it — soft-down itself does not call the ladder.
-- **σ is the only trip criterion.** |mean| is a flag (`mflag` in `/loops`), never an exclusion —
-  centring removes a constant block offset, and the offsets come from the exposure rung.
+- **σ is the only trip criterion.** |mean| is a flag (`mflag` in `/loops`), never an exclusion.
+  The session mean and σ per channel against 0 and 1 are `ref_check()`: skill `ranking-channels`.
   ⚠ Replay a threshold change against `/loops` before believing it.
 - `NODE_SOFT_MIN_COMBINE` is **1** — a solo combine is possible; `k` is kept per item.
 - **Quarantine**: a block a tripping node could have contaminated is excluded from ranking

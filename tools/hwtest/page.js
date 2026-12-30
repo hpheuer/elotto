@@ -132,7 +132,7 @@ async function test() {
   check('result tables filled', await until(async () => (await tables()).some(n => n >= 10)), await tables());
   const text = await tab.run('document.body.innerText');
   check('no NaN, undefined or template text', !/\bNaN\b|undefined|\{\{/.test(text));
-  // R > 3 with ten cameras, all weights 1, lambda 0.5: 0.77 % by rank_span() on N(0,1) values
+  // R > 3 with ten cameras, all weights 1, lambda 0.5: 0.77 % by rank_window() on N(0,1) values
   const p3 = await tab.run('chance(3,10,{a:.5,b:1,e:1,g:1,h:1,y:1,z:1},100)');
   check('chance of R > 3', p3 > 0.65 && p3 < 0.9, p3);
   await sleep(1200);                         // the page allows one sort per second

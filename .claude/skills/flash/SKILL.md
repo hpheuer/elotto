@@ -49,6 +49,11 @@ webserver answers, so a failed transfer cannot strand it. `POST /update?slot=0|1
 `POST /boot?slot=N` selects the next boot slot and clears the fail counter — that is how a node is
 put back on a known-good image without USB.
 
+- ⚠ **The master sometimes hangs at the very start of a restart** (seen in 2 of 14 restarts, whatever the image); the
+  bootloader watchdog restarts it after 9 s, `reset_reason` `WDT`. On the first boot of a new image that
+  is a rollback: `fw_sha` stays the old one — flash the same image again.
+- ⚠ Three boots without 30 s of uptime put a node into the factory updater (`role` `factory`); back with
+  `POST /boot?slot=N`. Wait 30 s between restarts.
 - ⚠ **A node that pings but refuses port 80 is not dead** — check `/otainfo` before USB.
   ⚠ An *immediate* close on every endpoint (connect succeeds, no response) is socket-table
   eviction, not a crash. To prove the array is still measuring, watch a slave's `/camlog`

@@ -31,7 +31,8 @@ GETS = ['/status', '/loops', '/loops?ev=1', '/focus', '/calibrate', '/camlog', '
         '/extremes?meas=1', '/extremes?meas=1&from=0']
 BAD_GETS = ['/extremes?sort=nix', '/extremes?meas=1&from=x', '/extremes?meas=1&from=0&sort=z', '/extremes?n=0', '/extremes?dir=x', '/nix']
 BAD_STARTS = ['loops=3', 'runs=1', 'rank=1', 'calint=5', 'nix=3', '=x', 'mode=2', 'mode=', 'run=0.1',
-              'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=0.5', 'lam=1.1', 'kz=2', 'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&ksync=0', 'fix=9',
+              'run=nan', 'srun=23', 'gap=11', 'gappct=101', 'gap=1&gappct=5', 'kdn=0.5', 'lam=1.1', 'kz=2', 'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&ksync=0',
+              'kz=0&kmau=0&kser=0&kdisp=0&kbyt=0&run=0.4', 'fix=9',
               'fix=2&mode=1', 'fix=6', 'fix=3&maxruns=0', 'maxruns=9', 'maxruns=1001', 'passes=0',
               'passes=256', 'confirm=2', 'cal=120001', 'unlimited=0', 'fakepool=x', 'run=' + '1' * 32,
               'run=1%00', 'nix=' + 'a' * 260]
@@ -143,22 +144,29 @@ def check_results(tag, d):
         check(tag + ': R has mean 0 and sigma 1', abs(m) < .1 + 4 / math.sqrt(len(keys)) and .75 < s < 1.35,
               'mean %+.3f sigma %.3f max %.2f' % (m, s, max(keys)))
 
-    z = [r['z_ctr'] for r in ranked]
+    has = [r['sync'] is not None for r in ranked]
+    check(tag + ': Sync only in windows long enough', all(has) if d['run_s'] >= .5 else not any(has), sum(has))
+
+    z = [r['z'] for r in ranked]
     check(tag + ': pass mean and sigma', abs(statistics.fmean(z) - d['pass_mean']) < 1e-3
           and abs(statistics.stdev(z) - d['pass_sigma']) < 1e-3 and d['pass_n_valid'] == len(z),
           (d['pass_mean'], d['pass_sigma'], len(z)))
 
     wrong = []
     for col in COLUMNS:
-        field = 'z_ctr' if col == 'z' else col
-        values = sorted(r[field] for r in ranked if r[field] is not None)
+        values = sorted(r[col] for r in ranked if r[col] is not None)
         for direction, want in (('low', values[:10]), ('high', values[::-1][:10])):
             x = get('/extremes?sort=%s&dir=%s' % (col, direction))
-            if [r[field] for r in x['extremes']] != want or x['held'] != len(values):
+            if [r[col] for r in x['extremes']] != want or x['held'] != len(values):
                 wrong.append((col, direction))
     check(tag + ': Top-10 in every column, both directions', not wrong, wrong)
     best = [r['key'] for r in get('/extremes?n=1000')['extremes']]
     check(tag + ': Save gets the largest R', best == sorted((r['key'] for r in ranked), reverse=True)[:1000])
+
+    # R takes every camera value as mean 0 and sigma 1 under chance
+    off = {n['ip']: n['ref'] for n in d['nodes'] if n['ref_bad']}
+    check(tag + ': every camera fits the reference of R', d['nodes'] and not off
+          and all(n['ref_n'] for n in d['nodes']), off)
 
     jumps = get('/extremes?jumps=1')['jumps']
     size = [abs(j['jump']) for j in jumps]
@@ -195,10 +203,9 @@ def check_pool(rows):
           and top == sorted((r['key'] for r in meas), reverse=True)[:100], (len(meas), x['total']))
     wrong = []
     for col in COLUMNS:
-        field = 'z_ctr' if col == 'z' else col
-        values = sorted(r[field] for r in meas if r[field] is not None)
+        values = sorted(r[col] for r in meas if r[col] is not None)
         for direction, want in (('low', values[:10]), ('high', values[::-1][:10])):
-            if [r[field] for r in get('/extremes?meas=1&n=10&sort=%s&dir=%s' % (col, direction))['rows']] != want:
+            if [r[col] for r in get('/extremes?meas=1&n=10&sort=%s&dir=%s' % (col, direction))['rows']] != want:
                 wrong.append((col, direction))
     check('euro: scoring measurements in every column, both directions', not wrong, wrong)
     add = {}

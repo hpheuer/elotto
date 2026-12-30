@@ -742,11 +742,11 @@ void slave_abort(void)
 /* Parse one node's reply into s_link[k].z. Returns false if the node did not
  * contribute a usable value this run.
  *
- *   "Z:<float>[,wsig=][,mau=][,ser=][,byt=]"  the run completed on camera bits
+ *   "Z:<float>[,wsig=][,mn=][,mau=][,ser=][,byt=]"  the run completed on camera bits
  *   "E:<reason>" the camera stopped delivering — the node is faulted and
  *                rebooted, not silently omitted
  *
- * ⚠ Trailing fields optional and TAGGED: Z:<z>[,wsig=][,mau=][,ser=][,byt=]. */
+ * ⚠ Trailing fields optional and TAGGED: Z:<z>[,wsig=][,mn=][,mau=][,ser=][,byt=]. */
 bool node_slots(int k, float *out)
 {
     bool z = k >= 0 && k < s_nslaves && s_link[k].replied && s_link[k].reply[0] == 'Z';
@@ -794,6 +794,13 @@ bool node_take_z(int k, double *out_z)
     if (wsg) {
         double v = atof(wsg + 6);
         if (isfinite(v) && v > 0.0) g_net.nodes[k + 1].cam_wsig_now = (float)v;
+    }
+    /* ,mn= — the 3200-bit mini-runs behind that sigma (Disp scales by it). */
+    g_net.nodes[k + 1].cam_wsig_n_now = 0;
+    const char *mns = strstr(resp, ",mn=");
+    if (mns) {
+        long v = strtol(mns + 4, NULL, 10);
+        if (v > 0 && v < 10000000) g_net.nodes[k + 1].cam_wsig_n_now = (int)v;
     }
     /*,mau= — the node's Maurer universal-test z of this window.
      * Same handling as wsig: on the node, NAN when absent. */

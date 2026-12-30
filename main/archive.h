@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "sensor.h"
+#include "stats.h"
 
 /* One camera-sigma JUMP: a single measurement on a single node, where that
  * node's window sigma moved furthest from what the same node measured on the
@@ -80,15 +81,9 @@ typedef struct {
     /* Master uptime when the jump was noted (ms). No RTC: the UI does
      * wall = now − (uptime_ms − t_ms). */
     int64_t  t_ms;
-    /* The measurement's own values, NaN until known. A pass item takes them
-     * from results[slot] (refreshed on every read, frozen when compaction
-     * moves the rows); a scoring run from its ScoreItem when its pass closes.
-     * slot = results[] row at the note, WSIG_NO_SLOT for a scoring run or a
-     * frozen row. */
-    uint16_t slot;
-    uint8_t  k;          // nodes in the combine, 0 = not known yet
-    float    z_raw;      // z_score
-    float    z_ctr;      // Z
+    /* The measurement's own values, as its row. */
+    uint8_t  k;          // nodes in the combine
+    float    z;          // Z
     float    disp;       // Disp
     float    nsd;        // Δn
     float    ser;        // Ser
@@ -96,7 +91,6 @@ typedef struct {
     float    mau;        // Mau
     float    key;        // R
 } WsigEvent;
-#define WSIG_NO_SLOT 0xffffu
 
 #define WSIG_TOP_N 10      /* /status and the card */
 #define WSIG_KEEP_N 100    /* the whole board, PSRAM (~7 KB): /extremes?jumps=1, Save */
@@ -130,19 +124,12 @@ typedef struct {
      * ⚠ They are PUBLISHED, not enforced. The software draws no
      * verdict from them and excludes nothing on them — exclusion is soft-down
      * and block quarantine, and neither reads this block. */
-    double           pass_mean;           // mean of valid rank_z() (z_ctr) so far
-    double           pass_sigma;          // sample σ (df = n−1) of valid z_ctr
+    double           pass_mean;           // mean of the valid combined z so far
+    double           pass_sigma;          // sample σ (df = n−1) of the same
     double           pass_chi2;           // Σ z² over valid items (≈ χ²(n) under H₀)
     double           pass_stouffer;       // mean · √n — test of a common offset
-    int              pass_n_valid;        // ranked items in CLOSED blocks — the set
-                                          // every pass statistic is computed over
-    /* Ranked items whose block is still OPEN. Measured and archived, but not yet
-     * assessable: z_ctr holds the provisional RAW value until close_block()
-     * centres it, so these carry the per-node offsets and belong in no
-     * statistic. They join pass_n_valid at the next block close. ⚠ Published so
-     * "measured" and "assessed" can be told apart — they differ by up to one
-     * block, and a reader who assumes they are the same will misread n. */
-    int              pass_n_open;
+    int              pass_n_valid;        // ranked items — the set every pass
+                                          // statistic is computed over
     int              pass_n_void;         // incomplete combines (k=0), archived only
     int              pass_n_excl;         // k>0 but skip_rank (trigger-block quarantine)
     /* The camera-sigma jump board. Biggest |jump| first, session-wide.
@@ -182,13 +169,14 @@ extern ArchiveStatus g_arch;
 typedef struct {
     double  z;
     double  znode[MAX_NODES];
-    double  mau[MAX_NODES];             /* window Maurer z, raw (Mau) */
-    double  ser[MAX_NODES];             /* window serial z, raw (Ser) */
-    double  byt[MAX_NODES];             /* window byte-frequency z, raw (Byt) */
-    bool    have[MAX_NODES], havemau[MAX_NODES], haveser[MAX_NODES], havebyt[MAX_NODES];
+    bool    have[MAX_NODES];
+    /* Every node's values as N(0,1) under chance, NaN = none: Z, Mau, Ser,
+     * Disp (disp_u()), Byt — what rank_window() takes. */
+    float   u[AGREE_COLS][MAX_NODES];
+    float   wsig[MAX_NODES];            /* window σ (jump board); NaN = none */
     node_mask_t mask;
     int     k;
-    double  sync;                       /* window synchrony, raw (Sync); NaN = none */
+    double  sync;                       /* window synchrony (Sync); NaN = none */
 } WindowMeas;
 
 /* Per-node running sums (sensor.c s_nacc). */
@@ -207,10 +195,10 @@ typedef struct {
  * poll. Idempotent. */
 void results_archive_init(void);
 
-/* R of one row, the ranking key (rank_span()); NaN = not ranked yet, or never. */
+/* R of one row, the ranking key (rank_window()); NaN = not ranked. */
 double rank_key(const RunResult *r);
 
-/* The up-to `max` ranked & centred rows best on column `ch` (a ScoreSum) in
+/* The up-to `max` ranked rows best on column `ch` (a ScoreSum) in
  * direction `low`, best first, copied into out[0..return) under the archive
  * lock. ch < 0 = largest R (the compaction rule, Save).
  * *held, if given, receives how many rows carried a value in that column;
@@ -220,29 +208,23 @@ int results_extremes(RunResult *out, int max, int ch, bool low, int *held,
 
 /* Every ranked pass item of a finished session, row by row (Save's full
  * table): the index space is the full table's rows, then those still in
- * results[]. results_full_rows() copies the ranked, centred items of slots
+ * results[]. results_full_rows() copies the ranked items of slots
  * [from, to) and the quarantined ones (skip_rank set), at most `max`, with
  * their R (rank_key()) under one lock;
  * *next is the slot to go on from. Returns the rows copied. */
 int results_full_span(void);
 int results_full_rows(int from, int to, RunResult *out, double *key, int max, int *next);
-/* The camera-jump board, biggest |jump| first, up to `max` rows. Pass items
- * still in results[] are refreshed from their row first, so an open block
- * shows its provisional values. Takes the archive lock. */
+/* The camera-jump board, biggest |jump| first, up to `max` rows. Takes the
+ * archive lock. */
 int wsig_board_copy(WsigEvent *out, int max);
-void wsig_board_refresh_top(void);
 
 /* ── The measuring side (elotto_task) ── */
 void        archive_session_begin(void);
 void        archive_full_begin(void);
-const char *archive_missing(void);
-void        archive_store(int slot, const WindowMeas *w, const float wsig[MAX_NODES]);
-node_mask_t archive_center_open(int block_idx, const NodeAcc *acc);
-node_mask_t archive_close_block(int block_idx, const NodeAcc *acc);
+void        archive_store(int slot, const WindowMeas *w);
 void        recompute_pass_ranks(void);
 bool        pass_compact(void);
 void        quarantine_block(int block_idx);
 void        trip_record(int block_idx, int node, double mean, double sigma);
 void        wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
                       uint8_t spass, uint8_t spos);
-void        wsig_fill_scoring(bool euro_pool, uint8_t spass);

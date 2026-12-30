@@ -47,13 +47,12 @@ API default) are in the root `CLAUDE.md` under **UI**.
   mid-pass `Round` is one more.
 - **Chance** (both rankings on R, last column of Save's CSVs): how many of all measurements reach
   at least this R when the cameras are independent. Simulated in the page (`chance()`), its formula is a
-  copy of `rank_q_null()`/`rank_span()`: ⚠ change both together. Sync counts as N(0,1); at 0,5 s windows
+  copy of `rank_q_null()`/`rank_window()`: ⚠ change both together. Sync counts as N(0,1); at 0,5 s windows
   its right tail is fatter, 0,4 % over 3σ instead of 0,13 %.
 - **Camera-sigma jump board**: the largest changes in a node's own camera noise from its previous
   measurement to this one, session-wide (`WSIG_KEEP_N` 100 rows, PSRAM; `/status` `wsig` carries
   the first ten). Only a node that was in that item's combine enters it; every node's jump still
-  feeds `wsig_sd`. A row's measurement values are provisional until its block is centred; a scoring
-  run's are empty until that pass closes.
+  feeds `wsig_sd`.
   The card's headers sort: ×σ ▾ is the board's own order (`/status`), any other order takes its ten from
   the 100 rows held. ⚠ So "smallest jump" is the smallest of the 100 largest.
   ⚠ One row per NODE: two nodes on the same item is a shared cause, one node alone is that camera.
@@ -72,8 +71,8 @@ API default) are in the root `CLAUDE.md` under **UI**.
   ⚠ The block number shown is 1-based like `/loops`; `results[].block` is 0-based.
 - The **Runs per round** field previews pool size and round length from the rate model in
   `sensor.h`: `cycle_ms ≈ 224·segments/rate + CYCLE_FIXED_MS + gap_ms`; the page takes
-  `CYCLE_FIXED_MS` and the rate from the header at build time and adds the live re-ranking of the pass
-  (`LIVE_RANK_US_ITEM`); a value outside `UNLIM_RUNS_MIN`..`UNLIM_RUNS_MAX` is previewed at the limit. The live ETA uses
+  `CYCLE_FIXED_MS` and the rate from the header at build time;
+  a value outside `UNLIM_RUNS_MIN`..`UNLIM_RUNS_MAX` is previewed at the limit. The live ETA uses
   measured pace. ⚠ It prints the length **split into scoring and pass** and warns about nothing
    — the field moves only the pass, which at 20 scoring passes is under 1 % of a Eurojackpot
   round.

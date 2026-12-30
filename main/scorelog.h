@@ -9,7 +9,7 @@
 #define SCORELOG_NONE INT16_MIN
 typedef struct {
     float    key;                              /* R of this measurement, NaN = none */
-    float    z_ctr;
+    float    z;
     int16_t  disp, nsd, ser, mau, byt, sync;   /* hundredths, SCORELOG_NONE = none */
     uint16_t round, pass;
     uint8_t  num, euro, k;                     /* the number, 1 = bonus number, nodes */

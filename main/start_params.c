@@ -291,7 +291,7 @@ static const StartKey start_keys[] = {
       "kser=, kdisp=, kbyt= and ksync= (each 0..1, 0 = that channel off)", NULL },
     { "baseline",
       "baseline= no longer exists -- the baseline phase was deleted; "
-      "block centring is the drift reference", NULL },
+      "R is taken against chance itself", NULL },
     { "calint",
       "calint= no longer exists -- sweeps run on the dynamic interval "
       "(15 min to 2 h) at the end of a scoring pass, before the pass "
@@ -467,6 +467,12 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
      * ?gap= present → both phases; ?gappct= → that percent of each
      * phase's own window; neither → GAP_AUTO_PCT of it. */
     if (r->srun_ms < 0) r->srun_ms = r->run_ms;
+    /* Sync alone in a window that has none: no R, no pool. */
+    if (!(r->k_z > 0.0 || r->k_mau > 0.0 || r->k_ser > 0.0 || r->k_disp > 0.0 ||
+          r->k_byt > 0.0) &&
+        (r->srun_ms < SYNC_MIN_MS || (r->runs_cap != 0 && r->run_ms < SYNC_MIN_MS)))
+        return start_refuse(&e, "Sync is the only channel with a weight and has no value "
+                                "in a window under " EL_STR(SYNC_MIN_MS) " ms");
     r->sgap_ms = r->gap_ms;
     if (r->gap_ms < 0) {
         int pct = r->gap_pct >= 0 ? r->gap_pct : GAP_AUTO_PCT;

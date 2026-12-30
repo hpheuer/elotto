@@ -77,26 +77,22 @@
 break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 255, default 20;
 0 = continuous, only with `?maxruns=0`), each pass one
 `?srun=` window per number in a fresh Fisher–Yates order (never the same number back-to-back).
-After each pass the number's ΣR is updated (skill `ranking-channels`); **the pool is the
+After each window the number's ΣR is updated (skill `ranking-channels`); **the pool is the
 numbers with the largest ΣR** when the whole scoring ends — in Eurojackpot both pools at once.
 ⛔ No other pool criterion, no direction: R alone ranks the pool, the compaction and the pass.
-⚠ The pick compares the sum **per pass that added to it** — Σ/√n (`score_rank_val()`) — so a
+⚠ The pick compares the sum **per measurement that added to it** — Σ/√n (`score_rank_val()`) — so a
 number that lacks a pass is neither favoured nor penalised; with the same n everywhere that is the
 order of the sums. The cell, the scoring table's sort and Save keep the bare sum. The scoring table
 (`GET /extremes?score=1`, `RunResult` rows in their own buffer, never in `results[]`) is display
-only — the pool is picked from the sum in `elotto_task()`. Until a pass has closed a
-number's Σ is a dash and the rows stand in number order; the table runs at least 10 rows and down
-to the last pool member. **The scoring key is the pass key** — `rank_span()` over the pass.
+only — the pool is picked from the sum in `elotto_task()`. Until it is
+measured a number's Σ is a dash; the table runs at least 10 rows and down
+to the last pool member. **The scoring key is the pass key** — `rank_window()` on that window alone.
 **Every single scoring measurement** is also ranked on its own R in `scorelog.c` (`SCORELOG_MAX` 150000, 28 B, PSRAM;
 full = the smallest R makes room): `GET /extremes?meas=1[&n=1..100][&sort=&dir=]` (the best 100 per column and direction are kept while measuring, out of every measurement, no scan), all of them with `&from=` once the session is over.
-⚠ Scoring has no `/loops` block; the scoring span **is** the block. Per-node centre over the
-numbers each camera actually answered, then
-the same product as the pass. σ is that span's own. Uncentred LSB ranks nodes.
-`score_build_keys()` centres the span and publishes its σ; it does not build the key.
+⚠ Scoring has no `/loops` block. `score_sig_z` is the σ of the combined z over the last closed pass, a health figure.
 ΣR of every number (main and euro each their own record) is kept for every scoring
 of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRAM,
-`GET /extremes?sums=1`. A scoring aborted before any pass closed stores nothing; one aborted
-after closed passes stores those passes. Abort does not clear it. Save writes it.
+`GET /extremes?sums=1`. An aborted scoring stores what it measured, the open pass included. Abort does not clear it. Save writes it.
 ⛔ Never repeat a target in place, in any form.
 
 **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
@@ -134,9 +130,5 @@ stop survives as backstop for a compaction that cannot allocate.
   at the ROUND BOUNDARY and before RUNNING, not at the scoring pass — deliberate (stale numbers
   would stand through the insertion and the opening sweep).
 - **Sweeps and blocks.** Sweeps happen only at candidate points, never inside the
-  pass block, so the sweep interval can be overrun by at most one pass. Every candidate sits on a centring
-  boundary: every scoring PASS is its own centring span (`score_build_keys()` runs per pass), and
-  the pass block is its own. No operating point ever moves underneath a mean being subtracted.
-  ⚠ **The block length is `?maxruns=`**, so every round holds the same item count and the Z column
-  compares. That part is at most `(n−1)/√n` in the block's n; the factors are not.
+  pass block, so the sweep interval can be overrun by at most one pass. ⚠ **The block length is `?maxruns=`**, so every round holds the same item count.
   (With `?maxruns=0` there is no pass and therefore no block at all.)

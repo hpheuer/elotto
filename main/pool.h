@@ -5,27 +5,18 @@
 #include "sensor.h"
 
 /* One number of the scoring, in the pass's own row type: `r` is filled
- * exactly as a results[] row would be — index = the number, the number in
- * nums[0] (euro[0] for a bonus number), round, k, have_mask, z_score (raw),
- * z_ctr (provisional raw until the pass closes, then centred on the
- * pass span, like an item on its block), node_sd (Δn), ser (Ser), mau (Mau). What a
- * results[] row gets from its block instead is carried beside it: `key` (R
- * over this pass, rank_span()) and `sum`, the running ΣR the pool is picked on.
- * Holds the LATEST measurement of that number. `r.block` is unused.
- * ⚠ key is NaN while the pass holding the latest measurement is still open.
+ * exactly as a results[] row — index = the number, the number in nums[0]
+ * (euro[0] for a bonus number) — and holds the LATEST measurement of that
+ * number. `r.block` is unused. `sum` is the running ΣR the pool is picked on.
  * ⛔ Display only, and never in results[]: a scoring run is not an item and
  * must not reach pass statistics, blocks, the pairwise matrix or compaction.
- * The pool is picked from score_and_build_pool()'s own `acc`. Written by the
- * sensor task, read unlocked by the HTTP task: a torn row shows mixed values
- * for one poll, nothing else. */
+ * The pool is picked from ScoreAcc. Written by the sensor task, read unlocked
+ * by the HTTP task: a torn row shows mixed values for one poll, nothing else. */
 typedef struct {
     RunResult r;
-    float     key;       // R of this pass, NaN while open
-    /* ΣR over the closed passes; the pool is picked on sum/√sum_n.
-     * sum_n = passes that added to it. */
-    float     sum;
-    uint16_t  sum_n;
-    uint16_t  passes;    // closed passes of this number
+    float     sum;       // ΣR; the pool is picked on sum/√sum_n
+    uint16_t  sum_n;     // measurements that added to it
+    uint16_t  passes;    // measurements of this number
 } ScoreItem;
 
 #define SCORE_ROWS_MAX 62   // 50 main + 12 bonus (Eurojackpot)
@@ -40,7 +31,7 @@ typedef struct {
     uint16_t round;
     uint8_t  euro;                       /* 0 = main, 1 = euro */
     uint8_t  nnum;                       /* 50, 49 or 12 */
-    uint16_t passes;                     /* closed passes in the sum; less if aborted.
+    uint16_t passes;                     /* closed passes; an aborted one is in sum/cnt only.
                                           * Continuous scoring: the session's, past 255 */
     float    sum[51];
     uint16_t cnt[51];                    /* continuous scoring runs past 255 */
@@ -50,7 +41,7 @@ typedef struct {
 typedef struct {
     /* The scoring table (see ScoreItem): one row per number of this round's
      * scoring, cleared at every round start. score_sig_z is the
-     * last closed scoring pass's own σ (the span σ its keys divide by),
+     * last closed scoring pass's own σ of the combined z (≈ 1 under chance),
      * score_span_n the numbers in that pass — the scoring's health line. */
     ScoreItem       *score_rows;          // SCORE_ROWS_MAX, PSRAM (internal RAM is the
                                           // ring's); NULL = allocation failed
@@ -87,14 +78,14 @@ extern PoolStatus g_pool;
 
 /* ── The pool's sum: ΣR ──────────────────────────────────────────────
  * One accumulator per pool (0 = main numbers, 1 = bonus numbers) over the
- * closed passes of this round's scoring. Every measurement is ranked on its
- * own (R of its pass, rank_span()); a number's value is ΣR/√n over its n
+ * measurements of this round's scoring. Every measurement is ranked on its
+ * own (rank_window()); a number's value is ΣR/√n over its n
  * measurements, and the pool is the numbers with the largest. R is signed
  * with mean 0 for noise, so ordinary passes do not pile up. Independent of
  * the display rows, which may fail to allocate. */
 typedef struct {
     double   sum[51];        /* ΣR */
-    uint32_t n[51];          /* passes that added an R. Never saturates:
+    uint32_t n[51];          /* measurements with an R. Never saturates:
                               * score_rank_val() divides by it. */
     int    max_val, pool_size;
     bool   active;
@@ -116,10 +107,7 @@ void      pool_publish(int round, const uint8_t *pm, int nm,
 void      score_health_reset(void);         /* score_sig_z / score_span_n */
 ScoreAcc *score_acc(int ix);
 void      score_acc_begin(int ix, int max_val, int pool_size);
-void      score_build_keys(const float zn[][MAX_NODES],
-                           const node_mask_t *mask,
-                           const bool *scored, int max_val,
-                           double *zc_out);
+void      score_health_pass(int n, double sum, double sumsq);  /* a pass closed: its z */
 void      score_publish_live(int ix);
 bool      score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix);
 void      fake_pick_pool(int max_val, int n, uint8_t *pool, float *out_z);
@@ -130,7 +118,7 @@ void      pool_log(const uint8_t *pm, int nm, const uint8_t *pe, int ne,
 void       score_rows_begin(int main_max, bool euro);
 ScoreItem *score_row(bool euro_pool, int k);
 
-/* Files the sums of `passes` closed passes; accumulate = one growing snap per pool. */
+/* Files the sums, `passes` of them closed (nothing measured = nothing filed); accumulate = one growing snap per pool. */
 void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate);
 /* Scoring-sum archive (ScoreSnap). Written by the sensor task, read by HTTP.
  * count is the number of snaps published; a snap is visible only after it is

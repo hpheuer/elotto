@@ -56,7 +56,7 @@ Modes: Eurojackpot (5 of 50 + 2 of 12, 7920 combinations) and 6 of 49 (5005).
 the best as fit `?maxruns=` (default 100), measures that space once in a Fisher–Yates order,
 then scores again. Ends on **Abort**, after `SESSION_MAX_MS` 72 h of session time (pauses
 excluded), or when the full table is full — the last two end as `done` with the reason in
-`/status` `fault` and in the Log, the open block centred like an abort. Inside a round each combination is measured exactly once;
+`/status` `fault` and in the Log. Inside a round each combination is measured exactly once;
 across rounds a combination can recur — identity is **(round, index)**.
 
 - **No loops, no Runs cap, no ranking modes.** `/start` is a **whitelist** (unknown key → **400**,
@@ -68,11 +68,10 @@ across rounds a combination can recur — identity is **(round, index)**.
   prefix is always complete: aborts need no compaction. ⚠ RAM only — a master reboot or the
   next session start ends it; Save (see UI) writes it out while it is still in RAM.
 - **Blocks are the statistics unit, and ONE BLOCK IS ONE ROUND**. The round boundary is the
-  only block boundary: the pass parks there → `/loops` row, drift point, pairwise close, block
-  centring, then a sweep candidate before the next round scores (when a sweep runs: **Camera
+  only block boundary: the pass parks there → `/loops` row, drift point, pairwise close,
+  then a sweep candidate before the next round scores (when a sweep runs: **Camera
   calibration**). `?calint=` answers **400**.
-  ⚠ **A sweep is not a block boundary**, and no operating point ever moves underneath a mean being
-  subtracted (`main/CLAUDE.md` **Rounds**).
+  ⚠ **A sweep is not a block boundary** (`main/CLAUDE.md` **Rounds**).
 - Pause stops the clock; Abort publishes the measured prefix.
 
 ### Phases and rounds
@@ -94,39 +93,26 @@ How each works in full — the pool pick, ΣR records, pool sizing, compaction, 
 ---
 
 ## The ranking channels
-One ranking key, `rank_span()` in `stats.c`, for the pass block and for every scoring pass:
+One ranking key, `rank_window()` in `stats.c`, for an item of the pass and a scoring window alike:
 
 R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
 
-u = one node's value of that channel against its own OTHER values of the span (leave-one-out), sums over the
-combined nodes. w = `?kz=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1, default 1, not all 0; λ = `?lam=`
+u = one node's value of that channel as N(0,1) under chance, sums over the combined nodes. w = `?kz=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1, default 1, not all 0; λ = `?lam=`
 0..1, default 0,5. Sync enters as its own z. A missing channel leaves both sums. Definitions, worked examples,
 the scoring sum, wire tags: skill `ranking-channels` — read it before touching the key, a column or a scale, or
 interpreting a table.
 
-⛔ **Every measurement is ranked on its own**, against every other one of the session: combinations in the pass
-tables, scoring windows in a ranking of their own (`scorelog.c`). They never mix.
+⛔ **R and every column come from the measurement's own window alone** (user decision): no block, round, pass or other
+measurement enters, the reference is chance itself (mean 0, σ 1). They are final when the window ends. Combinations
+rank in the pass tables, scoring windows in a ranking of their own (`scorelog.c`); they never mix.
+⚠ **The reference holds only for a camera that reads 0 and 1 in the dark.** A constant offset ranks that camera's windows,
+not items. `ref_check()` compares every node's session mean and σ per channel with 0 and 1: Log line, `/status` `ref_bad`,
+the node table's `reference` column. An IMX219 fits; an OV5647's LSB bias does not.
 ⛔ **R grows with the strength of the deviation AND with how many nodes share it.** Mau counts only −, Disp and Byt
 only + (per node); Z and Ser either sign.
 ⛔ **Nothing truncates an extreme item, and nothing is clamped to 0** — R is signed, 0 is ordinary.
-⚠ R is computed from the per-node archives at block close and stored in the row; it cannot be rebuilt from the
-columns. NaN = not ranked, never 0.
-⚠ Uncentred z ranks NODES, not items — a live table is meaningless before the first block closes.
-
-## Stored z is RAW; ranking is block-centred
-- **`z_score` is the raw combined Stouffer z and is never rewritten.** It stays beside `z_ctr` in
-  `results[]` for the session.
-- **`z_ctr` is what every statistic and ranking runs on.** At block close `center_block()` subtracts
-  each node's block mean, divides each node by ITS OWN σ over that block and recombines
-  (`have_mask`, k unchanged) — every node carries the same weight and the combine has unit variance
-  whichever nodes answered; (z − mean)/σ of 1,0 1,0 1,0 −2,0 over four nodes is +0,50. ⚠ A node
-  with fewer than three values in that block (scoring: that pass) has no σ and stays out of the
-  recombine; with no σ at all the combine is centred only, with no mean either it is the raw one. Single
-  accessor `rank_z()`. An open block is
-  centred provisionally from `PASS_OPEN_MIN_N` 4 items on, at most every `LIVE_RANK_MS` 5 s; newer rows stay out of the tables until then; below that `z_ctr` is the raw value.
-
-⛔ **Centring removes any real effect CONSTANT across a whole block.** Pre-registration decision:
-what remains visible is an effect varying **between items inside a block**.
+⚠ R is computed from the per-node values and stored in the row; it cannot be rebuilt from the columns. NaN = not
+ranked, never 0.
 
 ### UI
 Page details (parameter line, stat cards, Top-10, Save files, jump board, soft-down origins,
@@ -183,8 +169,7 @@ beats it by 3 SE. Schedule, budget, keep margin, `/calibrate` and the `cam_*` re
 moves the rung. Gates: `components/elotto_camera/CLAUDE.md` — read it before interpreting `/calibrate`.
 
 ⛔ **The bias gates nothing and selects nothing**. It is non-stationary per node on a
-timescale of minutes, only the SHAPE across a ladder is stable, and the centring subtracts it
-anyway. It stays measured and published. ⛔ Do not fit an absolute bias bar — one certified-empty a
+timescale of minutes, only the SHAPE across a ladder is stable. It stays measured and published. ⛔ Do not fit an absolute bias bar — one certified-empty a
 healthy node.
 ⛔ **The sweep ladders the EXPOSURE only**; the gain stays at the sensor's maximum analog gain for
 the life of the board — `CONFIG_ELOTTO_CAM_REG_GAIN` 1023, clamped to the chip's ceiling
@@ -273,7 +258,7 @@ signature: `components/elotto_camera/CLAUDE.md` **Rates**.
 ---
 
 ## Build, Flash, Monitor
-**Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the block centring, the pool sizes and `start_params.c` on the PC (needs
+**Host tests** — `python tools/hosttest/run.py` checks `stats.c`, the ranking, the pool sizes and `start_params.c` on the PC (needs
 clang with the MSVC build tools). Run it after touching them.
 **Hardware tests** — `python tools/hwtest/run.py --master 192.168.178.100` tests the running array over HTTP (`--only`, `--save`/`--compare`
 two firmwares, `--source <LAN ip>` when a VPN takes the route). ⚠ It starts sessions and drops the results in RAM; it refuses while one runs.

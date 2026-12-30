@@ -20,15 +20,10 @@ typedef uint16_t node_mask_t;
 #define NUM_RUNS 2000
 #define MAX_NODES 10
 #define EL_SLOTS 10
-#define SPAN_ROBUST_MAX 64
 #define AGREE_COLS 5
 '''+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
-typedef struct { double s, ss; int n; } NodeAcc;
-static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; static struct { int node_count; } g_net;
+static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; 
 static struct { int runs_completed, compacted; RunResult results[NUM_RUNS]; } g_arch;
-static NodeAcc s_nacc[MAX_NODES]; static int s_blocks_centred; static int s_open_rows;
-static float A[6][NUM_RUNS*MAX_NODES];
-static float *s_node_z=A[0],*s_node_mau=A[1],*s_node_ser=A[2],*s_node_disp=A[3],*s_node_byt=A[4],*s_item_sync=A[5];
 #define printf(...) ((void)0)
 /* compaction: one chunk of full table, the heap and the lock of the PC */
 #define PASS_KEEP_EXTREME 1000
@@ -41,34 +36,28 @@ enum { SUM_KEY=-1, SUM_Z=100, SUM_DISP, SUM_NSD, SUM_SER, SUM_BYT, SUM_MAU, SUM_
 #define heap_caps_free free
 #define archive_lock() ((void)0)
 #define archive_unlock() ((void)0)
-#define wsig_refresh(a,b) ((void)0)
 typedef struct { double a; uint16_t j; } KeyIdx;
 static RunResult full_row[FULL_CAP]; static int s_full_cap,s_full_n;
 #define FULL_ROW(i) full_row[i]
 static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_excl;
 '''
-for n in ['soft_floor_keep','rank_z','result_centred','dbl_cmp','sample_sigma','robust_sigma','node_span_col','node_span_agree','rank_w01','loo_z','rank_q_null','rank_span','sync_scale','sync_rstar','window_sync','rank_key','center_block','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','node_z_move','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+for n in ['soft_floor_keep','sample_sigma','rank_w01','rank_q_null','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
 out+='''
 #undef printf
 EX void setw(const double *w){g_cfg.k_z=w[0];g_cfg.lam=w[1];g_cfg.k_mau=w[2];g_cfg.k_ser=w[3];g_cfg.k_disp=w[4];g_cfg.k_byt=w[5];g_cfg.k_sync=w[6];}
-/* one block: cols[5][n][10], sync[n]; NaN z = node absent. out[n][8] = z_ctr dn mau ser disp byt sync key */
-EX void block(const float *cols,const float *sync,int n,double *o){
-  memset(&g_arch.results,0,sizeof g_arch.results); memset(s_nacc,0,sizeof s_nacc);
-  g_net.node_count=10; g_arch.runs_completed=n; s_blocks_centred=0; s_open_rows=0;
-  for(int c=0;c<5;c++) memcpy(A[c],cols+(size_t)c*n*10,sizeof(float)*n*10);
-  memcpy(A[5],sync,sizeof(float)*n);
-  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j];
-    for(int i=0;i<10;i++){double v=A[0][j*10+i]; if(isfinite(v)){r->have_mask|=1u<<i;r->k++;s_nacc[i].s+=v;s_nacc[i].ss+=v*v;s_nacc[i].n++;}}}
-  center_block(0,s_nacc); s_blocks_centred=1;
-  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; double*q=o+8*j;
-    q[0]=r->z_ctr;q[1]=r->node_sd;q[2]=r->mau;q[3]=run_ser(r);q[4]=r->disp;q[5]=run_byt(r);q[6]=run_sync(r);q[7]=rank_key(r);}}
-/* n rows of one closed block, z = v; full table with room for cap rows, used rows taken.
+/* n windows, each on its own: u[n][5][10], sync[n]; NaN z = node absent. o[n][7] = dn mau ser disp byt sync key */
+EX void windows(float *u,const float *sync,int n,double *o){
+  for(int j=0;j<n;j++){ float (*w)[MAX_NODES]=(float (*)[MAX_NODES])(u+(size_t)j*50); RunResult r; memset(&r,0,sizeof r); node_mask_t m=0;
+    for(int i=0;i<10;i++) if(isfinite(w[0][i])) m|=1u<<i;
+    rank_window(w,m,sync[j],&r); double*q=o+7*j;
+    q[0]=r.node_sd;q[1]=r.mau;q[2]=run_ser(&r);q[3]=r.disp;q[4]=run_byt(&r);q[5]=run_sync(&r);q[6]=rank_key(&r);}}
+/* n rows, R = v; full table with room for cap rows, used rows taken.
  * held[]/full[] = the .index of the rows kept in results[] / copied to the table. */
 EX double q_null(int k,float lam,int one,int want){float m,s;rank_q_null(k,lam,one!=0,&m,&s);return want?s:m;}
 EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
   memset(g_arch.results,0,sizeof g_arch.results);
-  g_arch.runs_completed=n; s_blocks_centred=1; s_open_rows=0; s_full_cap=cap; s_full_n=used;
-  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; r->index=(int16_t)j; r->k=10; r->z_ctr=0; r->key=v[j];}
+  g_arch.runs_completed=n; s_full_cap=cap; s_full_n=used;
+  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; r->index=(int16_t)j; r->k=10; r->key=v[j];}
   int end=pass_compact();
   *nh=g_arch.runs_completed; for(int j=0;j<*nh;j++) held[j]=g_arch.results[j].index;
   *nf=s_full_n-used; for(int j=0;j<*nf;j++) full[j]=full_row[used+j].index; return end; }

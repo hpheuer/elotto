@@ -255,9 +255,8 @@ void score_rows_begin(int main_max, bool euro)
         s->r.node_sd = NAN;
         run_ser_set(&s->r, NAN);
         run_byt_set(&s->r, NAN);
-        s->r.sync_c  = RUN_SYNC_NONE;   /* set when the pass closes */
-        s->r.mau     = NAN;
-        s->key       = NAN;
+        s->r.sync_c  = RUN_SYNC_NONE;
+        s->r.mau = s->r.disp = s->r.key = NAN;
     }
     g_pool.score_sig_z = 0.0;
     g_pool.score_span_n = 0;
@@ -318,10 +317,16 @@ static void score_snap_write(int slot, const ScoreAcc *A, bool euro, int passes)
     portEXIT_CRITICAL(&s_snap_mux);
 }
 
-/* passes = closed passes already added to A. 0 stores nothing. */
+static bool score_acc_empty(const ScoreAcc *A)
+{
+    if (!A) return true;
+    for (int k = 1; k <= A->max_val; k++) if (A->n[k]) return false;
+    return true;
+}
+
 static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
 {
-    if (!A || passes <= 0) return;
+    if (score_acc_empty(A)) return;
     if (!s_snaps) { s_snap_drop++; return; }
     int n = s_snap_n;
     if (n >= SCORE_SNAP_MAX) { s_snap_drop++; return; }
@@ -337,7 +342,7 @@ static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
 void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate)
 {
     if (!accumulate) { score_snap_store(A, euro, passes); return; }
-    if (!A || passes <= 0 || !s_snaps) return;
+    if (score_acc_empty(A) || !s_snaps) return;
     if (A->max_val < 1) return;
     score_snap_write(euro ? 1 : 0, A, euro, passes);
 }
@@ -396,99 +401,10 @@ void pool_publish(int round, const uint8_t *pm, int nm, const uint8_t *pe, int n
     g_pool.pool_n_euro = (uint8_t)ne;
 }
 
-/* Centre one scoring pass (column Z) and publish its σ. R is not built here:
- * rank_span() works from the per-node values.
- *
- * ⚠ There is no /loops block here — a scoring run is not an item. The span
- * of this function is the block: each node's mean is over the numbers it
- * actually answered. Uncentred LSB ranks NODES; dropping the loudest
- * RAW node before that centre dropped the camera on the bright rung, not
- * the one with the real number-to-number jump. */
-void score_build_keys(const float zn[][MAX_NODES],
-                      const node_mask_t *mask,
-                      const bool *scored, int max_val,
-                      double *zc_out)
+/* A scoring pass closed: σ of its combined z, for the health line. Nothing is
+ * ranked on it. */
+void score_health_pass(int n, double sum, double sumsq)
 {
-    /* Per-node means over the span. */
-    double mz[MAX_NODES] = {0};
-    int    nz[MAX_NODES] = {0};
-    bool   okz[MAX_NODES] = {false};
-    for (int k = 1; k <= max_val; k++) {
-        if (!scored[k]) continue;
-        for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++) {
-            if (!isnan((double)zn[k][i])) { mz[i] += (double)zn[k][i]; nz[i]++; }
-        }
-    }
-    for (int i = 0; i < MAX_NODES; i++) {
-        if (nz[i] >= 2) { mz[i] /= (double)nz[i]; okz[i] = true; }
-    }
-    /* Per-node σ over the span: it scales each node in the combine.
-     * n >= 3 for the same reason as in center_block(): at 2 the σ is built
-     * from the two values it scales. */
-    double sdz[MAX_NODES] = {0};
-    bool   sdok[MAX_NODES] = {false};
-    {
-        double vs[MAX_NODES] = {0};
-        for (int k = 1; k <= max_val; k++) {
-            if (!scored[k]) continue;
-            for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++)
-                if (okz[i] && !isnan((double)zn[k][i])) {
-                    double d = (double)zn[k][i] - mz[i];
-                    vs[i] += d * d;
-                }
-        }
-        for (int i = 0; i < MAX_NODES; i++) {
-            if (!okz[i] || nz[i] < 3) continue;
-            double v = vs[i] / (double)(nz[i] - 1);
-            if (v > 0.0) { sdz[i] = sqrt(v); sdok[i] = true; }
-        }
-    }
-    double zc[51];
-    for (int k = 0; k <= max_val && k < 51; k++) zc[k] = NAN;
-    for (int k = 1; k <= max_val; k++) {
-        if (!scored[k]) continue;
-        double sum = 0.0, rsum = 0.0, usum = 0.0;
-        int    kk  = 0, rk = 0, uk = 0;
-        for (int i = 0; i < MAX_NODES; i++) {
-            if (!(mask[k] & (1u << i))) continue;
-            if (isnan((double)zn[k][i])) continue;
-            rsum += (double)zn[k][i];
-            rk++;
-            /* ⚠ A node with fewer than two values in this pass stays out of
-             * the combine, as in center_block(): raw, its offset would be
-             * this number's z and would widen the span σ. */
-            if (!okz[i]) continue;
-            sum += (double)zn[k][i] - mz[i];
-            kk++;
-            if (sdok[i]) { usum += ((double)zn[k][i] - mz[i]) / sdz[i]; uk++; }
-        }
-        /* Each node in its own σ over this pass, as in center_block(). Without
-         * any σ: centred, unscaled. No centrable node at all (a pass of one
-         * scored number): the raw combine stands. */
-        zc[k]  = (uk > 0) ? usum / sqrt((double)uk)
-               : (kk > 0) ? sum / sqrt((double)kk)
-               : (rk > 0) ? rsum / sqrt((double)rk) : NAN;
-    }
-    if (zc_out)   for (int k = 0; k <= max_val && k < 51; k++) zc_out[k]   = zc[k];
-
-    /* σ of this scoring span — robust (MAD), unlike the pass block: at 12..50
-     * numbers a lone extreme number would inflate the sample σ it is then
-     * divided by (Euro, n = 12: a +8 reads ≈ 2,9) and lose its weight in the
-     * Σ over the passes that picks the pool. Fewer
-     * than two finite values publishes 0. No fallback of 1. */
-    double sum = 0.0, sq = 0.0, sd = 0.0;
-    double sc[51];
-    int    n   = 0;
-    for (int k = 1; k <= max_val; k++) {
-        if (!scored[k] || isnan(zc[k])) continue;
-        sum += zc[k]; sq += zc[k] * zc[k];
-        sc[n] = zc[k];
-        n++;
-    }
-    sd = robust_sigma(sc, n, sum, sq);
-    /* A near-constant span (one node's bits frozen) has no usable σ: Z/σ_z
-     * would be huge. 0 → no Z column for the pass. */
-    if (sd * sd <= 1e-9) sd = 0.0;
-    g_pool.score_sig_z  = sd;
+    g_pool.score_sig_z  = sample_sigma(n, sum, sumsq);
     g_pool.score_span_n = n;
 }

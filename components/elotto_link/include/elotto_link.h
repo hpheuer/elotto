@@ -74,7 +74,7 @@ bool el_slots_parse(const char *reply, float *z);
  * FRAME:  "EL1 <seq> <payload>"      (plain ASCII, one command per datagram)
  *
  * The payload is the command/reply text — "M<seg>", "K<ms>,<segs>", "D",
- * "A", "P", "R" and the "Z:<z>[,wsig=][,mau=][,ser=][,sl=]" / "D:..." / "OK" / "E:" / "V:"
+ * "A", "P", "R" and the "Z:<z>[,wsig=][,mn=][,mau=][,ser=][,sl=]" / "D:..." / "OK" / "E:" / "V:"
  * answers. Transport is UDP; the sequence number is the only addition over the
  * old UART framing.
  *

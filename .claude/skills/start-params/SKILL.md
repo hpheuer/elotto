@@ -35,7 +35,7 @@ The start form sends `?gappct=` (field **Gap (%)**, starts at `GAP_PCT_FORM_DEFA
 The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring window.
 - ⚠ z is normalised by √segments, so a number's scoring z and an item's z are comparable in unit;
   the scoring sums and the pass blocks are never mixed anyway.
-- Channel weights `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` 0..1, default 1, all 0 → **400**; `lam` 0..1, default 0,5.
+- Channel weights `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` 0..1, default 1, all 0 → **400**, only `ksync` above 0 with a window under 0,5 s → **400**; `lam` 0..1, default 0,5.
 - `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 10..1000** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
 - **`?maxruns=0` is scoring-only**: no combination pass, the session just scores numbers round after round,
   until Abort or the 72 h limit — `results[]`, blocks, compaction, drift and the pairwise matrix are

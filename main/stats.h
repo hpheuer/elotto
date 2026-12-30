@@ -4,17 +4,10 @@
 #include <stdbool.h>
 #include "sensor.h"
 
-#define SPAN_ROBUST_MAX 64   /* scoring spans hold ≤ 50 numbers */
 #define AGREE_COLS 5         /* Z, Mau, Ser, Disp, Byt */
 
 double sample_sigma(int n, double sum, double sumsq);
-double robust_sigma(double *v, int n, double sum, double sumsq);   /* sorts v */
-void   node_span_col(const float *vals, const int *idx, const node_mask_t *mask,
-                     int n, double *out, bool robust);
-void   node_span_agree(const float *const cols[AGREE_COLS], const int *idx,
-                       const node_mask_t *mask, int n,
-                       double *out, int *df_out);
 double window_sync(float sl[][EL_SLOTS], node_mask_t mask);
-void   sync_scale(double *v, int n);
-void   rank_span(const float *const cols[AGREE_COLS], const float *sync,
-                 const int *idx, const node_mask_t *mask, int n, float *out);
+float  disp_u(float wsig, float pieces);
+void   rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
+                   RunResult *r);
