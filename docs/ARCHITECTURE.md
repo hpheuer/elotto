@@ -175,7 +175,7 @@ An unknown key or a value out of range answers `400` and changes nothing.
 | `srun` | 0.2 to 22 s | `run` | window per number |
 | `gap` or `gappct` | 0 to 10 s, 0 to 100 % | 40 % | pause between windows; not both |
 | `maxruns` | 0, 10 to 1000 | 100 | combinations per round; 0 = scoring only |
-| `passes` | 1 to 100 | 20 | scoring passes; 0 = endless, only with `maxruns=0` |
+| `passes` | 1 to 255 | 20 | scoring passes; 0 = endless, only with `maxruns=0` |
 | `fix` | 0, 2 to 5 (6 of 49: 3 to 6) | 0 | best numbers that are in every combination |
 | `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` | 0 to 1 | 1 | weights of the channels, not all 0 |
 | `lam` | 0 to 1 | 0.5 | λ, how much agreement of the cameras counts |

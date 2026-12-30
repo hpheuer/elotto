@@ -74,7 +74,7 @@
 
 ## Scoring and pass
 **Phase 0 — scoring.** It starts 2 s after the sweep before it (`SCORE_START_PAUSE_MS`, a visible
-break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 100, default 20;
+break for the operator). Each number 1..N is measured **`?passes=` times** (1..`SCORE_PASSES_MAX` 255, default 20;
 0 = continuous, only with `?maxruns=0`), each pass one
 `?srun=` window per number in a fresh Fisher–Yates order (never the same number back-to-back).
 After each pass the number's ΣR is updated (skill `ranking-channels`); **the pool is the

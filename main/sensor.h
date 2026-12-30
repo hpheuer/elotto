@@ -55,7 +55,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * 2,5 h at ?run=5. That is the operator's call. */
 #define SCORE_PASSES_DEFAULT 20
 #define SCORE_PASSES_MIN      1
-#define SCORE_PASSES_MAX    100
+#define SCORE_PASSES_MAX    255   // WsigEvent.spass is one byte
 /* elotto_task's stack, bytes. ⚠ The deepest chain is a sweep candidate after a
  * scoring pass: score_run() (~4,8 KB of locals) → calibrate_all() →
  * camera_calibrate() → cal_step() → ESP_LOGI with float arguments, ~8,5 KB —

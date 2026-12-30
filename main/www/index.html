@@ -501,8 +501,10 @@ if(c===0){h.innerHTML=(pp===0)
 ?'Runs 0 \u00b7 Passes 0 \u2192 ein durchgehendes Number-Scoring, Summen akkumulieren, endlos bis Abort'
 :'Runs 0 \u2192 nur Number-Scoring (kein Pass), jede Runde neu, endlos bis Abort';return;}
 if(!(c>=1)){h.innerHTML='';return;}
-/* Start clamps to the same limit: never preview a round that cannot run. */
-var capped=c>{{UNLIM_RUNS_MAX}};if(capped)c={{UNLIM_RUNS_MAX}};
+/* Start clamps to the same limits: never preview a round that cannot run. */
+var note='';
+if(c>{{UNLIM_RUNS_MAX}}){c={{UNLIM_RUNS_MAX}};note='\u26a0 max. {{UNLIM_RUNS_MAX}} runs per round<br>';}
+if(c<{{UNLIM_RUNS_MIN}}){c={{UNLIM_RUNS_MIN}};note='\u26a0 min. {{UNLIM_RUNS_MIN}} runs per round (0 = scoring only)<br>';}
 if(pp===0){h.innerHTML='\u26a0 Passes 0 geht nur mit Runs per round 0';return;}
 var fx=formFix();
 if(fx>0&&!fixOk(true,fx)&&!fixOk(false,fx)){h.innerHTML='\u26a0 Fixed numbers: 6 of 49 3\u20136, Euro-Lotto 2\u20135';return;}
@@ -516,7 +518,7 @@ function rl(lbl,p,q){return lbl+' = '+q+' runs · ≈ '+fmt(p.s+p.m+p.i)
 +'/round ('+fmt(p.s)+' scoring + '+fmtEta(p.m)+' pass)';}
 function fl(eu,p){if(!(fx>0))return String(p);
 return fx+' fixed + '+(p-fx);}
-h.innerHTML=(capped?'\u26a0 max. {{UNLIM_RUNS_MAX}} runs per round<br>':'')+(fixOk(true,fx)?rl('Euro '+fl(true,e.p)+'+'+e.q,pe,e.c):'Euro: fixed '+fx+' n/a (2\u20135)')+'<br>'
+h.innerHTML=note+(fixOk(true,fx)?rl('Euro '+fl(true,e.p)+'+'+e.q,pe,e.c):'Euro: fixed '+fx+' n/a (2\u20135)')+'<br>'
 +(fixOk(false,fx)?rl('6of49 '+fl(false,l.p),pl,l.c):'6of49: fixed '+fx+' n/a (3\u20136)');}
 /* Fixed numbers: 0 = off, 6 of 49 3..6, Euro-Lotto 2..5 (sensor.h FIX_MIN_*). */
 function formFix(){var v=parseInt(document.getElementById('numFix').value);return (v>0)?v:0;}
