@@ -834,12 +834,14 @@ bool node_take_z(int k, double *out_z)
      * the whole point of voiding one run is that it costs only that run. Only
      * flush timeouts in a row escalate (node_flush_result()). */
     if (resp[0] == 'V' && resp[1] == ':') {
-        /* A missed command is already booked: link_account(). */
-        if (strcmp(resp, EL_VOID_MISSED) != 0) g_net.flush_timeouts++;
-        bool flush = strcmp(resp, EL_VOID_FLUSH) == 0;
         printf("node %d (%s): run voided -- %s" "\n", k + 1,
                g_net.nodes[k + 1].ip, resp + 2);
-        if (flush) node_flush_result(k + 1, false);
+        /* A missed command is booked in link_account(); the other reasons have
+         * no counter. */
+        if (strcmp(resp, EL_VOID_FLUSH) == 0) {
+            g_net.flush_timeouts++;
+            node_flush_result(k + 1, false);
+        }
         return false;
     }
     if (resp[0] == 'E' && resp[1] == ':') {

@@ -120,7 +120,7 @@ typedef struct {
  * elotto_task. ⚠ eth_* in g_eth are lifetime, everything here is per session. */
 typedef struct {
     /* Runs voided because the pre-window ring flush did not finish in
-     * ONSET_SETTLE_MS. Published in /status: a silent
+     * ONSET_SETTLE_MS, on the master or a slave; no other void counts. Published in /status: a silent
      * safeguard that fires is indistinguishable from one that never had to. */
     uint32_t         flush_timeouts;   /* per SESSION -- cleared at session start */
     bool             slave_connected;     // at least one slave answered discovery

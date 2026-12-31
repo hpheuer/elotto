@@ -27,7 +27,6 @@ idf_component_register(
         esp_event
         esp_http_server
         esp_driver_tsens
-        esp_hw_support
         lwip
         elotto_camera
         elotto_gcp

@@ -25,24 +25,25 @@ td.set{white-space:nowrap}
 .ip{color:#8fae8f;font-size:.84em;font-weight:400;font-variant-numeric:tabular-nums}
 </style></head><body>
 <h1>&#128247; Camera health</h1>
-<p class='sub'>Live, every 2 s. Colour is against the calibration gates:
-bias 1e-3, |&sigma;-1| 0.05, autocorr 0.01, mean_px 100.
+<p class='sub'>Live, every 2 s. Red is outside a calibration gate: autocorr 0.03
+(yellow from half of it), and on an OV5647 mean_px below 5 or zero_diff above 0.125.
+Bias and &sigma; have no fixed gate. An IMX219 measures neither mean_px nor zero_diff: both read 0.
 <a href='/'>&#8592; back</a> &middot; <a href='/diagjson'>master JSON</a> &middot;
 <a href='#' onclick='rescan();return false'>re-scan nodes</a></p>
 <p class='sub'>&#9881; <b>Set exp</b> halves or doubles that node's exposure and
-resets its statistics, so mean_px answers within a second or two &mdash; for
+resets its statistics, so the new values answer within a second or two &mdash; for
 trying an operating point. Refused while a session runs, and the next
 calibration sweep overwrites it.</p>
 <table><thead><tr>
 <th class='l' title="board and address. Each row is that node answering for itself">Node</th>
 <th title="exposure RIGHT NOW. Different rungs per node are normal &mdash; different sensors">Exp</th>
-<th class='l' title="halve or double this exposure by hand and reset the statistics, so mean_px answers in ~2 s. Refused while measuring; the next sweep overwrites it">set exp</th>
+<th class='l' title="halve or double this exposure by hand and reset the statistics, so the new values answer in ~2 s. Refused while measuring; the next sweep overwrites it">set exp</th>
 <th title="analog gain, fixed at the maximum">Gain</th>
-<th title="mean raw pixel byte. Must stay in [5,0 , 100,0]: below = partly frozen frames, above = heading for saturation">mean_px</th>
-<th title="ones fraction of the LSB stream minus 0,5. Small by construction &mdash; raw_bias in /diagjson is the front end itself">bias&minus;0.5</th>
-<th title="&sigma; of the per-mini-run z (3200 bits each). Gate wants |&sigma;&minus;1| &le; 0,05">&sigma;</th>
-<th title="fraction of pixels with frame difference exactly 0. Their LSB is 0, so a high value explains a deficit of ones. Gated at 0,125">zero_diff</th>
-<th title="largest |autocorrelation| over lags 1..4. Gated at 0,01, so it is never subsampled">autocorr</th>
+<th title="mean raw pixel byte. OV5647: gated below 5,0 (partly frozen frames), no upper gate. IMX219: not measured, reads 0">mean_px</th>
+<th title="ones fraction of the LSB stream minus 0,5. Measured and published, gates nothing">bias&minus;0.5</th>
+<th title="&sigma; of the per-mini-run z (3200 bits each). Not expected to be 1; the sweep compares it only between this node's own exposures">&sigma;</th>
+<th title="fraction of pixels with frame difference exactly 0. Their LSB is 0, so a high value explains a deficit of ones. OV5647: gated above 0,125. IMX219: not measured, reads 0">zero_diff</th>
+<th title="largest |autocorrelation| over lags 1..4. Gated at 0,03, so it is never subsampled">autocorr</th>
 <th title="bits a measurement CONSUMED per second of reading (gaps excluded). Not the extraction rate. The slowest node sets the window for the whole array">Mbit/s</th>
 <th title="frame pairs the sensor failed to deliver. A node whose camera stops is dropped and rebooted">stalls</th>
 </tr></thead><tbody id='rows'><tr><td class='l' colspan='11'>loading&hellip;</td></tr>
@@ -99,25 +100,25 @@ ac=Math.max(ac,Math.abs(c.autocorr[i]));}
 var st=c.stalls||0;
 /* Powers of two, because that is the ladder calibration itself sweeps
    (4..512) — stepping in the same units keeps a hand-set rung comparable with a
-   swept one. Clamped to the register's 20 bits at the top and to 1 at the
+   swept one. Clamped to 65535, the most /expose takes, and to 1 at the
    bottom, where 0 would stop integration altogether. */
 var e=c.exposure,ctl='-';
 if(e!==undefined){
-var dn=Math.max(1,Math.floor(e/2)),up=Math.min(1048575,e*2);
+var dn=Math.max(1,Math.floor(e/2)),up=Math.min(65535,e*2);
 ctl="<button class='e' onclick=\"setExp('"+base+"','"+ip+"',"+dn+")\" "+
 (e<=1?'disabled':'')+">&minus;</button>"+
 "<button class='e' onclick=\"setExp('"+base+"','"+ip+"',"+up+")\" "+
-(e>=1048575?'disabled':'')+">+</button>";
+(e>=65535?'disabled':'')+">+</button>";
 }
 return "<tr>"+cell(name,ip)+
 "<td>"+(c.exposure===undefined?'-':c.exposure)+"</td>"+
 "<td class='l set'>"+ctl+"</td>"+
 "<td>"+(c.gain===undefined?'-':c.gain)+"</td>"+
-"<td class='"+(c.mean_pixel>=100?'bad':'')+"'>"+f(c.mean_pixel,1)+"</td>"+
-"<td class='"+cls(b,5e-4,1e-3)+"'>"+(b>=0?'+':'')+b.toExponential(2)+"</td>"+
-"<td class='"+cls(s-1,0.025,0.05)+"'>"+f(s,4)+"</td>"+
-"<td>"+f(c.zero_diff,4)+"</td>"+
-"<td class='"+cls(ac,0.005,0.01)+"'>"+f(ac,4)+"</td>"+
+"<td class='"+(c.mean_pixel>0&&c.mean_pixel<5?'bad':'')+"'>"+f(c.mean_pixel,1)+"</td>"+
+"<td>"+(b>=0?'+':'')+b.toExponential(2)+"</td>"+
+"<td>"+f(s,4)+"</td>"+
+"<td class='"+(c.zero_diff>0.125?'bad':'')+"'>"+f(c.zero_diff,4)+"</td>"+
+"<td class='"+cls(ac,0.015,0.03)+"'>"+f(ac,4)+"</td>"+
 "<td>"+f(c.consume_mbit_s>0?c.consume_mbit_s:c.mbit_s,3)+"</td>"+
 "<td class='"+(st>0?'bad':'ok')+"'>"+st+"</td></tr>";
 }

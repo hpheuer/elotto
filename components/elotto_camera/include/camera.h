@@ -458,7 +458,8 @@ esp_err_t camera_winlog_send_json(void *httpd_req);
  *
  * In the dark, light leaking in makes mean_px grow with the exposure.
  *
- * Defaults to 32,64,128,256 and ~1200 ms of settling per rung. RESTORES the
+ * Defaults to 32,64,128,256 and 1200 ms of settling per rung. exp takes 1..8
+ * values in 1..65535, settle 200..5000; anything else is a 400. RESTORES the
  * entry exposure and gain before returning, including on an early exit — the
  * sweep owns the operating point, this must not silently redefine it.
  *

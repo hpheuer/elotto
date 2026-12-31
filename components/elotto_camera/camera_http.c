@@ -203,8 +203,6 @@ static esp_err_t cam_bitscan_send(httpd_req_t *req, uint32_t sec)
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "{\"err\":\"camera not streaming\"}");
     }
-    if (sec < 1) sec = 1;
-    if (sec > 120) sec = 120;
 
     const cam_bitscan_t *s = NULL;
     double el_s = 0.0;
@@ -294,8 +292,13 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
             }
             return cam_dump_send(req, (uint32_t)strtoul(val, NULL, 10));
         }
-        if (httpd_query_key_value(qry, "bitscan", val, sizeof(val)) == ESP_OK)
-            return cam_bitscan_send(req, (uint32_t)strtoul(val, NULL, 10));
+        uint32_t sec = 0;
+        int have = query_u32(qry, "bitscan", 1, 120, &sec);
+        if (have < 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"err\":\"bitscan= must be 1..120 seconds\"}");
+        }
+        if (have) return cam_bitscan_send(req, sec);
     }
 
     /* The probe FIRST, while this task is only sleeping: it has to see an idle
@@ -419,21 +422,34 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
 
     uint32_t exps[LIN_MAX_STEPS] = {32, 64, 128, 256};
     int      nexp = 4;
-    int      settle = LIN_SETTLE_MS_DEF;
+    uint32_t settle = LIN_SETTLE_MS_DEF;
 
     char qry[128] = "", val[64] = "";
-    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK) {
-        if (httpd_query_key_value(qry, "exp", val, sizeof(val)) == ESP_OK) {
-            int k = 0;
-            for (char *tok = strtok(val, ","); tok && k < LIN_MAX_STEPS;
-                 tok = strtok(NULL, ",")) {
-                uint32_t e = (uint32_t)strtoul(tok, NULL, 10);
-                if (e >= 1 && e <= 0xFFFF) exps[k++] = e;
+    esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
+    if (qe != ESP_OK && qe != ESP_ERR_NOT_FOUND) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"query too long\"}");
+        return ESP_OK;
+    }
+    if (qe == ESP_OK) {
+        esp_err_t ee = httpd_query_key_value(qry, "exp", val, sizeof(val));
+        if (ee != ESP_ERR_NOT_FOUND) {
+            /* One bad entry refuses the whole list: dropping it, or falling back
+             * to the default ladder, would report a test the caller did not ask
+             * for under their own parameter. */
+            int  k = 0;
+            bool ok = ee == ESP_OK;
+            for (const char *p = val; ok; p++) {
+                size_t len = strspn(p, "0123456789");
+                unsigned long e = strtoul(p, NULL, 10);
+                ok = len > 0 && (p[len] == ',' || p[len] == '\0') &&
+                     e >= 1 && e <= 0xFFFF && k < LIN_MAX_STEPS;
+                if (!ok) break;
+                exps[k++] = (uint32_t)e;
+                p += len;
+                if (*p == '\0') break;
             }
-            /* An ?exp= that parsed to nothing usable is a typo, not a request
-             * for the defaults: answering with the default ladder would report
-             * a test the caller did not ask for under their own parameter. */
-            if (k == 0) {
+            if (!ok) {
                 httpd_resp_set_status(req, "400 Bad Request");
                 httpd_resp_sendstr(req,
                     "{\"ok\":false,\"err\":\"exp= must be 1..8 comma-separated "
@@ -442,9 +458,11 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
             }
             nexp = k;
         }
-        if (httpd_query_key_value(qry, "settle", val, sizeof(val)) == ESP_OK) {
-            int m = atoi(val);
-            if (m >= LIN_SETTLE_MS_MIN && m <= LIN_SETTLE_MS_MAX) settle = m;
+        if (query_u32(qry, "settle", LIN_SETTLE_MS_MIN, LIN_SETTLE_MS_MAX, &settle) < 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req,
+                "{\"ok\":false,\"err\":\"settle= must be 200..5000 ms\"}");
+            return ESP_OK;
         }
     }
 
@@ -483,8 +501,9 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     camera_stats_reset(CAL_SETTLE_PAIRS);
 
     int len = snprintf(buf, sizeof(buf),
-        "{\"ok\":true,\"gain\":%lu,\"restored_exposure\":%lu,\"settle_ms\":%d,"
-        "\"steps\":[", (unsigned long)g0, (unsigned long)e0, settle);
+        "{\"ok\":true,\"gain\":%lu,\"restored_exposure\":%lu,\"settle_ms\":%lu,"
+        "\"steps\":[", (unsigned long)g0, (unsigned long)e0,
+        (unsigned long)settle);
     elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < nexp; i++) {

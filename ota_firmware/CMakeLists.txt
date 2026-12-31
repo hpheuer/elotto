@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 set(IDF_TARGET "esp32p4")
 
-# The network updater ("OTA-Firmware", docs/PLAN_NETWORK.md). One binary serves
+# The network updater ("OTA-Firmware"). One binary serves
 # two roles, deliberately:
 #   - flashed into `factory`, it is the recovery updater that no OTA can destroy;
 #   - pushed into ota_0/ota_1, it is a known-good application that validates

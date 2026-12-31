@@ -1,4 +1,4 @@
-/* elotto network updater — the "OTA-Firmware" of docs/PLAN_NETWORK.md.
+/* elotto network updater — the "OTA-Firmware".
  *
  * Replaces the USB serial bootloader as the *workflow* for getting firmware
  * onto a node: Ethernet + HTTP + esp_ota, nothing else. No camera, no GCP, none

@@ -156,7 +156,7 @@ code or explaining a tripped, dropped or rebooted node.
 The "Now:" card, `/focus` and `/pause`: skill `ui`. The session is always unattended.
 - **Every window starts on fresh bits** (`onset_settle()`, all nodes flush in parallel on `M`;
   the first pair after `M` is discarded unextracted).
-  ⚠ A flush that does not finish **voids the run** (`flush_timeouts`); `NODE_FLUSH_LIMIT` 3 in a row on one
+  ⚠ A flush that does not finish **voids the run** (`flush_timeouts`, only these voids); `NODE_FLUSH_LIMIT` 3 in a row on one
   node are a camera fault: dropped and rebooted like a stall, the master only dropped.
 
 ---
@@ -229,7 +229,7 @@ core. Watch a running session on the SLAVES.
 ⚠ **Task priority and task CORE are load-bearing** for every task in the measuring path — read
 `main/CLAUDE.md` **Resources** before creating or moving one.
 
-All three components are **shared**: the slave repo pulls them via
+All four components are **shared**: the slave repo pulls them via
 `EXTRA_COMPONENT_DIRS=../elotto/components`; ota_firmware points at the single elotto_ota directory
 (IDF compiles every component it discovers — `components/` would drag the camera into the recovery
 image). ⚠ The repos must stay siblings on disk; build, flash and commit them together.

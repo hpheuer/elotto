@@ -22,12 +22,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: ['.', ota_firmware]
+        include:
+          - project: .
+            args: ''
+          - project: ota_firmware
+            args: ''
+          - project: ota_firmware
+            args: -B build_rev3 -D SDKCONFIG=sdkconfig.rev3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.rev3"
     steps:
       - uses: actions/checkout@v4
       - name: Build
         shell: bash
+        working-directory: ${{ matrix.project }}
         run: |
           git config --global --add safe.directory '*'
           . "$IDF_PATH/export.sh"
-          idf.py -C '${{ matrix.project }}' build
+          idf.py ${{ matrix.args }} build

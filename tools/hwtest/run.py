@@ -280,6 +280,16 @@ def group_camera():
             bad.append('bitscan')
         bad += ['dump=' + v for v in ('-6', 'x', '99999999')
                 if request(ip, 'GET', '/camtest?dump=' + v)[0] != 400]
+        bad += ['bitscan=' + v for v in ('', '-5', 'abc', '0', '121')
+                if request(ip, 'GET', '/camtest?bitscan=' + v)[0] != 400]
+        bad += ['settle=' + v for v in ('-5', 'abc', '300x', '199', '5001')
+                if request(ip, 'GET', '/linearity?settle=' + v)[0] != 400]
+        bad += ['linearity exp=' + v for v in ('', '32,abc,64', '32,,64', '32,', '0', '65536', '-5', '1,2,3,4,5,6,7,8,9',
+                                               ','.join(['00000000032'] * 6))
+                if request(ip, 'GET', '/linearity?exp=' + v)[0] != 400]
+        two = request(ip, 'GET', '/linearity?exp=32,64&settle=200')
+        if two[0] != 200 or [s['exposure'] for s in strict(two[1])['steps']] != [32, 64]:
+            bad.append('linearity exp=32,64')
         bad += ['exp=' + v for v in ('abc', '-5', '0', '65536')
                 if post('/expose?exp=' + v, ip)[0] != 400]
         return bad

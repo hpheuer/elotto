@@ -17,7 +17,7 @@ CONFIG_ESP_REV_MIN_FULL=0
 CONFIG_ESP32P4_REV_MAX_FULL=199
 CONFIG_ESP_REV_MAX_FULL=199
 
-# --- Flash and partitions (docs/PLAN_NETWORK.md Phase A/B) ------------------
+# --- Flash and partitions ------------------
 # 32 MB measured on both boards; the project shipped configured for 2 MB, which
 # wasted 30 MB and left no room for OTA slots.
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
