@@ -1,5 +1,6 @@
 /* ── The node array — see nodes.h for what this module is ───────────────
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "lwip/sockets.h"
@@ -40,6 +42,31 @@ static void note_first_drop(int node);
  * √(n−1). Below that floor the array has stopped being the instrument it
  * started as, so the session aborts rather than quietly continuing at half
  * strength. */
+/* Copy a network-sourced string sanitised for JSON embedding ("fault", "cam_sensor"). */
+static void sanitize_text(char *dst, size_t cap, const char *src)
+{
+    if (!cap) return;
+    size_t i = 0;
+    for (; src && src[i] && i < cap - 1; i++) {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c < 0x20 || c == '"' || c == '\\') ? ' ' : (char)c;
+    }
+    dst[i] = '\0';
+}
+
+/* Parse a finite float from a tagged UDP field ending at ',' or NUL. */
+static bool parse_tag_float(const char *s, float *out)
+{
+    if (!s || !*s) return false;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (end == s || (*end != '\0' && *end != ',')) return false;
+    float f = (float)v;
+    if (!isfinite(f)) return false;
+    *out = f;
+    return true;
+}
+
 void node_camera_failed(int node, const char *why)
 {
     if (node < 0 || node >= g_net.node_count) return;
@@ -50,15 +77,18 @@ void node_camera_failed(int node, const char *why)
         g_net.nodes[node].ok = false;
         g_net.node_ok--;
     }
+    char clean_why[64];
+    sanitize_text(clean_why, sizeof(clean_why), why ? why : "unknown");
     const char *name = node ? g_net.nodes[node].ip : "master";
     printf("node %d (%s): CAMERA FAULT (%s) -- dropped, %d node(s) left\n",
-           node, name, why, g_net.node_ok);
+           node, name, clean_why, g_net.node_ok);
 
     // First failure wins the message: the operator needs the node that went
     // first, not whichever happened to fail last.
     if (first && !g_ctl.fault[0])
         snprintf(g_ctl.fault, sizeof(g_ctl.fault),
-                 "camera fault on %s (%s) - node dropped and rebooted", name, why);
+                 "camera fault on %.15s (%.32s) - %s", name, clean_why,
+                 node > 0 ? "node dropped and rebooted" : "master dropped (not rebooted)");
 
     if (node > 0) {
         g_net.nodes[node].reboots++;
@@ -71,8 +101,8 @@ void node_camera_failed(int node, const char *why)
         g_ctl.noise_stalled   = true;
         g_ctl.abort_requested = true;
         snprintf(g_ctl.fault, sizeof(g_ctl.fault),
-                 "camera fault on %s (%s) - only %d node(s) left, session aborted",
-                 name, why, g_net.node_ok);
+                 "camera fault on %.15s (%.24s) - only %d node(s) left, session aborted",
+                 name, clean_why, g_net.node_ok);
     }
 }
 
@@ -186,10 +216,10 @@ static bool link_open(void)
     s_bcast.sin_port        = htons(ELOTTO_LINK_CMD_PORT);
     s_bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
-    // Seeded, not started at zero: after a master reboot a slave must not
-    // mistake a fresh command for a repeat of one it already answered and
-    // serve a cached reply instead of measuring.
-    s_seq = fast_rng();
+    // Seeded from hardware TRNG, not fast_rng() (which is still constant at boot):
+    // after a master reboot a slave must not mistake a fresh command for a repeat
+    // of one it already answered and serve a cached reply instead of measuring.
+    s_seq = esp_random();
     return true;
 }
 
@@ -232,6 +262,9 @@ static bool link_arm_timeout(int64_t deadline)
 {
     int64_t left = deadline - esp_timer_get_time();
     if (left < 1000) return false;
+    /* Cap each recvfrom() slice to 200 ms so /abort is observed promptly even
+     * during long ?run=22 or ?cal=120000 waits. */
+    if (left > 200000) left = 200000;
     struct timeval tv = { .tv_sec  = (time_t)(left / 1000000),
                           .tv_usec = (suseconds_t)(left % 1000000) };
     setsockopt(s_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -251,9 +284,10 @@ static int link_node_of(const struct sockaddr_in *from)
  * the slave index, or -1 on timeout. A frame carrying a different sequence
  * number is a late answer to a command already given up on — counted and
  * dropped, never attributed to the run in flight. */
-static int link_recv_any(uint32_t seq, char *out, int cap, int64_t deadline)
+static int link_recv_any(uint32_t seq, char *out, int cap, int64_t deadline, bool check_abort)
 {
     for (;;) {
+        if (check_abort && g_ctl.abort_requested) return -1;
         if (!link_arm_timeout(deadline)) return -1;
 
         char buf[ELOTTO_LINK_MAX];
@@ -261,16 +295,24 @@ static int link_recv_any(uint32_t seq, char *out, int cap, int64_t deadline)
         socklen_t fl = sizeof(from);
         int n = recvfrom(s_sock, buf, sizeof(buf) - 1, 0,
                          (struct sockaddr *)&from, &fl);
-        if (n <= 0) continue;             // timeout — the deadline decides
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+            printf("link: recvfrom error %d\n", errno);
+            vTaskDelay(1);
+            return -1;
+        }
+        if (n == 0) continue;
         buf[n] = '\0';
 
         uint32_t rseq;
         char    *payload;
         if (!elotto_link_parse(buf, &rseq, &payload)) continue;   // foreign traffic
-        if (rseq != seq) { g_net.net_stale++; continue; }
-
         int k = link_node_of(&from);
         if (k < 0) continue;              // answered, but not a node of this session
+        if (rseq != seq) {
+            if (check_abort) g_net.net_stale++;
+            continue;
+        }
         snprintf(out, cap, "%s", payload);
         return k;
     }
@@ -356,6 +398,7 @@ int nodes_collect(int timeout_ms, bool critical)
 
     int got = 0;
     for (int attempt = 0; attempt < 2 && got < want; attempt++) {
+        if (critical && g_ctl.abort_requested) break;
         if (attempt) {
             g_net.net_retries++;
             char cmd[sizeof(s_pending.cmd) + sizeof(EL_RESEND_TAG)];
@@ -366,8 +409,8 @@ int nodes_collect(int timeout_ms, bool critical)
         int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
         while (got < want) {
             char payload[ELOTTO_LINK_MAX];
-            int k = link_recv_any(s_pending.seq, payload, sizeof(payload), deadline);
-            if (k < 0) break;                                  // deadline reached
+            int k = link_recv_any(s_pending.seq, payload, sizeof(payload), deadline, critical);
+            if (k < 0) break;                                  // deadline or abort
             if (s_link[k].replied || !g_net.nodes[k + 1].ok) continue;  // duplicate
             s_link[k].replied = true;
             snprintf(s_link[k].reply, sizeof(s_link[k].reply), "%s", payload);
@@ -375,10 +418,9 @@ int nodes_collect(int timeout_ms, bool critical)
         }
     }
 
-    /* A non-critical round ('D' diagnostics) neither counts a loss nor moves
-     * the miss streak, in either direction: it says nothing about whether the
-     * node can still measure, and a reply to it must not erase a real streak. */
-    if (!critical) return got;
+    /* A non-critical round ('D' diagnostics) or an aborted collect neither
+     * counts a loss nor moves the miss streak. */
+    if (!critical || g_ctl.abort_requested) return got;
     link_account();
     s_slave_ok = (g_net.node_ok > (g_net.nodes[0].ok ? 1 : 0));
     return got;
@@ -437,7 +479,12 @@ static void discover_locked(void)
             socklen_t fl = sizeof(from);
             int n = recvfrom(s_sock, buf, sizeof(buf) - 1, 0,
                              (struct sockaddr *)&from, &fl);
-            if (n <= 0) continue;
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+                printf("link: discover recvfrom error %d\n", errno);
+                break;
+            }
+            if (n == 0) continue;
             buf[n] = '\0';
 
             uint32_t rseq;
@@ -452,8 +499,9 @@ static void discover_locked(void)
                 if (round == 0) {
                     char ip[16];
                     inet_ntoa_r(from.sin_addr, ip, sizeof(ip));
+                    const char *why = payload[1] == ':' ? payload + 2 : payload;
                     printf("node %s ignored: %s\n", ip, payload);
-                    evlog("Node %s ignored (%s)", ip, payload + 2);
+                    evlog("Node %s ignored (%s)", ip, why);
                 }
                 continue;
             }
@@ -466,16 +514,16 @@ static void discover_locked(void)
             inet_ntoa_r(from.sin_addr, g_net.nodes[idx].ip,
                         sizeof(g_net.nodes[idx].ip));
             g_net.nodes[idx].ok = true;
-            /* "OK,cam=IMX219|OV5647": which chip the node bound. Tagged and
-             * appended, so a slave too old to send it answers plain "OK" and
-             * its camera reads as unknown. */
+            /* "OK,cam=IMX219|OV5647": which chip the node bound. */
             const char *cm = strstr(payload, ",cam=");
             if (cm) {
+                char raw[sizeof(g_net.nodes[idx].cam_sensor)];
                 size_t L = strcspn(cm + 5, ", ");
-                if (L >= sizeof(g_net.nodes[idx].cam_sensor))
-                    L = sizeof(g_net.nodes[idx].cam_sensor) - 1;
-                memcpy(g_net.nodes[idx].cam_sensor, cm + 5, L);
-                g_net.nodes[idx].cam_sensor[L] = '\0';
+                if (L >= sizeof(raw)) L = sizeof(raw) - 1;
+                memcpy(raw, cm + 5, L);
+                raw[L] = '\0';
+                sanitize_text(g_net.nodes[idx].cam_sensor,
+                              sizeof(g_net.nodes[idx].cam_sensor), raw);
             }
             g_net.node_count++;
             g_net.node_ok++;
@@ -556,8 +604,8 @@ static void node_take_cal(int k)
     if (e0s) s_cal_e0[k + 1] = (uint32_t)strtoul(e0s + 4, NULL, 10);
     N->cam_exp      = (uint32_t)e;
     N->cam_gain     = (uint16_t)g;
-    N->cam_bias     = bias;
-    N->cam_cal_mbit = mb;
+    N->cam_bias     = isfinite(bias) ? bias : 0.0f;
+    N->cam_cal_mbit = isfinite(mb)   ? mb   : 0.0f;
     N->cam_cal_ok   = (tag == 'G') ? 1 : 0;
     printf("node %d (%s): cal exposure=%lu gain=%lu bias=%.6f %.2f Mbit/s %s\n",
            k + 1, N->ip, e, g, bias, mb,
@@ -663,6 +711,7 @@ static const char *node_label(int i)
 
 bool calibrate_all(const char *why)
 {
+    if (g_ctl.abort_requested) return false;
     if (g_cfg.cal_budget_ms <= 0) return false;
     if (g_net.node_ok == 0) return false;
 
@@ -678,15 +727,16 @@ bool calibrate_all(const char *why)
     g_net.cal_due_ms = 0;
 
     g_ctl.phase = PHASE_CALIBRATE;
-    evlog("Sweep started (%s), budget %d s", why, g_cfg.cal_budget_ms / 1000);
+    evlog("Sweep started (%s), budget %.1f s", why, g_cfg.cal_budget_ms / 1000.0);
     memset(s_cal_e0, 0, sizeof(s_cal_e0));
     int64_t t0 = esp_timer_get_time();
     g_net.cal_start_us = t0;          // publishes the live bar; cleared below
     slave_calibrate_start(g_cfg.cal_budget_ms, sweep_segments());  // trigger first, then measure
-    calibrate_master(g_cfg.cal_budget_ms);
+    if (g_net.nodes[0].ok) calibrate_master(g_cfg.cal_budget_ms);
     if (!g_ctl.abort_requested) slave_calibrate_wait(g_cfg.cal_budget_ms);
     g_net.cal_ms = (int)((esp_timer_get_time() - t0) / 1000);
     g_net.cal_start_us = 0;           // no sweep in flight
+    focus_break_gap();                // sweep/settle dark time is not an inter-run gap
     // Timed from the END of the sweep: the interval is dark time between
     // sweeps, and charging it from the start would make a slow sweep shorten
     // the gap to the next one.
@@ -761,6 +811,7 @@ void slave_trigger(int nseg)
     for (int i = 0; i < MAX_NODES; i++) {
         NodeStatus *N = &g_net.nodes[i];
         N->cam_wsig_now = N->cam_mau_now = N->cam_ser_now = N->cam_byt_now = NAN;
+        N->cam_wsig_n_now = 0;
     }
     if (!s_slave_ok) return;
     char cmd[16];
@@ -823,6 +874,7 @@ bool node_slots(int k, float *out)
 
 bool node_take_z(int k, double *out_z)
 {
+    if (k < 0 || k >= s_nslaves) return false;
     if (!s_link[k].replied) return false;
     const char *resp = s_link[k].reply;
 
@@ -867,55 +919,61 @@ bool node_take_z(int k, double *out_z)
     g_net.nodes[k + 1].cam_wsig_now = NAN;
     const char *wsg = strstr(resp, ",wsig=");
     if (wsg) {
-        double v = atof(wsg + 6);
-        if (isfinite(v) && v > 0.0) g_net.nodes[k + 1].cam_wsig_now = (float)v;
+        float v = 0.0f;
+        if (parse_tag_float(wsg + 6, &v) && v > 0.0f) g_net.nodes[k + 1].cam_wsig_now = v;
     }
     /* ,mn= — the 3200-bit mini-runs behind that sigma (Disp scales by it). */
     g_net.nodes[k + 1].cam_wsig_n_now = 0;
     const char *mns = strstr(resp, ",mn=");
     if (mns) {
-        long v = strtol(mns + 4, NULL, 10);
-        if (v > 0 && v < 10000000) g_net.nodes[k + 1].cam_wsig_n_now = (int)v;
+        char *end = NULL;
+        long v = strtol(mns + 4, &end, 10);
+        if (end != mns + 4 && (*end == '\0' || *end == ',') && v > 0 && v < 10000000)
+            g_net.nodes[k + 1].cam_wsig_n_now = (int)v;
     }
-    /*,mau= — the node's Maurer universal-test z of this window.
-     * Same handling as wsig: on the node, NAN when absent. */
+    /* ,mau= — the node's Maurer universal-test z of this window. */
     g_net.nodes[k + 1].cam_mau_now = NAN;
     const char *mus = strstr(resp, ",mau=");
     if (mus) {
-        double v = atof(mus + 5);
-        if (isfinite(v)) g_net.nodes[k + 1].cam_mau_now = (float)v;
+        float v = 0.0f;
+        if (parse_tag_float(mus + 5, &v)) g_net.nodes[k + 1].cam_mau_now = v;
     }
-    /*,ser= — the serial z of this window (lag-1..4 bit agreement). Same handling. */
+    /* ,ser= — the serial z of this window. */
     g_net.nodes[k + 1].cam_ser_now = NAN;
     const char *srs = strstr(resp, ",ser=");
     if (srs) {
-        double v = atof(srs + 5);
-        if (isfinite(v)) g_net.nodes[k + 1].cam_ser_now = (float)v;
+        float v = 0.0f;
+        if (parse_tag_float(srs + 5, &v)) g_net.nodes[k + 1].cam_ser_now = v;
     }
-    /*,byt= — the byte-frequency z of this window. Same handling. */
+    /* ,byt= — the byte-frequency z of this window. */
     g_net.nodes[k + 1].cam_byt_now = NAN;
     const char *bys = strstr(resp, ",byt=");
     if (bys) {
-        double v = atof(bys + 5);
-        if (isfinite(v)) g_net.nodes[k + 1].cam_byt_now = (float)v;
+        float v = 0.0f;
+        if (parse_tag_float(bys + 5, &v)) g_net.nodes[k + 1].cam_byt_now = v;
     }
 
     return true;
 }
 
-/* Ask each node for its camera health (protocol 'D'). Only ever called between
- * loops, when the nodes are idle — never between an 'M' and its 'Z:' reply.
- * A missing/garbled answer is NOT treated as a disconnect: this is diagnostics,
- * and dropping a node over it would cost the session part of its SNR. */
 static void diag_locked(void)
 {
     if (!s_slave_ok) return;
+    link_drain();
     nodes_send("D");
     nodes_collect(LINK_DIAG_MS, false);
     for (int k = 0; k < s_nslaves; k++) {
         NodeStatus *N = &g_net.nodes[k + 1];
         N->cam_mbit = 0.0f;
         N->cam_cons_mbit = 0.0f;
+        N->cam_bias_now = 0.0f;
+        N->cam_sigma_now = 0.0f;
+        N->cam_raw_bias = 0.0f;
+        N->cam_raw_sigma = 0.0f;
+        N->cam_mean_px = 0.0f;
+        N->cam_exp_now = 0;
+        N->cam_gain_now = 0;
+        N->die_temp_c = NAN;
         if (!s_link[k].replied) continue;
         const char *resp = s_link[k].reply;
         if (resp[0] != 'D' || resp[1] != ':') continue;
@@ -925,62 +983,37 @@ static void diag_locked(void)
         unsigned long st = 0, stuck = 0;
         if (sscanf(resp + 2, "%d,%f,%f,%f,%lu,%lu",
                    &ready, &bias, &sigma, &mb, &st, &stuck) < 5) continue;
-        N->cam_mbit      = mb;
+        N->cam_mbit      = isfinite(mb) ? mb : 0.0f;
         N->cam_stalls    = (uint32_t)st;
-        /* ",cons=" — bits a measurement actually READ per second of reading,
-         * against cam_mbit which is what extraction produced including what the
-         * ring threw away. Absent it stays 0 — which reads as "not reported",
-         * not as "reads nothing". */
         const char *cons = strstr(resp, ",cons=");
-        if (cons) N->cam_cons_mbit = (float)atof(cons + 6);
-        N->cam_bias_now  = bias;
-        N->cam_sigma_now = sigma;
-        /* ",fw=<16 hex>" = the node's image, the same 16 characters its own
-         * /status calls fw_sha. TAGGED and appended, so the field-order parse
-         * above cannot trip over it and a slave too old to send it is simply
-         * absent rather than misread — a positional last field would have had
-         * to be told apart from the stuck-frame count by shape alone. */
+        if (cons) {
+            float cv = 0.0f;
+            if (parse_tag_float(cons + 6, &cv)) N->cam_cons_mbit = cv;
+        }
+        N->cam_bias_now  = isfinite(bias)  ? bias  : 0.0f;
+        N->cam_sigma_now = isfinite(sigma) ? sigma : 0.0f;
         const char *fw = strstr(resp, ",fw=");
         if (fw && strspn(fw + 4, "0123456789abcdef") == 16) {
             memcpy(N->fw_sha, fw + 4, 16);
             N->fw_sha[16] = '\0';
         }
-        /* ",raw=<bias>,<sigma>" — the LSB pair, tagged for the
-         * same reason ,fw= is. Cleared first: a node that stops reporting it
-         * must read as absent, not as whatever it said last time. */
-        N->cam_raw_bias = 0.0f; N->cam_raw_sigma = 0.0f;
         const char *rw = strstr(resp, ",raw=");
         if (rw) {
             float rb = 0, rs = 0;
-            if (sscanf(rw + 5, "%f,%f", &rb, &rs) == 2) {
+            if (sscanf(rw + 5, "%f,%f", &rb, &rs) == 2 && isfinite(rb) && isfinite(rs)) {
                 N->cam_raw_bias = rb; N->cam_raw_sigma = rs;
             }
         }
-        /* ",exp=<exposure>,<gain>" — what the node is running on RIGHT NOW,
-         * which is NOT cam_exp: that one is what the last sweep CHOSE, and a
-         * manual POST /expose or a sweep that certified nothing makes the two
-         * differ. A diagnostics view needs the live one. */
-        /* ",t=<celsius>" — this node's OWN die temperature, the covariate the
-         * offset monitor is regressed on. NAN when the node has no driver, and
-         * NAN is what must travel: a plausible 0,0 would be regressed on. */
-        N->die_temp_c = NAN;
         const char *tp = strstr(resp, ",t=");
         if (tp) {
             float t = 0;
-            if (sscanf(tp + 3, "%f", &t) == 1) N->die_temp_c = t;
+            if (sscanf(tp + 3, "%f", &t) == 1 && isfinite(t)) N->die_temp_c = t;
         }
-        /* ",px=<mean pixel level>" — the leak covariate, stamped into
-         * LoopStat.cam_px at every block close. Cleared first, and 0 is
-         * how "this node does not send it" reads: a slave on older firmware
-         * must be absent, not dark. Unlike die_temp this cannot travel as NAN,
-         * because the archive column is a float that gets plotted. */
-        N->cam_mean_px = 0.0f;
         const char *px = strstr(resp, ",px=");
         if (px) {
             float mp = 0;
-            if (sscanf(px + 4, "%f", &mp) == 1) N->cam_mean_px = mp;
+            if (sscanf(px + 4, "%f", &mp) == 1 && isfinite(mp)) N->cam_mean_px = mp;
         }
-        N->cam_exp_now = 0; N->cam_gain_now = 0;
         const char *ex = strstr(resp, ",exp=");
         if (ex) {
             unsigned long e = 0, g = 0;

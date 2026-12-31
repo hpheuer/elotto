@@ -45,8 +45,8 @@ give −0.62. R is signed: 0 is an ordinary measurement.
 | column | what it measures | counts | weight |
 |---|---|---|---|
 | Z | ones against zeros | both signs | `kz` |
-| Disp | how much the rate of ones wandered inside the window | only + | `kdisp` |
-| Ser | neighbouring bits repeating (lags 1 to 4) | both signs | `kser` |
+| Disp | how much the rate of ones wandered inside the window | both signs | `kdisp` |
+| Ser | neighbouring bits repeating (lags 1 to 4) | only + | `kser` |
 | Mau | compressibility (Maurer's universal test) | only − | `kmau` |
 | Byt | uneven byte frequencies | only + | `kbyt` |
 | Sync | cameras moving together inside the window | with its sign | `ksync` |

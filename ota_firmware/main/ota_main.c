@@ -113,29 +113,31 @@ static esp_err_t info_handler(httpd_req_t *req)
     uint32_t flash_sz = 0;
     esp_flash_get_size(NULL, &flash_sz);
 
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "{\"role\":\"%s\",",
-                    elotto_ota_running_from_slot() ? "app" : "factory");
-    pos += elotto_ota_status_json(buf + pos, sizeof(buf) - pos);
-    pos += snprintf(buf + pos, sizeof(buf) - pos,
+#define ADV(n) do { int _n = (n); if (_n > 0) pos = (pos + _n < (int)sizeof(buf)) ? pos + _n : (int)sizeof(buf) - 1; } while (0)
+    ADV(snprintf(buf + pos, sizeof(buf) - (size_t)pos, "{\"role\":\"%s\",",
+                 elotto_ota_running_from_slot() ? "app" : "factory"));
+    ADV(elotto_ota_status_json(buf + pos, (int)sizeof(buf) - pos));
+    ADV(snprintf(buf + pos, sizeof(buf) - (size_t)pos,
         ",\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"flash_bytes\":%lu,"
         "\"heap_free\":%lu,\"heap_min\":%lu,\"partitions\":[",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], (unsigned long)flash_sz,
         (unsigned long)esp_get_free_heap_size(),
-        (unsigned long)esp_get_minimum_free_heap_size());
+        (unsigned long)esp_get_minimum_free_heap_size()));
 
     esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY,
                                                      ESP_PARTITION_SUBTYPE_ANY, NULL);
     bool first = true;
     while (it) {
         const esp_partition_t *p = esp_partition_get(it);
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
+        ADV(snprintf(buf + pos, sizeof(buf) - (size_t)pos,
             "%s{\"label\":\"%s\",\"off\":\"0x%lx\",\"size\":\"0x%lx\"}",
             first ? "" : ",", p->label,
-            (unsigned long)p->address, (unsigned long)p->size);
+            (unsigned long)p->address, (unsigned long)p->size));
         first = false;
         it = esp_partition_next(it);
     }
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "]}");
+    ADV(snprintf(buf + pos, sizeof(buf) - (size_t)pos, "]}"));
+#undef ADV
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");

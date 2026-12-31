@@ -99,14 +99,21 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
         }
     }
 
-    /* Trip against THIS block's own median σ. LSB σ is not ~1, so
-     * an absolute 1,25 bar would fire every block. Two or more arms needed
-     * or there is no peer to be loud against. */
+    /* Trip against THIS block's own median σ. Prefer healthy active peers
+     * (ok && !soft_down) so already-loud soft-down or faulted nodes cannot
+     * pull the median up and mask a newly loud active arm; fall back to all
+     * nodes with stats only when fewer than 2 active peers have stats. */
     {
         double all_sig[MAX_NODES];
         int nall = 0;
         for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
-            if (have_stats[i]) all_sig[nall++] = sig_i[i];
+            if (have_stats[i] && g_net.nodes[i].ok && !g_net.nodes[i].soft_down)
+                all_sig[nall++] = sig_i[i];
+        if (nall < 2) {
+            nall = 0;
+            for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
+                if (have_stats[i]) all_sig[nall++] = sig_i[i];
+        }
         if (nall >= 2) {
             for (int a = 1; a < nall; a++) {
                 double vs = all_sig[a];
@@ -160,11 +167,11 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
                                       : 0.5 * (peer_sig[npeer / 2 - 1] + peer_sig[npeer / 2]);
         double cs = med_sig * NODE_SOFT_CLEAR_SIG_K;
         if (cs > clear_sig)  clear_sig  = cs;      /* the floor stays if it is higher */
-        /* ...and never as loose as the TRIP bar, or a block that trips the node
-         * could also be counted as a clean one. */
-        if (trip_bar > 0.0 && clear_sig > trip_bar * NODE_SOFT_CLEAR_MARGIN)
-            clear_sig  = trip_bar * NODE_SOFT_CLEAR_MARGIN;
     }
+    /* ...and never as loose as the TRIP bar (even when npeer == 0), or a block
+     * that trips the node could also be counted as a clean one. */
+    if (trip_bar > 0.0 && clear_sig > trip_bar * NODE_SOFT_CLEAR_MARGIN)
+        clear_sig = trip_bar * NODE_SOFT_CLEAR_MARGIN;
     /* Printed every block because the bar MOVES: without it in the log a
      * clean / not-clean call cannot be checked after the fact. It also travels
      * in the block's /loops row now, so the check survives the console. */
@@ -202,7 +209,7 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
                   contaminated ? ", block quarantined" : "");
             g_net.nodes[i].soft_down = 1;
             s_soft_clean[i] = 0;
-        } else if (g_net.nodes[i].soft_down && have_stats[i]) {
+        } else if (g_net.nodes[i].soft_down && g_net.nodes[i].ok && have_stats[i]) {
             /* σ only, matching the trip: a criterion that cannot put a node
              * down must not be able to keep it down either. */
             bool clean = (sig_i[i] > 0.0 && sig_i[i] <= clear_sig);

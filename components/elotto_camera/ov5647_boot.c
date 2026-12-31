@@ -85,7 +85,8 @@ void ov_boot_apply(void)
         v = s_ov_boot_isp ? (v | OV_ISP_PROC_BITS) : (v & ~OV_ISP_PROC_BITS);
         if (ov_reg_set_verify(OV_ISP_REG, v)) s_ov_isp = s_ov_boot_isp;
     }
-    ESP_LOGI(TAG_CAM, "OV5647 ISP processing %s", s_ov_isp == 1 ? "ON" : "OFF");
+    ESP_LOGI(TAG_CAM, "OV5647 ISP processing %s",
+             s_ov_isp == 1 ? "ON" : s_ov_isp == 0 ? "OFF" : "UNKNOWN");
     if (!ov_reg_set_verify(OV_BLC_TARGET_REG, OV_BLC_TARGET))
         ESP_LOGW(TAG_CAM, "black level target not set -- dark LSB will be clipped");
     for (int i = 0; i < OV_BOOT_REGS_MAX; i++) {
@@ -101,17 +102,35 @@ int camera_get_isp(void)
     return s_ov_isp;
 }
 
+/* Strict non-negative hex/dec integer parser within [0, hi]. */
+static bool parse_hex_u32(const char *s, uint32_t hi, uint32_t *out)
+{
+    if (!s || !s[0] || s[0] == '+' || s[0] == '-' || s[0] == ' ' || s[0] == '\t')
+        return false;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 0);
+    if (end == s || *end != '\0' || v > hi) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
 /* The register half of POST /expose, see camera_expose_handle(). */
 esp_err_t ov_boot_handle(httpd_req_t *req, const char *qry)
 {
     char buf[256], val[16] = "";
-    if (camera_sensor_pid() == CAM_PID_IMX219) {
+    if (camera_sensor_pid() != CAM_PID_OV5647) {
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"OV5647 only\"}");
         return ESP_OK;
     }
-    if (httpd_query_key_value(qry, "rd", val, sizeof(val)) == ESP_OK) {
-        uint32_t reg = strtoul(val, NULL, 0), v = 0;
+    esp_err_t re = httpd_query_key_value(qry, "rd", val, sizeof(val));
+    if (re != ESP_ERR_NOT_FOUND) {
+        uint32_t reg = 0, v = 0;
+        if (re != ESP_OK || !parse_hex_u32(val, 0xFFFFu, &reg)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"rd must be 0..0xffff\"}");
+            return ESP_OK;
+        }
         bool ok = cam_reg_read(reg, &v) == ESP_OK;
         snprintf(buf, sizeof(buf), "{\"ok\":%s,\"reg\":\"0x%04lx\",\"val\":\"0x%02lx\"}",
                  ok ? "true" : "false", (unsigned long)reg, (unsigned long)v);
@@ -119,18 +138,40 @@ esp_err_t ov_boot_handle(httpd_req_t *req, const char *qry)
         return ESP_OK;
     }
     ov_boot_load();
-    if (httpd_query_key_value(qry, "isp", val, sizeof(val)) == ESP_OK)
-        s_ov_boot_isp = (val[0] == '1') ? 1 : 0;
-    if (httpd_query_key_value(qry, "clr", val, sizeof(val)) == ESP_OK && val[0] == '1')
-        memset(s_ov_regs, 0, sizeof(s_ov_regs));
-    if (httpd_query_key_value(qry, "reg", val, sizeof(val)) == ESP_OK) {
-        uint16_t reg = (uint16_t)strtoul(val, NULL, 0);
-        char v2[16] = "";
-        if (httpd_query_key_value(qry, "val", v2, sizeof(v2)) != ESP_OK) {
+    esp_err_t ie = httpd_query_key_value(qry, "isp", val, sizeof(val));
+    if (ie != ESP_ERR_NOT_FOUND) {
+        if (ie != ESP_OK || (strcmp(val, "0") != 0 && strcmp(val, "1") != 0)) {
             httpd_resp_set_status(req, "400 Bad Request");
-            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"reg needs val\"}");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"isp must be 0 or 1\"}");
             return ESP_OK;
         }
+        s_ov_boot_isp = (val[0] == '1') ? 1 : 0;
+    }
+    esp_err_t ce = httpd_query_key_value(qry, "clr", val, sizeof(val));
+    if (ce != ESP_ERR_NOT_FOUND) {
+        if (ce != ESP_OK || (strcmp(val, "0") != 0 && strcmp(val, "1") != 0)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"clr must be 0 or 1\"}");
+            return ESP_OK;
+        }
+        if (val[0] == '1') memset(s_ov_regs, 0, sizeof(s_ov_regs));
+    }
+    esp_err_t ge = httpd_query_key_value(qry, "reg", val, sizeof(val));
+    if (ge != ESP_ERR_NOT_FOUND) {
+        uint32_t reg32 = 0, rv32 = 0;
+        char v2[16] = "";
+        if (ge != ESP_OK || !parse_hex_u32(val, 0xFFFFu, &reg32)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"reg must be 0..0xffff\"}");
+            return ESP_OK;
+        }
+        if (httpd_query_key_value(qry, "val", v2, sizeof(v2)) != ESP_OK ||
+            !parse_hex_u32(v2, 0xFFu, &rv32)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"reg needs val in 0..0xff\"}");
+            return ESP_OK;
+        }
+        uint16_t reg = (uint16_t)reg32;
         int slot = -1;
         for (int i = 0; i < OV_BOOT_REGS_MAX; i++)
             if (s_ov_regs[i].used && s_ov_regs[i].reg == reg) { slot = i; break; }
@@ -141,7 +182,7 @@ esp_err_t ov_boot_handle(httpd_req_t *req, const char *qry)
             httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"override table full\"}");
             return ESP_OK;
         }
-        s_ov_regs[slot] = (ov_boot_reg_t){ reg, (uint8_t)strtoul(v2, NULL, 0), 1 };
+        s_ov_regs[slot] = (ov_boot_reg_t){ reg, (uint8_t)rv32, 1 };
     }
     bool ok = ov_boot_save() == ESP_OK;
     int pos = snprintf(buf, sizeof(buf),

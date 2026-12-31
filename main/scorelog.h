@@ -36,4 +36,5 @@ void scorelog_add(const ScoreMeas *m);         /* sensor task */
 /* Readers (HTTP). *total = measurements ranked this session, *held = in the log.
  * scorelog_top: the best of ALL of them on column `ch` (ScoreSum), smallest first when `low`. */
 int  scorelog_top(ScoreMeas *out, int max, int ch, bool low, int *total, int *held);
+void scorelog_counts(int *total, int *held);
 int  scorelog_rows(int from, ScoreMeas *out, int max);   /* log order, not ranked */

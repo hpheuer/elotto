@@ -270,16 +270,16 @@ typedef struct {
     uint8_t    euro[2];
     /* Disp: the camera's per-mini-run σ over its window (,wsig=, the master's
      * own win_sigma) as disp_u(). + = the ones came in bursts, − = more
-     * evenly. In R through ?kdisp=, only its + side, per node. */
+     * evenly. In R through ?kdisp=, either sign (both over- and under-dispersion). */
     float      disp;
     /* Δn, NODE AGREEMENT on this window, pooled over Z, Mau, Ser, Disp and Byt:
      * the spread of the nodes' u around their mean (rank_window()). ≈ 1 for
      * independent nodes; small = they moved together, large = they
      * contradicted. NaN below two nodes, never 0. Not in R. */
     float      node_sd;
-    /* Ser: the Stouffer z of the lag-1..4 bit agreement (,ser=). + = the bits
-     * repeated more. In R through ?kser=, either sign. Thousandths, ±32: the
-     * row stays small; read and written through run_ser() / run_ser_set(). */
+    /* Ser: Wilson–Hilferty z of χ²₄ = Σ acz[1..4]² (,ser=). + = serial structure
+     * at lags 1..4. In R through ?kser=, only its + side, per node. Thousandths,
+     * ±32: read and written through run_ser() / run_ser_set(). */
     int16_t    ser_m;
     /* Byt: χ² of the 256 byte values as z (,byt=; bchi in /camlog). + = more
      * uneven. In R through ?kbyt=, only its + side, per node. Stored as Ser. */
@@ -373,7 +373,7 @@ typedef struct {
     float    cam_sig[MAX_NODES];    // per-mini-run σ during the block
     float    cam_rsig[MAX_NODES];   // LSB per-mini-run σ during the block
     float    cam_px[MAX_NODES];     // mean raw pixel level; 0 = not measured
-    uint16_t cal_ms;       // wall time of the last sweep of this round. 0 = none ran
+    uint32_t cal_ms;       // wall time of the last sweep of this round. 0 = none ran
                            // (interval not elapsed, or ?cal=0): cam_exp,
                            // cam_gain, cam_cal_ok and cam_bias are then carried
                            // over from an earlier round
@@ -456,8 +456,9 @@ extern SessionCfg g_cfg;
  * task. phase: the session task and calibrate_all(). abort_requested, paused:
  * the HTTP task too. fault, noise_stalled: whoever stops the session says why. */
 typedef struct {
-    ElottoState      state;
-    ElottoPhase      phase;
+    volatile ElottoState state;
+    volatile ElottoPhase phase;
+    volatile bool    task_alive;          // true from /start until elotto_task deletes itself
     volatile bool    abort_requested;
     volatile bool    paused;              // hold BETWEEN runs (never inside one)
     volatile bool    noise_stalled;      // the array lost too many cameras to carry

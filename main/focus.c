@@ -25,8 +25,13 @@ FocusStatus g_focus;
  * the gap is a duty-cycle property of the instrument, not of the display. */
 void run_gap_ms(int ms)
 {
-    if (ms < 0) ms = 0;
-    vTaskDelay(pdMS_TO_TICKS(ms));
+    if (ms <= 0) return;
+    int64_t end = esp_timer_get_time() + (int64_t)ms * 1000LL;
+    while (!g_ctl.abort_requested) {
+        int64_t left_ms = (end - esp_timer_get_time()) / 1000;
+        if (left_ms <= 0) break;
+        vTaskDelay(pdMS_TO_TICKS(left_ms > 100 ? 100 : (int)left_ms));
+    }
 }
 
 static int64_t s_t0;               // session start
@@ -151,6 +156,11 @@ void focus_off(void)
  * Clearing s_focus_off_us also breaks the gap chain across the block boundary,
  * so the next block's first window is not billed for the sweep and scoring it
  * spent dark. */
+void focus_break_gap(void)
+{
+    s_focus_off_us = 0;
+}
+
 void focus_timing_take(float *win_ms, float *gap_ms)
 {
     *win_ms = s_win_n ? (float)(s_win_sum / s_win_n / 1000.0) : 0.0f;
@@ -176,11 +186,12 @@ void pause_gate(void)
         vTaskDelay(pdMS_TO_TICKS(100));
         g_focus.paused_ms = (s_paused_us + esp_timer_get_time() - p0) / 1000;
     }
-    s_paused_us += esp_timer_get_time() - p0;
-    g_focus.paused_ms  = s_paused_us / 1000;
-    // The gap timer would otherwise charge the whole break to the inter-run gap
-    // and make focus_gap_ms meaningless.
-    s_focus_off_us = esp_timer_get_time();
+    int64_t pdur = esp_timer_get_time() - p0;
+    s_paused_us += pdur;
+    g_focus.paused_ms = s_paused_us / 1000;
+    // Shift the gap anchor forward by the paused duration (preserving any real
+    // pre-pause gap and keeping 0 as 0 so no bogus 0-ms gap is injected).
+    if (s_focus_off_us) s_focus_off_us += pdur;
 }
 
 /* ── Event log ───────────────────────────────────────────────────────────
@@ -201,7 +212,7 @@ void evlog(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(txt, sizeof(txt), fmt, ap);
     va_end(ap);
-    uint32_t t_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    int64_t t_ms = esp_timer_get_time() / 1000;
     printf("event: %s\n", txt);
 
     taskENTER_CRITICAL(&s_ev_mux);

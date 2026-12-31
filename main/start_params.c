@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -23,9 +24,10 @@ static bool start_refuse(StartErr *e, const char *msg)
 static bool parse_int_all(const char *s, int *out)
 {
     if (!s || !*s) return false;
+    errno = 0;
     char *end = NULL;
     long v = strtol(s, &end, 10);
-    if (end == s || *end != '\0') return false;
+    if (errno == ERANGE || end == s || *end != '\0') return false;
     if (v < (long)INT32_MIN || v > (long)INT32_MAX) return false;
     *out = (int)v;
     return true;
@@ -409,8 +411,11 @@ static int start_pct_gap_ms(int win_ms, int pct)
 
 bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
 {
-    StartErr e = { err, cap };
-    err[0] = '\0';
+    if (!r) return false;
+    if (!qry) qry = "";
+    char dummy[1] = "";
+    StartErr e = { (err && cap) ? err : dummy, (err && cap) ? cap : sizeof(dummy) };
+    e.buf[0] = '\0';
     *r = (StartReq){
         .mode      = MODE_EUROJACKPOT,
         .runs_cap  = UNLIM_RUNS_DEFAULT,

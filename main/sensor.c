@@ -24,7 +24,10 @@
 #include "diag.h"
 #include "softdown.h"
 
-SessionCfg g_cfg = { .k_z = RANK_W_DEFAULT, .lam = RANK_LAM_DEFAULT };
+SessionCfg g_cfg = { .k_z = RANK_W_DEFAULT, .lam = RANK_LAM_DEFAULT,
+                     .k_mau = RANK_W_DEFAULT, .k_ser = RANK_W_DEFAULT,
+                     .k_disp = RANK_W_DEFAULT, .k_byt = RANK_W_DEFAULT,
+                     .k_sync = RANK_W_DEFAULT };
 SessionCtl g_ctl;
 RunStatus  g_run;
 BlockStats g_blocks;
@@ -117,7 +120,7 @@ static int segments_for(bool scoring)
     if (g_cfg.score_segments <= 0)
         g_cfg.score_segments = segs_from_run_ms(
             g_cfg.score_target_ms > 0 ? g_cfg.score_target_ms
-                                         : g_cfg.run_target_ms);
+            : (g_cfg.run_target_ms > 0 ? g_cfg.run_target_ms : RUN_S_DEFAULT * 1000));
     return scoring ? g_cfg.score_segments : g_cfg.run_segments;
 }
 
@@ -437,9 +440,10 @@ static int measure_window(WindowMeas *w, bool scoring)
     g_run.stack_free_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
     const int min_k = window_min_k();
     slave_trigger(nseg);
-    bool   fresh = onset_settle();
+    const bool master_ok = g_net.nodes[0].ok;
+    bool   fresh = master_ok ? onset_settle() : false;
     double zm = 0.0;
-    bool   zok = fresh && gcp_zscore_ok(nseg, &zm);
+    bool   zok = master_ok && fresh && gcp_zscore_ok(nseg, &zm);
     /* The master's own window statistics from the exact nseg * 224 bits just
      * consumed by gcp_zscore_ok(). */
     double maum  = zok ? gcp_last_maurer() : NAN;
@@ -447,10 +451,12 @@ static int measure_window(WindowMeas *w, bool scoring)
     double bytm  = zok ? gcp_last_bytechi() : NAN;
     double wsigm = zok ? gcp_last_wsig() : NAN;
     int    mnm   = zok ? gcp_last_wsig_n() : 0;
-    camera_get_stats(&s_master_cs);
-    if (zok) {
-        s_master_cs.win_sigma         = isfinite(wsigm) ? wsigm : 0.0;
-        s_master_cs.win_sigma_samples = mnm;
+    if (master_ok) {
+        camera_get_stats(&s_master_cs);
+        if (zok) {
+            s_master_cs.win_sigma         = isfinite(wsigm) ? wsigm : 0.0;
+            s_master_cs.win_sigma_samples = mnm;
+        }
     }
     s_master_mau  = maum;
     s_master_win  = zok;
@@ -459,10 +465,13 @@ static int measure_window(WindowMeas *w, bool scoring)
     for (int i = 0; i < MAX_NODES; i++)
         for (int t = 0; t < EL_SLOTS; t++) sl[i][t] = NAN;
     if (zok) camera_win_slots(el_slot_us(nseg), sl[0], EL_SLOTS);
-    focus_off();
-    if (fresh && !zok) node_camera_failed(0, "stalled mid-run");
-    else               node_flush_result(0, fresh);
+    if (master_ok) {
+        focus_off();
+        if (fresh && !zok) node_camera_failed(0, "stalled mid-run");
+        else               node_flush_result(0, fresh);
+    }
     if (nodes_have_slaves()) nodes_collect(LINK_MEAS_MS_FOR(nseg), true);
+    if (!master_ok) focus_off();
 
     w->z = 0.0; w->mask = 0;
     w->k = gather_and_combine(zm, zok, w->znode, w->have, &w->z, &w->mask);
@@ -496,6 +505,7 @@ static int measure_window(WindowMeas *w, bool scoring)
         w->u[4][i] = h ? byt : NAN;
     }
     mau_check(w);
+    if (g_ctl.abort_requested) { w->sync = NAN; s_master_win = false; }
     diag_add_window(w, nseg, segments_for(g_cfg.runs_cap == 0));
     return w->k;
 }
@@ -591,9 +601,7 @@ static void record_loop(double loop_mean, int loop_idx)
         // 0 when this loop skipped the sweep — g_net.cal_ms still holds the
         // last sweep's duration (the UI estimates its progress bar from it), so
         // copying it unconditionally would log a sweep that never ran here.
-        L->cal_ms = g_run.cal_did_sweep
-                  ? (uint16_t)(g_net.cal_ms > 65535 ? 65535 : g_net.cal_ms)
-                  : 0;
+        L->cal_ms = g_run.cal_did_sweep ? (uint32_t)(g_net.cal_ms > 0 ? g_net.cal_ms : 0) : 0;
         L->win_ms = win_ms;
         L->gap_ms = gap_ms;
         for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
@@ -645,7 +653,7 @@ static void record_loop(double loop_mean, int loop_idx)
         row->mean_mask   = v.mean_mask;
         row->quarantined = v.quarantine ? 1 : 0;
         row->clear_sig   = v.clear_sig;
-        g_blocks.loop_hist_n++;
+        __atomic_store_n(&g_blocks.loop_hist_n, g_blocks.loop_hist_n + 1, __ATOMIC_RELEASE);
     }
 }
 
@@ -707,6 +715,9 @@ static void session_reset(void)
     pool_withdraw();
 
     g_ctl.state           = ELOTTO_RUNNING;
+    g_ctl.phase           = PHASE_CALIBRATE;
+    g_ctl.noise_stalled   = false;
+    g_ctl.fault[0]        = '\0';
     g_run.items_done      = 0;
     archive_session_begin();
     scorelog_session_begin();
@@ -722,13 +733,16 @@ static void session_reset(void)
     g_run.round_start_ms  = 0;
     g_run.round_total     = 0;
     g_run.scoring_done    = 0;
+    g_run.scoring_total   = 0;
     g_run.scoring_pass    = 0;
+    g_run.scoring_euro    = 0;
+    g_run.scoring_start_ms = 0;
     /* abort_requested and paused: cleared by /start, not here (see there). */
     g_run.elapsed_ms      = 0;
 
     g_blocks.loop_sigma      = 0.0;
     g_blocks.loops_done      = 0;
-    g_blocks.loop_hist_n     = 0;
+    __atomic_store_n(&g_blocks.loop_hist_n, 0, __ATOMIC_RELEASE);
     g_blocks.sigma_lo        = 0.0;
     g_blocks.sigma_hi        = 0.0;
     g_run.cal_did_sweep   = false;
@@ -880,9 +894,11 @@ static bool round_score(Session *s)
      * fresh scoring begins — in accumulate mode round>1 just adds another
      * pass to the scoring already running. */
     if (!accumulate || round == 1) {
-        vTaskDelay(pdMS_TO_TICKS(SCORE_START_PAUSE_MS));
+        g_run.scoring_start_ms = (uint32_t)elapsed_ms_now();
+        run_gap_ms(SCORE_START_PAUSE_MS);
         if (g_ctl.abort_requested) { slave_abort(); return false; }
         g_run.scoring_start_ms = (uint32_t)elapsed_ms_now();
+        focus_break_gap();
     } else if (g_ctl.abort_requested) { slave_abort(); return false; }
     pool_set_draw(nm, euro ? 2 : 0);
     /* The pool sizes come from the run cap, and are re-derived every
@@ -903,8 +919,8 @@ static bool round_score(Session *s)
     int  pass_base   = accumulate ? (round - 1) : 0;
     if (g_cfg.fake_pool && !scoring_only) {
         /* TEST ?fakepool=1: no scoring, a random pool — straight to the pass. */
-        fake_pick_pool(mx, s->pool_nm, s->pool_main, s->pool_main_z);
-        if (euro) fake_pick_pool(12, s->pool_ne, s->pool_euro, s->pool_euro_z);
+        fake_pick_pool(mx, s->pool_nm, fix, s->pool_main, s->pool_main_z);
+        if (euro) fake_pick_pool(12, s->pool_ne, 0, s->pool_euro, s->pool_euro_z);
         evlog("Pool FAKE (random, test)");
     } else {
         /* The snap's passes are the CLOSED ones: pass_base + this call's.
@@ -1106,7 +1122,11 @@ static RoundEnd round_run(Session *s)
     int room = NUM_RUNS - g_arch.runs_completed;
     int round_total = full_combos;
     if (round_total > room) { round_total = room; s->space_full = true; }
-    if (round_total <= 0) { s->space_full = true; return ROUND_LAST; }
+    if (round_total <= 0) {
+        s->space_full = true;
+        session_end_limit("results buffer full");
+        return ROUND_LAST;
+    }
     g_run.round_total = round_total;
     g_run.runs_total  = round_total;
 
@@ -1155,11 +1175,10 @@ static RoundEnd round_run(Session *s)
 
     if (g_ctl.abort_requested) return ROUND_LAST;
     if (s->space_full || g_arch.runs_completed >= NUM_RUNS) {
-        snprintf(g_ctl.fault, sizeof(g_ctl.fault),
-                 "results buffer full (%d items) after round %d "
-                 "— session ended",
+        char why[80];
+        snprintf(why, sizeof(why), "results buffer full (%d items) after round %d",
                  g_run.items_done, s->round);
-        printf("%s\n", g_ctl.fault);
+        session_end_limit(why);
         return ROUND_LAST;
     }
     return ROUND_NEXT;
@@ -1218,11 +1237,12 @@ void elotto_task(void *pvParam)
      * at the head of every 'M'/'K' anyway. */
     slave_abort();
     focus_off();
-    g_ctl.paused     = false;
     g_run.elapsed_ms = elapsed_ms_now();
     bool aborted = g_ctl.abort_requested && !s_limit_end;
-    g_ctl.state = aborted ? ELOTTO_ABORTED : ELOTTO_DONE;
     evlog("Session %s after %d items", aborted ? "aborted" : "done",
           g_run.items_done);
+    g_ctl.state      = aborted ? ELOTTO_ABORTED : ELOTTO_DONE;
+    g_ctl.paused     = false;   /* cleared AFTER state leaves RUNNING so /pause cannot re-arm it */
+    __atomic_store_n(&g_ctl.task_alive, false, __ATOMIC_RELEASE);
     vTaskDelete(NULL);
 }

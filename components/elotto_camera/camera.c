@@ -63,7 +63,9 @@ static uint32_t s_fourcc = 0;       // V4L2 pixel format the driver was set to
  * the next pair it would extract, then raises s_dump_done. */
 static uint8_t          *s_dump_a, *s_dump_b;
 static uint32_t          s_dump_off;
-static volatile bool     s_dump_req, s_dump_done;
+static volatile bool     s_dump_req, s_dump_done, s_dump_busy;
+static volatile bool     s_ctrl_busy;
+static SemaphoreHandle_t s_reg_mutex;
 /* GET /camtest?bitscan=<s>. The capture task feeds every
  * pair to the accumulator while s_bs_on; s_bs_busy brackets its call, so the
  * handler can disarm and then wait until the task is out before reading. */
@@ -167,16 +169,24 @@ static volatile uint32_t s_qbuf_fails = 0;
  * After raising the flag the emptiness test has to be REPEATED, because a
  * reset may have landed just before it went up; a reset always leaves
  * tail == head, so re-testing catches every one of them. */
+static portMUX_TYPE  s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_consumer_active = false;
 
 /* Producer-side reset of the ring tail: wait out an in-flight consumer pop,
- * then drop every queued word. The wait is spin-bounded (see above) and in
- * practice returns immediately, because both call sites run between runs. */
+ * then atomically drop every queued word under s_ring_mux so read_words()
+ * cannot slip in with a stale tail between the check and the reset. */
 static void ring_reset_tail(void)
 {
-    while (s_consumer_active) { vTaskDelay(1); }
-    __sync_synchronize();
-    s_ring_tail = s_ring_head;
+    for (;;) {
+        portENTER_CRITICAL(&s_ring_mux);
+        if (!s_consumer_active) {
+            s_ring_tail = s_ring_head;
+            portEXIT_CRITICAL(&s_ring_mux);
+            return;
+        }
+        portEXIT_CRITICAL(&s_ring_mux);
+        vTaskDelay(1);
+    }
 }
 
 #define CAM_STALL_TIMEOUT_MS  2000
@@ -230,9 +240,10 @@ static void raw_runs_arm_initial(void) { s_raw.want_runs = s_raw_runs_on; }
  * saving vanishes into DQBUF. */
 
 static uint64_t s_run_ones = 0, s_run_bits = 0;
+static uint64_t s_win_run_ones = 0, s_win_run_bits = 0;
 /* Mini-run ones, as integer sums: σ of the z follows at publish time. */
 static uint64_t s_z_sum = 0, s_z_sumsq = 0;
-static int      s_z_n = 0;
+static uint32_t s_z_n = 0;
 // Autocorrelation: count positions where bit i AND bit i+L are both 1, so the
 // estimator can be mean-centred in publish_stats(). An agreement-rate estimator
 // would mix the stream's own bias into r (bias b inflates r by ~4b^2/(1-4b^2))
@@ -282,6 +293,7 @@ static double          s_probe_fps = 0.0;
 
 esp_err_t cam_reg_write(uint32_t regaddr, uint32_t value)
 {
+    if (s_fd < 0) return ESP_ERR_INVALID_STATE;
     esp_cam_sensor_reg_val_t regval = { .regaddr = regaddr, .value = value };
     struct v4l2_ext_control ctrl = {
         .id   = ESP_CAM_SENSOR_IOC_S_REG,
@@ -302,6 +314,7 @@ esp_err_t cam_reg_write(uint32_t regaddr, uint32_t value)
 
 esp_err_t cam_reg_read(uint32_t regaddr, uint32_t *value)
 {
+    if (s_fd < 0 || !value) return ESP_ERR_INVALID_STATE;
     esp_cam_sensor_reg_val_t regval = { .regaddr = regaddr, .value = 0 };
     struct v4l2_ext_control ctrl = {
         .id   = ESP_CAM_SENSOR_IOC_G_REG,
@@ -359,20 +372,22 @@ uint32_t cam_gain_max(void)
 static void imx_apply_dark_vts(void)
 {
     if (!cam_dark()) return;
+    if (s_reg_mutex) xSemaphoreTake(s_reg_mutex, portMAX_DELAY);
     cam_reg_write(0x0104, 1);
     cam_reg_write(0x0160, (IMX_DARK_VTS >> 8) & 0xFF);
     cam_reg_write(0x0161, IMX_DARK_VTS & 0xFF);
     cam_reg_write(0x0104, 0);
+    if (s_reg_mutex) xSemaphoreGive(s_reg_mutex);
 }
 
-static void cam_verify_regs(const char *when)
+static void cam_verify_regs(const char *when, uint32_t want_e, uint32_t want_g)
 {
     uint32_t exposure = 0, gain = 0;
     camera_get_exposure(&exposure, &gain);
-    ESP_LOGI(TAG_CAM, "regs[%s] %s exposure=%lu (want %d) gain=%lu (want %d)",
+    ESP_LOGI(TAG_CAM, "regs[%s] %s exposure=%lu (want %lu) gain=%lu (want %lu)",
              when, s_sensor_name,
-             (unsigned long)exposure, CONFIG_ELOTTO_CAM_REG_EXPOSURE,
-             (unsigned long)gain, CONFIG_ELOTTO_CAM_REG_GAIN);
+             (unsigned long)exposure, (unsigned long)want_e,
+             (unsigned long)gain, (unsigned long)want_g);
 }
 
 /* Welford over the mini-run z of ONE measurement window. Separate from
@@ -453,23 +468,28 @@ static void process_words(void)
     // IMX_DARK_VTS 1500 on rev 1.3). Per-window acz/bchi/Ser come from gcp.c.
     uint32_t ones = 0, ac1 = 0, ac2 = 0, ac3 = 0, ac4 = 0;
     uint32_t run_ones = (uint32_t)s_run_ones, run_bits = (uint32_t)s_run_bits;
+    uint32_t wrun_ones = (uint32_t)s_win_run_ones, wrun_bits = (uint32_t)s_win_run_bits;
     if (s_raw.want_runs) {
         for (uint32_t i = 0; i < n; ) {
-            uint32_t room = (MINIRUN_BITS - run_bits) / 32u;     /* >= 1 */
+            uint32_t r1 = (MINIRUN_BITS - run_bits) / 32u;
+            uint32_t r2 = (MINIRUN_BITS - wrun_bits) / 32u;
+            uint32_t room = r1 < r2 ? r1 : r2;
             uint32_t m = (n - i < room) ? n - i : room;
             uint32_t c[5];
             cam_words_stats(&s_wb[i], m, c);
             ones += c[0]; ac1 += c[1]; ac2 += c[2]; ac3 += c[3]; ac4 += c[4];
-            run_ones += c[0];
-            run_bits += 32u * m;
+            run_ones  += c[0]; run_bits  += 32u * m;
+            wrun_ones += c[0]; wrun_bits += 32u * m;
             i += m;
             if (run_bits >= MINIRUN_BITS) {
                 uint64_t o = run_ones;
-                s_z_n++;       s_z_sum += o;     s_z_sumsq += o * o;
-                /* Same mini-run, second accumulator, window-scoped. */
-                s_win_z_n++;   s_win_z_sum += o; s_win_z_sumsq += o * o;
-                run_ones = 0;
-                run_bits = 0;
+                s_z_n++; s_z_sum += o; s_z_sumsq += o * o;
+                run_ones = 0; run_bits = 0;
+            }
+            if (wrun_bits >= MINIRUN_BITS) {
+                uint64_t o = wrun_ones;
+                s_win_z_n++; s_win_z_sum += o; s_win_z_sumsq += o * o;
+                wrun_ones = 0; wrun_bits = 0;
             }
         }
         s_autocorr_both1[0] += ac1; s_autocorr_pairs[0] += 31u * (uint64_t)n;
@@ -480,14 +500,17 @@ static void process_words(void)
         for (uint32_t i = 0; i < n; i++) {
             uint32_t o1 = s_wb_raw[i];
             ones += o1;
-            run_ones += o1;
-            run_bits += 32u;
+            run_ones  += o1; run_bits  += 32u;
+            wrun_ones += o1; wrun_bits += 32u;
             if (run_bits >= MINIRUN_BITS) {
                 uint64_t o = run_ones;
-                s_z_n++;       s_z_sum += o;     s_z_sumsq += o * o;
-                s_win_z_n++;   s_win_z_sum += o; s_win_z_sumsq += o * o;
-                run_ones = 0;
-                run_bits = 0;
+                s_z_n++; s_z_sum += o; s_z_sumsq += o * o;
+                run_ones = 0; run_bits = 0;
+            }
+            if (wrun_bits >= MINIRUN_BITS) {
+                uint64_t o = wrun_ones;
+                s_win_z_n++; s_win_z_sum += o; s_win_z_sumsq += o * o;
+                wrun_ones = 0; wrun_bits = 0;
             }
         }
     }
@@ -495,11 +518,14 @@ static void process_words(void)
     s_ones_count     += ones;
     s_run_ones = run_ones;
     s_run_bits = run_bits;
+    s_win_run_ones = wrun_ones;
+    s_win_run_bits = wrun_bits;
 }
 
 static void win_stats_zero(void)
 {
     s_win_z_n = 0; s_win_z_sum = 0; s_win_z_sumsq = 0;
+    s_win_run_ones = 0; s_win_run_bits = 0;
     s_wp_n = 0;
 }
 
@@ -694,7 +720,7 @@ static void publish_stats(void)
     s_stats.ones_count        = s_ones_count;
     s_stats.bias              = bias;
     s_stats.sigma             = sigma;
-    s_stats.sigma_samples     = s_z_n;
+    s_stats.sigma_samples     = s_z_n > (uint32_t)INT32_MAX ? INT32_MAX : (int)s_z_n;
     /* Published as 0/0 until the window has enough mini-runs to mean anything;
      * the reader treats 0 samples as "no value", not as a quiet window. */
     s_stats.win_sigma_samples = (s_win_z_n >= WIN_SIGMA_MIN_N) ? (int)s_win_z_n : 0;
@@ -760,7 +786,6 @@ static void stats_reset_locked(void)
     s_raw.want_runs = s_raw_runs_on;
     s_us_wait = 0; s_us_ext = 0; s_us_rest = 0; s_us_cycle = 0;
     s_acct_pairs = 0; s_last_pair_us = 0;
-    s_cons_bits = 0; s_cons_us = 0;   // same window as everything else here
     memset(&s_pack, 0, sizeof(s_pack));  // a half-packed pair must not straddle
     ring_reset_tail();                   // drop unread old-setting words
     s_stream_start_us = esp_timer_get_time();
@@ -774,6 +799,7 @@ static void stats_reset_locked(void)
      * The health counters stay cumulative on purpose: ring_drops, consumer_waits
      * and stalls are read elsewhere as lifetime totals. */
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_cons_bits = 0; s_cons_us = 0;   // cleared under s_mutex to avoid RV32 64-bit tear
     s_stats.frame_pairs       = 0;
     s_stats.stuck_frame_count = 0;
     s_stats.bits_extracted    = 0;
@@ -829,14 +855,15 @@ static void camera_task(void *arg)
             .memory = V4L2_MEMORY_MMAP,
         };
         if (s_probe_req > 0) {
+            __sync_synchronize();
             /* Give the driver every buffer first: the point is to measure the
              * sensor, so it must never be waiting on us for somewhere to put a
              * frame. The first frame only starts the clock -- it may have been
              * finished long before the probe began. */
             if (have_first) { requeue(&first); have_first = false; }
-            int n = s_probe_req, got = 0;
+            int n = s_probe_req, got = 0, bad = 0;
             int64_t tp0 = 0;
-            while (got <= n) {
+            while (got <= n && bad < 200) {
                 struct v4l2_buffer pb = {
                     .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE,
                     .memory = V4L2_MEMORY_MMAP,
@@ -845,6 +872,10 @@ static void camera_task(void *arg)
                 if (pb.flags & V4L2_BUF_FLAG_DONE) {
                     if (got == 0) tp0 = esp_timer_get_time();
                     got++;
+                    bad = 0;
+                } else {
+                    bad++;
+                    vTaskDelay(1);
                 }
                 requeue(&pb);
             }
@@ -856,6 +887,7 @@ static void camera_task(void *arg)
              * again rather than publish a diluted one. */
             stats_reset_locked();
             pair_wait_us = 0;
+            __sync_synchronize();
             s_probe_done = true;
             continue;
         }
@@ -883,14 +915,14 @@ static void camera_task(void *arg)
 
         // Settling after a parameter change: throw the pair away rather than
         // extract from it, then open the window cleanly on the last one.
-        if (s_settle_pairs > 0) {
-            // Reset FIRST, clear the flag second. camera_stats_settled() is the
-            // caller's signal that the window is open, and the caller runs at a
-            // higher priority than this task — so a flag cleared before the
-            // reset lets it read the previous setting's numbers and call them
-            // the new window's.
-            if (s_settle_pairs == 1) stats_reset_locked();
-            s_settle_pairs--;
+        int sp_cur = __atomic_load_n(&s_settle_pairs, __ATOMIC_ACQUIRE);
+        if (sp_cur > 0) {
+            if (sp_cur == 1) stats_reset_locked();
+            /* CAS-decrement only while > 0 so cam_settle_cancel() cannot leave -1. */
+            int exp = sp_cur;
+            while (exp > 0 && !__atomic_compare_exchange_n(
+                       &s_settle_pairs, &exp, exp - 1, false,
+                       __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {}
             requeue(&first);
             requeue(&buf);
             have_first = false;
@@ -900,41 +932,53 @@ static void camera_task(void *arg)
             continue;
         }
 
-        /* The first pair after a flush request is not extracted at all
-         *: both its frames may predate the request (queued in the
-         * driver, or finished while the previous pair was extracted). Its
-         * buffers go straight back; the NEXT pair opens the window below. */
-        if (s_flush_pairs > 0 && s_flush_discard > 0) {
-            s_flush_discard--;
+        /* Read flush state atomically under s_ring_mux so RVWMO cannot reorder
+         * s_flush_pairs ahead of s_flush_discard/s_flush_dropped/s_wp_t0. */
+        bool do_discard = false, do_drop = false;
+        int64_t wp_t0 = 0;
+        portENTER_CRITICAL(&s_ring_mux);
+        if (s_flush_pairs > 0) {
+            if (s_flush_discard > 0) {
+                s_flush_discard--;
+                do_discard = true;
+            } else if (!s_flush_dropped) {
+                do_drop = true;
+            }
+        }
+        wp_t0 = s_wp_t0;
+        portEXIT_CRITICAL(&s_ring_mux);
+
+        if (do_discard) {
             requeue(&first);
             requeue(&buf);
             have_first = false;
-            pair_wait_us = 0;       // a discarded pair times nothing
+            pair_wait_us = 0;
             s_last_pair_us = 0;
             continue;
         }
 
-        /* Drop everything produced BEFORE this pair, then let this pair and any
-         * further owed pairs refill the ring. The packer goes too: it can hold
-         * up to 31 bits of the previous pair, which would otherwise be the one
-         * pre-window remnant left in an otherwise fresh window. */
-        if (s_flush_pairs > 0 && !s_flush_dropped) {
+        if (do_drop) {
             ring_reset_tail();
             memset(&s_pack, 0, sizeof(s_pack));
-            /* The window's first bit starts HERE, so the window sigma does too
-             *. This is the only place that knows it: the consumer asks
-             * for a flush and then waits, and everything produced before this
-             * line belongs to the previous window. */
             win_stats_zero();
+            portENTER_CRITICAL(&s_ring_mux);
             s_flush_dropped = true;
+            portEXIT_CRITICAL(&s_ring_mux);
         }
 
-        if (s_dump_req && s_dump_a && s_dump_b &&
-            s_frame_size >= CAM_DUMP_N && s_dump_off <= s_frame_size - CAM_DUMP_N) {
-            memcpy(s_dump_a, (const uint8_t *)s_bufs[first.index] + s_dump_off, CAM_DUMP_N);
-            memcpy(s_dump_b, (const uint8_t *)s_bufs[buf.index]   + s_dump_off, CAM_DUMP_N);
-            s_dump_req  = false;
-            s_dump_done = true;
+        if (s_dump_req) {
+            s_dump_busy = true;
+            __sync_synchronize();
+            if (s_dump_req && s_dump_a && s_dump_b &&
+                s_frame_size >= CAM_DUMP_N && s_dump_off <= s_frame_size - CAM_DUMP_N) {
+                memcpy(s_dump_a, (const uint8_t *)s_bufs[first.index] + s_dump_off, CAM_DUMP_N);
+                memcpy(s_dump_b, (const uint8_t *)s_bufs[buf.index]   + s_dump_off, CAM_DUMP_N);
+                __sync_synchronize();
+                s_dump_req  = false;
+                s_dump_done = true;
+            }
+            __sync_synchronize();
+            s_dump_busy = false;
         }
 
         int64_t t_ext0 = esp_timer_get_time();
@@ -948,7 +992,7 @@ static void camera_task(void *arg)
          * lag between exposure and dequeue cancels across the array. */
         {
             uint32_t wn = s_wp_n;
-            int64_t  dt = (t_first_us + t_ext0) / 2 - s_wp_t0;
+            int64_t  dt = (t_first_us + t_ext0) / 2 - wp_t0;
             if (wn < WIN_PAIR_MAX && dt >= 0 && dt < 0xFFFFFFFFLL) {
                 uint32_t nb = (uint32_t)(s_bits_extracted - wp_b0);
                 uint32_t no = (uint32_t)(s_ones_count - wp_o0);
@@ -991,8 +1035,10 @@ static void camera_task(void *arg)
         s_last_pair_us = t_end;
         pair_wait_us = 0;
 
+        portENTER_CRITICAL(&s_ring_mux);
         if (s_flush_pairs > 0 && s_flush_dropped && --s_flush_pairs == 0)
             s_flush_done = true;
+        portEXIT_CRITICAL(&s_ring_mux);
 
         /* ⚠ This loop DOES block on DQBUF at idle — the sensor delivers fewer
          * fps than the datasheet implies, and a loop waiting on frames absorbs
@@ -1027,7 +1073,8 @@ esp_err_t camera_init(void)
     raw_runs_arm_initial(); /* off at boot; sweep arms it */
 
     s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) return ESP_ERR_NO_MEM;
+    s_reg_mutex = xSemaphoreCreateMutex();
+    if (!s_mutex || !s_reg_mutex) { ret = ESP_ERR_NO_MEM; goto fail; }
 
     s_ring = heap_caps_malloc(RING_WORDS * sizeof(uint32_t),
                               MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -1042,7 +1089,7 @@ esp_err_t camera_init(void)
         goto fail;
     }
 
-#if CONFIG_ELOTTO_CAM_XCLK_PIN > 0
+#if CONFIG_ELOTTO_CAM_XCLK_PIN >= 0
     esp_cam_sensor_xclk_config_t xclk_cfg = {
         .esp_clock_router_cfg = {
             .xclk_pin     = CONFIG_ELOTTO_CAM_XCLK_PIN,
@@ -1146,16 +1193,17 @@ esp_err_t camera_init(void)
     if (!camera_set_exposure(boot_e, boot_g))
         ESP_LOGW(TAG_CAM, "boot exposure/gain did not latch");
     imx_apply_dark_vts();
-    if (s_sensor_pid != CAM_PID_IMX219) ov_boot_apply();
-    cam_verify_regs("after-write");
+    if (s_sensor_pid == CAM_PID_OV5647) ov_boot_apply();
+    cam_verify_regs("after-write", boot_e, boot_g);
 
     struct v4l2_requestbuffers req = {
         .count  = CAM_BUF_COUNT,
         .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE,
         .memory = V4L2_MEMORY_MMAP,
     };
-    if (ioctl(s_fd, VIDIOC_REQBUFS, &req) != 0) {
-        ESP_LOGE(TAG_CAM, "REQBUFS failed");
+    if (ioctl(s_fd, VIDIOC_REQBUFS, &req) != 0 || req.count < CAM_BUF_COUNT) {
+        ESP_LOGE(TAG_CAM, "REQBUFS failed (got %lu, want %d)",
+                 (unsigned long)req.count, CAM_BUF_COUNT);
         ret = ESP_FAIL;
         goto fail;
     }
@@ -1200,7 +1248,17 @@ esp_err_t camera_init(void)
         goto fail;
     }
 
-    cam_verify_regs("after-streamon");   // STREAMON rewrites sensor regs; confirm ours survived
+    cam_verify_regs("after-streamon", boot_e, boot_g);   // STREAMON may rewrite sensor regs
+    {
+        uint32_t re = 0, rg = 0;
+        camera_get_exposure(&re, &rg);
+        if (re != boot_e || rg != boot_g) {
+            ESP_LOGW(TAG_CAM, "STREAMON reset exposure/gain (%lu/%lu -> re-applying %lu/%lu)",
+                     (unsigned long)re, (unsigned long)rg,
+                     (unsigned long)boot_e, (unsigned long)boot_g);
+            camera_set_exposure(boot_e, boot_g);
+        }
+    }
     if (cam_dark()) {
         uint32_t vh = 0, vl = 0;
         cam_reg_read(0x0160, &vh); cam_reg_read(0x0161, &vl);
@@ -1241,12 +1299,15 @@ fail:
         s_fd = -1;
     }
     if (s_video_inited) { esp_video_deinit(); s_video_inited = false; }
-#if CONFIG_ELOTTO_CAM_XCLK_PIN > 0
+#if CONFIG_ELOTTO_CAM_XCLK_PIN >= 0
     if (s_xclk_handle) { esp_cam_sensor_xclk_free(s_xclk_handle); s_xclk_handle = NULL; }
 #endif
     if (s_ring) { heap_caps_free(s_ring); s_ring = NULL; }
     if (s_ring_raw) { heap_caps_free(s_ring_raw); s_ring_raw = NULL; }
     if (s_mutex) { vSemaphoreDelete(s_mutex); s_mutex = NULL; }
+    if (s_reg_mutex) { vSemaphoreDelete(s_reg_mutex); s_reg_mutex = NULL; }
+    s_frame_size = 0; s_frame_w = 0; s_frame_h = 0; s_fourcc = 0;
+    s_packed_raw10 = false; s_sensor_pid = 0; s_sensor_name = "unknown";
     return ret;
 #endif
 }
@@ -1295,23 +1356,18 @@ static bool read_words(uint32_t *out, uint32_t *out_raw, uint32_t n)
             waited++;
         }
 
-        /* Raised BEFORE the tail is touched, so a producer reset either
-         * completes entirely ahead of this (caught by the re-test below) or
-         * waits for the bump. See the note on s_consumer_active above. */
-        s_consumer_active = true;
-        __sync_synchronize();
-        /* ONE read of each volatile index, into locals. Both rings are then
-         * indexed with the same value, so a word and its LSB count cannot
-         * come from different slots. Only the producer moves head, and only
-         * forward, so every slot in [t, h) is published. */
+        /* Atomically snapshot [t, h) and claim s_consumer_active under
+         * s_ring_mux so ring_reset_tail() cannot reset the tail behind our
+         * back and have our post-copy store rewind it before the flush. */
+        portENTER_CRITICAL(&s_ring_mux);
         uint32_t t = s_ring_tail;
         uint32_t h = s_ring_head;
         if (t == h) {                       // a reset landed in the gap
-            s_consumer_active = false;
-            __sync_synchronize();
+            portEXIT_CRITICAL(&s_ring_mux);
             continue;                       // honour the flush, wait again
         }
-        __sync_synchronize();               // head first, then the words it published
+        s_consumer_active = true;
+        portEXIT_CRITICAL(&s_ring_mux);
 
         /* The contiguous stretch from t: up to head, or to the array's end
          * when head has wrapped (the next pass starts at slot 0). */
@@ -1323,10 +1379,10 @@ static bool read_words(uint32_t *out, uint32_t *out_raw, uint32_t n)
                 out_raw[i] = s_ring_raw ? s_ring_raw[t + i] : 0u;
             out_raw += k;
         }
-        __sync_synchronize();
+        portENTER_CRITICAL(&s_ring_mux);
         s_ring_tail = (t + k) % RING_WORDS;
-        __sync_synchronize();
         s_consumer_active = false;
+        portEXIT_CRITICAL(&s_ring_mux);
 
         out += k;
         n   -= k;
@@ -1374,27 +1430,24 @@ bool camera_raw_stream_ok(void) { return s_ring_raw != NULL; }
 void camera_stats_reset(int settle_pairs)
 {
     if (settle_pairs < 1) settle_pairs = 1;
-    s_settle_pairs = settle_pairs;       // capture task resets once it hits 0
+    __atomic_store_n(&s_settle_pairs, settle_pairs, __ATOMIC_RELEASE);
 }
 
 bool camera_stats_settled(void)
 {
-    return s_settle_pairs == 0;
+    return __atomic_load_n(&s_settle_pairs, __ATOMIC_ACQUIRE) <= 0;
 }
 
-/* Apply exposure/gain and CONFIRM by read-back. Writing these registers is not
- * proof they stuck — the driver rewrites the format array on S_FMT and some
- * OV5647 revisions latch exposure only via group-hold — and a calibration that
- * silently failed to apply a setting would score the previous one and "choose"
- * it. Returns false if the sensor did not take the value. */
 bool camera_set_exposure(uint32_t exposure, uint32_t gain)
 {
     if (s_fd < 0) return false;
     if (exposure < 1) exposure = 1;
-    if (exposure > 0xFFFF) exposure = 0xFFFF;
+    uint32_t emax = cam_dark() ? (IMX_DARK_VTS - 4u) : 0xFFFFu;
+    if (exposure > emax) exposure = emax;
     uint32_t gmax = cam_gain_max();
     if (gain > gmax) gain = gmax;
 
+    if (s_reg_mutex) xSemaphoreTake(s_reg_mutex, portMAX_DELAY);
     if (s_sensor_pid == CAM_PID_IMX219) {
         /* Group hold, then coarse integration (16-bit BE) and analog gain. */
         cam_reg_write(0x0104, 1);
@@ -1410,6 +1463,7 @@ bool camera_set_exposure(uint32_t exposure, uint32_t gain)
         cam_reg_write(0x3501, (exposure >> 4) & 0xFF);
         cam_reg_write(0x3502, (exposure << 4) & 0xF0);
     }
+    if (s_reg_mutex) xSemaphoreGive(s_reg_mutex);
 
     uint32_t re = 0, rg = 0;
     camera_get_exposure(&re, &rg);
@@ -1424,10 +1478,17 @@ bool camera_set_exposure(uint32_t exposure, uint32_t gain)
 
 void camera_get_exposure(uint32_t *exposure, uint32_t *gain)
 {
+    if (s_fd < 0) {
+        if (exposure) *exposure = 0;
+        if (gain)     *gain     = 0;
+        return;
+    }
+    if (s_reg_mutex) xSemaphoreTake(s_reg_mutex, portMAX_DELAY);
     if (s_sensor_pid == CAM_PID_IMX219) {
         uint32_t eh = 0, el = 0, g = 0;
         cam_reg_read(0x015A, &eh); cam_reg_read(0x015B, &el);
         cam_reg_read(0x0157, &g);
+        if (s_reg_mutex) xSemaphoreGive(s_reg_mutex);
         if (exposure) *exposure = ((eh & 0xFF) << 8) | (el & 0xFF);
         if (gain)     *gain     = g & 0xFF;
         return;
@@ -1435,6 +1496,7 @@ void camera_get_exposure(uint32_t *exposure, uint32_t *gain)
     uint32_t e0 = 0, e1 = 0, e2 = 0, g0 = 0, g1 = 0;
     cam_reg_read(0x3500, &e0); cam_reg_read(0x3501, &e1); cam_reg_read(0x3502, &e2);
     cam_reg_read(0x350a, &g0); cam_reg_read(0x350b, &g1);
+    if (s_reg_mutex) xSemaphoreGive(s_reg_mutex);
     if (exposure) *exposure = ((e0 & 0x0F) << 12) | ((e1 & 0xFF) << 4) | ((e2 & 0xF0) >> 4);
     if (gain)     *gain     = ((g0 & 0x03) << 8) | (g1 & 0xFF);
 }
@@ -1448,24 +1510,38 @@ void camera_get_geometry(uint32_t *w, uint32_t *h)
 void camera_ring_flush(int pairs)
 {
     if (pairs < 1) pairs = 1;
-    s_wp_t0         = esp_timer_get_time();   /* time zero of the window's slots */
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_ring_mux);
+    s_wp_t0         = now;        /* time zero of the window's slots */
     s_flush_done    = false;
     s_flush_dropped = false;
     s_flush_discard = 1;          /* the first pair after the request */
-    s_flush_pairs   = pairs;      /* last, so the capture task sees a full request */
+    s_flush_pairs   = pairs;
+    portEXIT_CRITICAL(&s_ring_mux);
 }
 
-bool camera_ring_flushed(void) { return s_flush_done; }
+bool camera_ring_flushed(void)
+{
+    portENTER_CRITICAL(&s_ring_mux);
+    bool done = s_flush_done;
+    portEXIT_CRITICAL(&s_ring_mux);
+    return done;
+}
 
 double camera_fps_probe(int frames, int timeout_ms)
 {
+    if (!camera_is_ready()) return 0.0;
     if (frames < 2) frames = 2;
     if (frames > 200) frames = 200;
     s_probe_done = false;
     s_probe_fps  = 0.0;
+    __sync_synchronize();
     s_probe_req  = frames;
     for (int waited = 0; waited < timeout_ms; waited += 20) {
-        if (s_probe_done) return s_probe_fps;
+        if (s_probe_done) {
+            __sync_synchronize();
+            return s_probe_fps;
+        }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     s_probe_req = 0;                 // give up; the task may still finish it
@@ -1502,7 +1578,26 @@ bool cam_lock(void)
 }
 void cam_unlock(void) { xSemaphoreGive(s_mutex); }
 
-void cam_settle_cancel(void)      { s_settle_pairs = 0; }
+bool cam_ctrl_enter(void)
+{
+    bool exp = false;
+    return __atomic_compare_exchange_n(&s_ctrl_busy, &exp, true, false,
+                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+void cam_ctrl_leave(void)
+{
+    __atomic_store_n(&s_ctrl_busy, false, __ATOMIC_RELEASE);
+}
+bool camera_ctrl_busy(void)
+{
+    return __atomic_load_n(&s_ctrl_busy, __ATOMIC_ACQUIRE);
+}
+bool cam_has_autocorr(void)
+{
+    return s_autocorr_pairs[0] > 0;
+}
+
+void cam_settle_cancel(void)      { __atomic_store_n(&s_settle_pairs, 0, __ATOMIC_RELEASE); }
 void cam_want_runs(bool on)       { s_raw_runs_on = on; }
 void cam_want_pixels(bool on)     { s_px_want = on; }
 void cam_autoload_hold(bool on)   { s_al_hold = on; }
@@ -1521,12 +1616,16 @@ esp_err_t cam_dump_pair(uint32_t *poff, const uint8_t **a, const uint8_t **b)
     off -= off % 10;
     s_dump_off  = off;
     s_dump_done = false;
+    __sync_synchronize();
     s_dump_req  = true;
     for (int i = 0; i < 300 && !s_dump_done; i++) vTaskDelay(pdMS_TO_TICKS(10));
     if (!s_dump_done) {
         s_dump_req = false;
+        __sync_synchronize();
+        for (int i = 0; i < 50 && s_dump_busy; i++) vTaskDelay(pdMS_TO_TICKS(10));
         return ESP_ERR_TIMEOUT;
     }
+    __sync_synchronize();
     *poff = off;
     *a = s_dump_a;
     *b = s_dump_b;
@@ -1563,6 +1662,7 @@ esp_err_t cam_bitscan_run(uint32_t sec, const cam_bitscan_t **out, double *el_s)
     s_bs_on = false;
     __sync_synchronize();
     if (!bs_wait_idle()) return ESP_FAIL;
+    __sync_synchronize();
     *el_s = (esp_timer_get_time() - t0) / 1e6;
     *out  = &s_bs;
     return ESP_OK;

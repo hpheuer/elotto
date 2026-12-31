@@ -8,6 +8,7 @@
 #include "esp_http_server.h"
 #include "nvs.h"
 #include "sensor.h"
+#include "pool.h"
 #include "camera.h"
 #include "elotto_ota.h"
 #include "start_params.h"
@@ -88,65 +89,57 @@ void prefs_send(httpd_req_t *req)
 
     static char js[1900];   /* httpd serialises handlers */
     int p = 0;
-    p += snprintf(js + p, sizeof(js) - p, "<script>(function(){var e;");
+#define JS_ADD(...) do { \
+    if (p < (int)sizeof(js) - 1) { \
+        int _n = snprintf(js + p, sizeof(js) - (size_t)p, __VA_ARGS__); \
+        if (_n > 0) p = (p + _n < (int)sizeof(js)) ? p + _n : (int)sizeof(js) - 1; \
+    } \
+} while (0)
+    JS_ADD("<script>(function(){var e;");
     if (run10 > 0)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numRunS');if(e)e.value='%.1f';",
-            run10 / 10.0);
+        JS_ADD("e=document.getElementById('numRunS');if(e)e.value='%.1f';",
+               run10 / 10.0);
     /* No stored scoring time (older NVS) → the field follows the stored ?run=. */
     if (srun10 == 0) srun10 = run10;
     if (srun10 > 0)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numSRunS');if(e)e.value='%.1f';",
-            srun10 / 10.0);
+        JS_ADD("e=document.getElementById('numSRunS');if(e)e.value='%.1f';",
+               srun10 / 10.0);
     if (have_mx)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numUnlimRuns');if(e)e.value='%u';",
-            (unsigned)maxruns);
+        JS_ADD("e=document.getElementById('numUnlimRuns');if(e)e.value='%u';",
+               (unsigned)maxruns);
     if (have_passes)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numPasses');if(e)e.value='%u';",
-            (unsigned)passes);
-    /* NVS already stores whole percents (pref_w100). The fields show that
-       number; doStart divides by 100. 0xff is "not stored". */
+        JS_ADD("e=document.getElementById('numPasses');if(e)e.value='%u';",
+               (unsigned)passes);
     if (lam != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numLam');if(e)e.value='%u';",
-            (unsigned)(lam > 100 ? 100 : lam));
+        JS_ADD("e=document.getElementById('numLam');if(e)e.value='%u';",
+               (unsigned)(lam > 100 ? 100 : lam));
     if (kmau != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKmau');if(e)e.value='%u';",
-            (unsigned)(kmau > 100 ? 100 : kmau));
+        JS_ADD("e=document.getElementById('numKmau');if(e)e.value='%u';",
+               (unsigned)(kmau > 100 ? 100 : kmau));
     if (kser != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKser');if(e)e.value='%u';",
-            (unsigned)(kser > 100 ? 100 : kser));
+        JS_ADD("e=document.getElementById('numKser');if(e)e.value='%u';",
+               (unsigned)(kser > 100 ? 100 : kser));
     if (kdisp != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKdisp');if(e)e.value='%u';",
-            (unsigned)(kdisp > 100 ? 100 : kdisp));
+        JS_ADD("e=document.getElementById('numKdisp');if(e)e.value='%u';",
+               (unsigned)(kdisp > 100 ? 100 : kdisp));
     if (kbyt != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKbyt');if(e)e.value='%u';",
-            (unsigned)(kbyt > 100 ? 100 : kbyt));
+        JS_ADD("e=document.getElementById('numKbyt');if(e)e.value='%u';",
+               (unsigned)(kbyt > 100 ? 100 : kbyt));
     if (ksync != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKsync');if(e)e.value='%u';",
-            (unsigned)(ksync > 100 ? 100 : ksync));
+        JS_ADD("e=document.getElementById('numKsync');if(e)e.value='%u';",
+               (unsigned)(ksync > 100 ? 100 : ksync));
     if (kz != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numKz');if(e)e.value='%u';",
-            (unsigned)(kz > 100 ? 100 : kz));
+        JS_ADD("e=document.getElementById('numKz');if(e)e.value='%u';",
+               (unsigned)(kz > 100 ? 100 : kz));
     if (fix != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numFix');if(e)e.value='%u';",
-            (unsigned)(fix > 6 ? 0 : fix));
+        JS_ADD("e=document.getElementById('numFix');if(e)e.value='%u';",
+               (unsigned)(fix > 6 ? 0 : fix));
     if (gappct != 0xff)
-        p += snprintf(js + p, sizeof(js) - p,
-            "e=document.getElementById('numGapPct');if(e)e.value='%u';",
-            (unsigned)(gappct > GAP_PCT_MAX ? GAP_PCT_MAX : gappct));
-    p += snprintf(js + p, sizeof(js) - p, "paintFormula();unlimHint();})();</script>");
-    if (p > 0 && p < (int)sizeof(js))
+        JS_ADD("e=document.getElementById('numGapPct');if(e)e.value='%u';",
+               (unsigned)(gappct > GAP_PCT_MAX ? GAP_PCT_MAX : gappct));
+    JS_ADD("paintFormula();unlimHint();})();</script>");
+#undef JS_ADD
+    if (p > 0 && p < (int)sizeof(js) - 1)
         elotto_chunk(req, js, p);
 }
 
@@ -163,7 +156,13 @@ static esp_err_t start_refuse(httpd_req_t *req, const char *msg)
 esp_err_t start_handler(httpd_req_t *req)
 {
     if (!origin_ok(req)) return ESP_OK;
-    if (g_ctl.state == ELOTTO_RUNNING) {
+    if (elotto_ota_updating()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req, "firmware update in progress");
+        return ESP_OK;
+    }
+    if (g_ctl.state == ELOTTO_RUNNING ||
+        __atomic_load_n(&g_ctl.task_alive, __ATOMIC_ACQUIRE)) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "session already running -- abort it first");
         return ESP_OK;
@@ -189,10 +188,10 @@ esp_err_t start_handler(httpd_req_t *req)
          * of the finished session stays labelled. RUNNING is
          * claimed BEFORE the task exists so a second /start hits 409. */
         const SessionCfg  old_cfg   = g_cfg;
-        const int         old_total = g_run.runs_total;
+        const RunStatus   old_run   = g_run;
         const ElottoState old_state = g_ctl.state;
+        const ElottoPhase old_phase = g_ctl.phase;
         g_cfg.mode           = parsed.mode;
-        g_run.runs_total     = 0;
         g_cfg.unlimited      = true;
         g_cfg.runs_cap       = parsed.runs_cap;
         g_cfg.scoring_passes = parsed.passes;
@@ -212,18 +211,41 @@ esp_err_t start_handler(httpd_req_t *req)
         g_cfg.k_sync         = parsed.k_sync;
         g_cfg.k_z            = parsed.k_z;
         g_cfg.pool_fix       = parsed.fix;
+        /* Withdraw the previous pool and clear live progress before claiming
+         * RUNNING so /status never serves stale previous-session progress/pool
+         * while elotto_task starts up. */
+        pool_withdraw();
+        g_run.runs_total      = 0;
+        g_run.items_done      = 0;
+        g_run.round           = 0;
+        g_run.round_base      = 0;
+        g_run.round_item_base = 0;
+        g_run.round_total     = 0;
+        g_run.round_start_ms  = 0;
+        g_run.scoring_done    = 0;
+        g_run.scoring_total   = 0;
+        g_run.scoring_pass    = 0;
+        g_run.scoring_euro    = 0;
+        g_run.scoring_start_ms = 0;
+        g_run.elapsed_ms      = 0;
         /* Cleared HERE, before RUNNING, and nowhere in the session task: an
          * /abort or /pause that arrives while the task is starting must hold. */
         g_ctl.abort_requested = false;
         g_ctl.paused          = false;
-        g_ctl.state          = ELOTTO_RUNNING;
+        g_ctl.noise_stalled   = false;
+        g_ctl.fault[0]        = '\0';
+        g_ctl.phase           = PHASE_CALIBRATE;
+        __atomic_store_n(&g_ctl.task_alive, true, __ATOMIC_RELEASE);
+        g_ctl.state           = ELOTTO_RUNNING;
         /* PINNED to the core the extraction task is NOT on. See
          * ELOTTO_CAM_CONSUMER_CORE in camera.h. */
         if (xTaskCreatePinnedToCore(elotto_task, "elotto", ELOTTO_TASK_STACK, NULL, 5, NULL,
                                     ELOTTO_CAM_CONSUMER_CORE) != pdPASS) {
-            g_cfg            = old_cfg;
-            g_run.runs_total = old_total;
-            g_ctl.state      = old_state;
+            g_cfg        = old_cfg;
+            g_run        = old_run;
+            g_ctl.phase  = old_phase;
+            g_ctl.state  = old_state;
+            __atomic_store_n(&g_ctl.task_alive, false, __ATOMIC_RELEASE);
             httpd_resp_set_status(req, "500 Internal Server Error");
             httpd_resp_sendstr(req, "no heap for the session task");
             return ESP_OK;

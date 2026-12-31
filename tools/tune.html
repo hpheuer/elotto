@@ -129,7 +129,7 @@ function renderTable(name, steps){
   let h = '<table><tr><th>exp</th><th>mean_px</th><th>ratio</th><th>raw σ</th><th>ac1</th></tr>';
   const last = steps[steps.length-1];
   for (const s of steps){
-    const sigFlag = (s.mean_px >= 10 && s.raw_sigma > 1.4) ? ' class="flag"' : '';
+    const sigFlag = (s.raw_sigma > 1.4) ? ' class="flag"' : '';
     const acFlag  = Math.abs(s.ac1) > 0.005 ? ' class="flag"' : '';
     const rFlag   = (s===last && s.ratio>0 && s.ratio<1.7) ? ' class="flag"' : '';
     h += '<tr><td>'+s.exposure+'</td><td>'+s.mean_px.toFixed(1)+'</td>'+

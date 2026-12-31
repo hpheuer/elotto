@@ -110,8 +110,8 @@ rank in the pass tables, scoring windows in a ranking of their own (`scorelog.c`
 ⚠ **The reference holds only for a camera that reads 0 and 1 in the dark.** A constant offset ranks that camera's windows,
 not items. `ref_check()` compares every node's session mean and σ per channel with 0 and 1: Log line, `/status` `ref_bad`,
 the node table's `reference` column. An IMX219 fits; an OV5647's LSB bias does not.
-⛔ **R grows with the strength of the deviation AND with how many nodes share it.** Mau counts only −, Disp and Byt
-only + (per node); Z and Ser either sign.
+⛔ **R grows with the strength of the deviation AND with how many nodes share it.** Mau counts only −, Ser and Byt
+only + (per node); Z and Disp either sign.
 ⛔ **Nothing truncates an extreme item, and nothing is clamped to 0** — R is signed, 0 is ordinary.
 ⚠ R is computed from the per-node values and stored in the row; it cannot be rebuilt from the columns. NaN = not
 ranked, never 0.

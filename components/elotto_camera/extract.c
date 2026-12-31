@@ -39,7 +39,7 @@ void cam_extract_ref(const uint8_t *a, const uint8_t *b, uint32_t n,
     int      accn = st->bitacc_n;
     uint32_t zeros = 0, psum = 0;
     uint8_t  any = 0;
-    uint32_t rw = 0;
+    uint32_t rw = (accn > 0) ? cam_popcount32(acc & ((1u << accn) - 1u)) : 0u;
 
     for (uint32_t i = 0; i < n; i++) {
         psum += a[i];
@@ -107,7 +107,8 @@ void cam_extract_fast(const uint8_t *a, const uint8_t *b, uint32_t n,
      * mini-run sums stay 64-bit — mr_sumsq grows by up to 3200² per term.
      * ⚠ `bits` counts PIXELS CONSUMED and every path below consumes all of
      * them, so it is not incremented in any loop: it is `n`, added at the end. */
-    uint32_t r_word     = 0;             /* ones since the last emit         */
+    const uint32_t init_rw = (accn > 0) ? cam_popcount32(acc & ((1u << accn) - 1u)) : 0u;
+    uint32_t r_word     = init_rw;       /* ones since the last emit         */
     uint32_t r_ones     = 0;             /* ones in the words already emitted */
     uint32_t r_run_ones = raw ? raw->run_ones : 0u;
     uint32_t r_run_bits = raw ? raw->run_bits : 0u;
@@ -145,7 +146,7 @@ void cam_extract_fast(const uint8_t *a, const uint8_t *b, uint32_t n,
      * If the two frames happen to differ in alignment mod 4 this condition
      * never clears and the whole frame goes byte-wise -- correct, just slow.
      * The V4L2 buffers are DMA-aligned, so it does not happen here. */
-    while (i < n && ((accn % k) != 0 ||
+    while (i < n && ((accn % k) != 0 || (raw && (r_run_bits & 3u) != 0) ||
                      (((uintptr_t)(a + i) | (uintptr_t)(b + i)) & 3u))) {
         psum += a[i];
         uint8_t d = (uint8_t)(b[i] - a[i]);
@@ -223,7 +224,7 @@ void cam_extract_fast(const uint8_t *a, const uint8_t *b, uint32_t n,
     }
 
     if (raw) {
-        raw->ones     += r_ones + r_word;   /* r_word: the unemitted partial */
+        raw->ones     += r_ones + r_word - init_rw; /* subtract carried partial bits */
         raw->bits     += n;                 /* every path consumed all of it */
         raw->run_ones  = r_run_ones;
         raw->run_bits  = r_run_bits;
@@ -270,7 +271,7 @@ static volatile bool s_r10_ok;
 
 static void r10_tables_init(void)
 {
-    if (s_r10_ok) return;
+    if (s_r10_ok) { __sync_synchronize(); return; }
     for (uint32_t x = 0; x < 256; x++) {
         uint32_t nib = ((x & 0x01u) << 3) | ((x & 0x04u) >> 0) |
                        ((x & 0x10u) >> 3) | ((x & 0x40u) >> 6);
@@ -303,7 +304,8 @@ void cam_extract_raw10_ref(const uint8_t *a, const uint8_t *b, uint32_t n,
     uint32_t acc  = st->bitacc;
     int      accn = st->bitacc_n;
 
-    uint32_t r_word = 0, r_ones = 0;
+    const uint32_t init_rw = (accn > 0) ? cam_popcount32(acc & ((1u << accn) - 1u)) : 0u;
+    uint32_t r_word = init_rw, r_ones = 0;
     uint32_t r_run_ones = raw->run_ones, r_run_bits = raw->run_bits, r_mr_n = 0;
     uint64_t r_mr_sum = 0, r_mr_sumsq = 0;
     const bool wr = raw->want_runs;
@@ -364,7 +366,7 @@ void cam_extract_raw10_ref(const uint8_t *a, const uint8_t *b, uint32_t n,
     }
     st->bitacc = acc; st->bitacc_n = accn;
 
-    raw->ones     += r_ones + r_word;
+    raw->ones     += r_ones + r_word - init_rw;
     raw->bits     += groups * 4;
     raw->run_ones  = r_run_ones;
     raw->run_bits  = r_run_bits;
@@ -432,7 +434,8 @@ void r10_fast_body(const uint8_t *a, const uint8_t *b, uint32_t n,
     int      accn = st->bitacc_n;
 
     /* The monitor in locals, as in cam_extract_fast(). */
-    uint32_t r_word = 0, r_ones = 0;
+    const uint32_t init_rw = (accn > 0) ? cam_popcount32(acc & ((1u << accn) - 1u)) : 0u;
+    uint32_t r_word = init_rw, r_ones = 0;
     uint32_t r_run_ones = raw->run_ones, r_run_bits = raw->run_bits, r_mr_n = 0;
     uint64_t r_mr_sum = 0, r_mr_sumsq = 0;
     const bool wr = raw->want_runs;
@@ -553,7 +556,7 @@ void r10_fast_body(const uint8_t *a, const uint8_t *b, uint32_t n,
     st->bitacc = acc; st->bitacc_n = accn;
 
     const uint32_t npix = groups * 4;
-    raw->ones     += r_ones + r_word;
+    raw->ones     += r_ones + r_word - init_rw;
     raw->bits     += npix;
     raw->run_ones  = r_run_ones;
     raw->run_bits  = r_run_bits;
@@ -669,18 +672,19 @@ void cam_words_stats(const uint32_t *w, uint32_t n, uint32_t out[5])
  *
  * BENCH_MIN/MAX only bound what a caller may ask for; nothing here assumes a
  * particular size. */
-#define BENCH_MIN     (64u * 1024u)
+#define BENCH_MIN     (128u * 1024u)
 #define BENCH_MAX     (2048u * 1024u)
 #define BENCH_WORDS_FOR(n)   ((n) / 32u + 8u)
 
 /* `ro_hash` folds the per-word raw-ones count handed to emit, in order: it is
  * what process_word() stores beside each word, and a path that put the right
  * total on the wrong words would pass every aggregate check. */
-typedef struct { uint32_t *buf; uint32_t n, cap; uint32_t ro_hash; } collect_t;
+typedef struct { uint32_t *buf; uint32_t n, cap; uint32_t ro_hash; bool ro_bad; } collect_t;
 
 static void collect_emit(uint32_t w, uint32_t ro, void *ctx)
 {
     collect_t *c = (collect_t *)ctx;
+    if (ro != cam_popcount32(w)) c->ro_bad = true;
     c->ro_hash = c->ro_hash * 31u + ro;
     if (c->n < c->cap) c->buf[c->n] = w;
     c->n++;
@@ -747,7 +751,7 @@ static bool case_equal_fn(extract_fn ref, extract_fn fast,
      * stream, the monitor, the stuck verdict and the packer are compared. */
     cam_pack_t s1 = {0}, s2 = {0};
     if (pk0) { s1 = *pk0; s2 = *pk0; }
-    collect_t c1 = { wa, 0, cap, 0 }, c2 = { wb, 0, cap, 0 };
+    collect_t c1 = { wa, 0, cap, 0, false }, c2 = { wb, 0, cap, 0, false };
     uint32_t z1 = 0, z2 = 0, a1 = 0, a2 = 0, p1 = 0, p2 = 0;
     /* The runs channel is ARMED here: it is gated at runtime, and a self-test
      * that left it off would compare two zeros and call the paths equal. */
@@ -820,7 +824,7 @@ static bool case_equal_fn(extract_fn ref, extract_fn fast,
             rep->what = 5; rep->bad_at = i; rep->ref_w = wa[i]; rep->fast_w = wb[i];
             return false;
         }
-    if (c1.ro_hash != c2.ro_hash) {
+    if (c1.ro_hash != c2.ro_hash || c1.ro_bad || c2.ro_bad) {
         rep->what = 10; rep->ref_w = c1.ro_hash; rep->fast_w = c2.ro_hash;
         return false;
     }
@@ -967,6 +971,17 @@ bool cam_extract_selftest(cam_selftest_t *out, uint32_t bytes)
     for (uint32_t i = 0; i < BENCH_BYTES; i++) b[i] = (uint8_t)(a[i] + (xs32(&rs) & 3u) - 1u);
     cases++; if (!failed && !case_equal(a, b, 1023, wa, wb, BENCH_WORDS, &w, out)) failed = cases;
     cases++; if (!failed && !case_equal(a + 1, b + 3, 4095, wa, wb, BENCH_WORDS, &w, out)) failed = cases;
+    /* 6: carried partial word + misaligned run_bits on RAW8. */
+    {
+        cam_pack_t pk0 = { .bitacc = 0xAu, .bitacc_n = 4 };
+        cam_raw_t  rw0 = {0};
+        rw0.run_bits = CAM_RAW_MINIRUN_BITS - 10; rw0.run_ones = 5;
+        rw0.prev = 1; rw0.have_prev = true;
+        cases++;
+        if (!failed && !case_equal_fn(cam_extract_ref, cam_extract_fast, a, b, 4095,
+                                      wa, wb, BENCH_WORDS, &w, out, &pk0, &rw0, true))
+            failed = cases;
+    }
 
     out->cases = cases;
     out->failed_case = failed;
@@ -981,6 +996,11 @@ bool cam_extract_selftest(cam_selftest_t *out, uint32_t bytes)
         int n10 = 0;
         int f10 = r10_cases(cam_extract_raw10_fast, true,
                             a, b, BENCH_BYTES, wa, wb, BENCH_WORDS, &rr, &n10);
+        if (f10 < 0) {
+            heap_caps_free(a); heap_caps_free(b);
+            heap_caps_free(wa); heap_caps_free(wb);
+            return false;
+        }
         out->r10_cases       = n10;
         out->r10_failed_case = f10;
         out->r10_equal       = (f10 == 0) && out->popcount_ok;
@@ -995,6 +1015,11 @@ bool cam_extract_selftest(cam_selftest_t *out, uint32_t bytes)
         n10 = 0;
         f10 = r10_cases(cam_extract_raw10_lsb, false,
                         a, b, BENCH_BYTES, wa, wb, BENCH_WORDS, &rr, &n10);
+        if (f10 < 0) {
+            heap_caps_free(a); heap_caps_free(b);
+            heap_caps_free(wa); heap_caps_free(wb);
+            return false;
+        }
         out->r10l_failed_case = f10;
         out->r10l_equal       = (f10 == 0) && out->popcount_ok;
         out->r10l_what        = rr.what;
@@ -1006,7 +1031,7 @@ bool cam_extract_selftest(cam_selftest_t *out, uint32_t bytes)
     int64_t t0;
     volatile uint32_t sink = 0;
     cam_pack_t st;
-    uint32_t z, an, ps;
+    uint32_t z, an, ps = 0;
 
     t0 = esp_timer_get_time();
     { uint32_t o = 0;

@@ -67,6 +67,13 @@ static esp_err_t pause_handler(httpd_req_t *req)
         on = (val[0] == '1');
     }
     g_ctl.paused = on;
+    /* Re-check in case elotto_task finished concurrently and already left RUNNING. */
+    if (g_ctl.state != ELOTTO_RUNNING) {
+        g_ctl.paused = false;
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req, "session already ended");
+        return ESP_OK;
+    }
     httpd_resp_sendstr(req, on ? "paused" : "running");
     return ESP_OK;
 }
@@ -189,6 +196,9 @@ void start_webserver(void)
      * TCP connect followed by an immediate close. That matters because pulling
      * `/camlog` mid-session is the documented procedure. */
     cfg.max_open_sockets  = 12;
+    /* Pin httpd off the extraction core (ELOTTO_CAM_TASK_CORE): at prio 5 it
+     * outranks cam_task (prio 4) and would preempt extraction on polls. */
+    cfg.core_id           = ELOTTO_CAM_CONSUMER_CORE;
     httpd_handle_t srv = NULL;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
     static const httpd_uri_t uris[] = {
@@ -217,14 +227,12 @@ void start_webserver(void)
     }
 
     /* /update, /boot, /reboot, /poison, /otainfo — the same shared code the
-     * factory updater runs. */
-    elotto_ota_register(srv, session_running);
-
-    /* Only now is this image proven reachable, which is the criterion that
-     * matters: an app that answers here can always be replaced over the wire,
-     * however broken its measurement logic. Marking valid any earlier would
-     * hand rollback's protection away for nothing. */
-    elotto_ota_mark_valid();
+     * factory updater runs. Only disarm rollback if OTA actually registered. */
+    if (elotto_ota_register(srv, session_running) == ESP_OK) {
+        elotto_ota_mark_valid();
+    } else {
+        ESP_LOGE(TAG, "OTA register failed — leaving image unvalidated for rollback");
+    }
 
     ESP_LOGI(TAG, "Webserver running");
 }

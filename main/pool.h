@@ -112,7 +112,7 @@ void      score_acc_begin(int ix, int max_val, int pool_size);
 void      score_health_pass(int n, double sum, double sumsq);  /* a pass closed: its z */
 void      score_publish_live(int ix);
 bool      score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix);
-void      fake_pick_pool(int max_val, int n, uint8_t *pool, float *out_z);
+void      fake_pick_pool(int max_val, int n, int fix, uint8_t *pool, float *out_z);
 void      pool_log(const uint8_t *pm, int nm, const uint8_t *pe, int ne,
                    int fix);
 

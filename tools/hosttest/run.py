@@ -226,6 +226,25 @@ m1=L.q_null(10,C.c_float(.5),1,0); sd1=L.q_null(10,C.c_float(.5),1,1)
 qs1=[L.q_one_wh(d(.5*sum(x*x for x in u)+.5*sum(u)**2),C.c_float(m1),C.c_float(sd1)) for u in [[max(0.,R.gauss(0,1)) for _ in range(10)] for _ in range(10000)]]
 m1e=sum(qs1)/len(qs1); s1e=samp(qs1); sk1=sum((x-m1e)**3 for x in qs1)/len(qs1)/(s1e**3)
 ck('Q normalization removes skew (two-sided r* & one-sided WH)',abs(m2)<.05 and abs(s2-1)<.04 and abs(sk2)<.10 and abs(m1e)<.05 and abs(s1e-1)<.04 and abs(sk1)<.10,f'2s: m={m2:+.3f} s={s2:.3f} sk={sk2:+.3f}; 1s: m={m1e:+.3f} s={s1e:.3f} sk={sk1:+.3f}')
+# verify q_two_rstar is strictly monotone & continuous across Q = k1 (centre formula sign check)
+bad_q=0; max_dq=0.0
+for k in (1,2,3,5,10):
+    for lam in (0.0,0.1,0.25,0.5,0.75,1.0):
+        pr=None; k1=float(k)
+        pts=sorted(set([round(max(1e-6,k1+0.002*i),6) for i in range(-100,101)]+[round(0.05*k1*i,6) for i in range(1,60)]))
+        for x in pts:
+            g=L.q_two_rstar(d(x),k,C.c_float(lam))
+            if not fin(g): bad_q+=1
+            elif pr is not None:
+                if g<=pr: bad_q+=1
+                if abs(x-k1)<0.05: max_dq=max(max_dq,g-pr)
+            pr=g
+ck('q_two_rstar strictly monotone and continuous at Q=k1',bad_q==0 and max_dq<0.05,f'{bad_q} violations, max step near k1={max_dq:.4f}')
+# verify tiny positive weights do not underflow w2 to 0 in rank_window
+u_tw=noise(1)
+W(1e-25,0.5,1e-25,1e-25,1e-25,1e-25,1e-25); g_tw=run(u_tw,[F(0.7)])[0][6]
+W(1.0,0.5,1.0,1.0,1.0,1.0,1.0); g_1w=run(u_tw,[F(0.7)])[0][6]
+ck('rank_window tiny positive weights match unit weights',fin(g_tw) and abs(g_tw-g_1w)<1e-6,f'tiny={g_tw} unit={g_1w}')
 # verify Ser non-cancelling WH transform formula: +4 at lag 1 and -4 at lag 2 give large +z, not 0
 s2_ser = 4.0**2 + (-4.0)**2 + 0.0 + 0.0
 z_ser_wh = ((s2_ser/4.0)**(1/3) - (1.0 - 2.0/36.0)) / math.sqrt(2.0/36.0)
@@ -247,6 +266,11 @@ def compact(cap,used=0):
 e,h,f=compact(25000); top=sorted(sorted(range(n),key=lambda j:-v[j])[:1000])
 ck('compaction: top 1000 held, the rest in the full table',not e and h==top and sorted(h+f)==list(range(n)))
 ck('compaction: ends the session while one more still fits',compact(25000,25000-1000-900+1)[0]==1 and compact(25000,25000-1000-900)[0]==0)
+def compact_q(quar,cap,used=0):
+    h=(C.c_int16*2000)(); f=(C.c_int16*2000)(); a=C.c_int(); b=C.c_int()
+    e=L.compact_q((C.c_float*n)(*v),(C.c_uint8*n)(*quar),n,cap,used,h,C.byref(a),f,C.byref(b)); return e,h[:a.value],f[:b.value]
+q_half=[1 if i<1500 else 0 for i in range(n)]   # 1500 quarantined -> only w=400 held, needs NUM_RUNS-400=1600 free after pushing 1500
+ck('compaction: quarantined rows reserve NUM_RUNS-w free slots',compact_q(q_half,25000,25000-1500-1600+1)[0]==1 and compact_q(q_half,25000,25000-1500-1600)[0]==0)
 e,h,f=compact(0); ck('compaction: without a full table every row is held',not e and h==list(range(n)) and not f)
 # 7 null of Sync, independent cameras
 def job(a): o=(d*13)(); L.mc(C.c_uint64(a[0]),a[1],a[2],a[3],o); return list(o)

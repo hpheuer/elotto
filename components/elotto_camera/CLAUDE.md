@@ -11,7 +11,7 @@ reach it only through `camera_int.h`.
 `esp_video` probes both chips: OV5647 at I2C 0x36, IMX219 at 0x10. An IMX219 streams packed RAW10
 (4 pixels in 5 bytes); the extractor takes the 10-bit LSB. An OV5647 streams RAW10 1920×1080 unbinned
 on the slaves, RAW8 800×800 on the master (`sdkconfig.defaults` per repo). `/linearity` `px` is above
-black, pedestal 16 subtracted.
+black (pedestal 16 subtracted on IMX219).
 The sweep picks on `raw_sigma` because dispersion is what `rank_key()` divides by and what soft-down
 trips on.
 
@@ -51,7 +51,7 @@ frame end. A faster extractor pays only when it crosses a frame boundary (3 → 
   `ms_rest`.
 - **`GET /camtest`** runs the byte-wise reference against the word-wise path on the node's own
   silicon; `cam_extract_ref()` stays compiled in as the definition of correct.
-  ⛔ **Do not change the live extractor without it.** 409 while measuring; master only.
+  ⛔ **Do not change the live extractor without it.** 409 while measuring; runs on every node.
   Its `ns_*` vary ~10 % (it benchmarks while the capture task extracts) — for live cost read
   `ms_extract` from `/diagjson`.
 

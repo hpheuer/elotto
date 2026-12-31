@@ -62,6 +62,11 @@ cam_frame_t cam_frame(void);
 /* The lock the published statistics use. false = no camera, nothing is held. */
 bool cam_lock(void);
 void cam_unlock(void);
+/* Exclusive control latch for HTTP sensor operations (/expose, /linearity, /camtest). */
+bool cam_ctrl_enter(void);
+void cam_ctrl_leave(void);
+/* True when autocorr_lag[] has samples since the last stats reset (armed). */
+bool cam_has_autocorr(void);
 
 /* Drop a settle countdown that no frame will run down (no frames arriving). */
 void cam_settle_cancel(void);

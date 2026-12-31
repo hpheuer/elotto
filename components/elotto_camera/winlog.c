@@ -74,24 +74,27 @@ void camera_winlog_new_session(void)
 
 void camera_winlog_reset_record(void)
 {
+    if (!cam_lock()) return;
     memset(&s_serstat, 0, sizeof(s_serstat));
+    cam_unlock();
 }
 
 void camera_winlog_push(uint32_t tag, double mau, const camera_stats_t *cs)
 {
     if (!cs) return;
+    if (!cam_lock()) return;
     if (!s_winlog) {
         /* calloc, not malloc: a partially written ring read by /camlog before
          * the first push completes would serve uninitialised floats as camera
-         * statistics-> */
+         * statistics. */
         s_winlog = calloc(CAM_WINLOG_N, sizeof(cam_winlog_t));
         if (!s_winlog) {
+            cam_unlock();
             ESP_LOGW(TAG_CAM, "winlog: %d entries would not allocate -- log off",
                      CAM_WINLOG_N);
             return;
         }
     }
-    if (!cam_lock()) return;
     cam_winlog_t *e = &s_winlog[s_winlog_head];
     e->t_ms  = (uint32_t)(esp_timer_get_time() / 1000);
     e->tag   = tag;
@@ -103,7 +106,7 @@ void camera_winlog_push(uint32_t tag, double mau, const camera_stats_t *cs)
     e->sig   = (float)cs->sigma;
     e->bias  = (float)cs->bias;
     e->px    = (float)cs->mean_pixel_level;
-    e->ac1   = (float)cs->autocorr_lag[0];
+    e->ac1   = cam_has_autocorr() ? (float)cs->autocorr_lag[0] : NAN;
     e->zdiff = (float)cs->zero_diff_frac;
     e->mau   = (float)mau;
     bool any = false;
@@ -131,9 +134,11 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
-    if (!s_winlog || s_winlog_n == 0) {
+    if (!s_winlog || s_winlog_n == 0 || !cam_lock()) {
         snprintf(buf, sizeof(buf),
-                 "{\"n\":0,\"dropped\":0,\"cap\":%d,\"ses\":%lu,\"win\":[]}",
+                 "{\"n\":0,\"dropped\":0,\"cap\":%d,\"ses\":%lu,"
+                 "\"rec\":{\"n\":0,\"hit\":[0,0,0,0,0],\"max\":[0.00,0.00,0.00,0.00,0.00],"
+                 "\"tag\":[0,0,0,0,0]},\"win\":[]}",
                  CAM_WINLOG_N, (unsigned long)s_winlog_ses);
         httpd_resp_sendstr(req, buf);
         return ESP_OK;
@@ -144,7 +149,6 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
      * stall the capture task's publish_stats() for as long as the client takes
      * to read. A push during the send overwrites the oldest entry, which shows
      * up as a `dropped` that moved -- honest, and better than a stalled sensor. */
-    cam_lock();
     uint32_t n = s_winlog_n, head = s_winlog_head, drop = s_winlog_dropped;
     typeof(s_serstat) ss = s_serstat;
     cam_unlock();
@@ -167,8 +171,9 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
      * sits n back from it. */
     uint32_t start = (head + CAM_WINLOG_N - n) % CAM_WINLOG_N;
     for (uint32_t i = 0; i < n; i++) {
+        if (req->user_ctx == ELOTTO_SEND_FAILED) break;
         cam_winlog_t e;
-        cam_lock();
+        if (!cam_lock()) break;
         e = s_winlog[(start + i) % CAM_WINLOG_N];
         cam_unlock();
         /* `wlo`: wsig more than 3 SE BELOW 1, SE = 1/√(2(wn−1)). Negative
@@ -177,31 +182,36 @@ esp_err_t camera_winlog_send_json(void *httpd_req)
          * one-sided. A flag to read, never an exclusion. */
         int wlo = (e.wn > 1) &&
                   (double)e.wsig < 1.0 - 3.0 / sqrt(2.0 * (double)(e.wn - 1));
-        char mau[16];
+        char mau[16], ac1[16];
         if (isfinite((double)e.mau)) snprintf(mau, sizeof(mau), "%.3f", (double)e.mau);
         else                         snprintf(mau, sizeof(mau), "null");
+        if (isfinite((double)e.ac1)) snprintf(ac1, sizeof(ac1), "%.4f", (double)e.ac1);
+        else                         snprintf(ac1, sizeof(ac1), "null");
         /* acz[4] and bchi, each null when the window carried none. */
         char ser[80];
         int  sp = 0;
         for (int k = 0; k < CAM_SER_N; k++) {
             float v = k < 4 ? e.acz[k] : e.bchi;
-            if (v > 9999.0f) v = 9999.0f;          /* keeps `ser` inside its buffer */
-            if (v < -9999.0f) v = -9999.0f;
             const char *pre = k == 0 ? "\"acz\":[" : k == 4 ? "],\"bchi\":" : ",";
-            if (isfinite((double)v)) sp += snprintf(ser + sp, sizeof(ser) - sp, "%s%.2f", pre, (double)v);
-            else                     sp += snprintf(ser + sp, sizeof(ser) - sp, "%snull", pre);
+            if (isfinite((double)v)) {
+                if (v > 9999.0f)  v = 9999.0f;     /* keeps `ser` inside its buffer */
+                if (v < -9999.0f) v = -9999.0f;
+                sp += snprintf(ser + sp, sizeof(ser) - (size_t)sp, "%s%.2f", pre, (double)v);
+            } else {
+                sp += snprintf(ser + sp, sizeof(ser) - (size_t)sp, "%snull", pre);
+            }
         }
         len = snprintf(buf, sizeof(buf),
             "%s{\"ses\":%lu,\"t_ms\":%lu,\"tag\":%lu,\"wsig\":%.4f,\"wn\":%ld,"
             "\"wlo\":%d,\"mau\":%s,%s,"
             "\"rsig\":%.4f,\"rbias\":%.6f,\"sig\":%.4f,\"bias\":%.6f,"
-            "\"px\":%.2f,\"ac1\":%.4f,\"zdiff\":%.4f}",
+            "\"px\":%.2f,\"ac1\":%s,\"zdiff\":%.4f}",
             i ? "," : "", (unsigned long)e.ses,
             (unsigned long)e.t_ms, (unsigned long)e.tag,
             (double)e.wsig, (long)e.wn, wlo,
             mau, ser,
             (double)e.rsig, (double)e.rbias,
-            (double)e.sig, (double)e.bias, (double)e.px, (double)e.ac1,
+            (double)e.sig, (double)e.bias, (double)e.px, ac1,
             (double)e.zdiff);
         elotto_chunk_buf(req, buf, len, sizeof(buf));
     }

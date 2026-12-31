@@ -23,6 +23,7 @@ ArchiveStatus g_arch;
  * room for (0 = no table), s_full_n the rows in use. */
 #define FULL_CHUNK  25000
 #define FULL_CHUNKS (FULL_MAX / FULL_CHUNK)
+_Static_assert(FULL_MAX % FULL_CHUNK == 0, "FULL_MAX must be a multiple of FULL_CHUNK");
 static RunResult *s_full[FULL_CHUNKS];
 static int        s_full_cap;
 static int        s_full_n;
@@ -359,7 +360,6 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
         if (at >= WSIG_KEEP_N) { archive_unlock(); continue; }  /* smaller than every kept row */
         int tail = (n < WSIG_KEEP_N ? n : WSIG_KEEP_N - 1) - at;
         if (tail > 0) memmove(&B[at + 1], &B[at], (size_t)tail * sizeof(WsigEvent));
-        if (n < WSIG_KEEP_N) g_arch.wsig_n = n + 1;
 
         WsigEvent *e = &B[at];
         e->round   = r->round;
@@ -381,6 +381,7 @@ void wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
         e->byt  = run_byt(r);
         e->mau  = r->mau;
         e->key  = r->key;
+        if (n < WSIG_KEEP_N) g_arch.wsig_n = n + 1;
         archive_unlock();
     }
 }
@@ -423,9 +424,12 @@ void trip_record(int block_idx, int node, double mean, double sigma)
 
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    for (int j = 0; j < ntot; j++) {
+    int start = g_run.round_base;
+    if (start < 0 || start > ntot) start = 0;
+    const uint16_t blk16 = (uint16_t)block_idx;
+    for (int j = start; j < ntot; j++) {
         const RunResult *r = &g_arch.results[j];
-        if ((int)r->block != block_idx || r->k == 0) continue;
+        if (r->block != blk16) continue;
         float z = s_node_z[(size_t)j * MAX_NODES + node];
         if (!isfinite(z)) continue;                 /* node did not contribute */
         double dev = ((double)z - mean) / sigma;
@@ -464,10 +468,13 @@ void quarantine_block(int block_idx)
 {
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
+    int start = g_run.round_base;
+    if (start < 0 || start > ntot) start = 0;
+    const uint16_t blk16 = (uint16_t)block_idx;
     int n = 0;
     archive_lock();
-    for (int j = 0; j < ntot; j++) {
-        if ((int)g_arch.results[j].block == block_idx &&
+    for (int j = start; j < ntot; j++) {
+        if (g_arch.results[j].block == blk16 &&
             g_arch.results[j].k > 0 &&
             !g_arch.results[j].skip_rank) {
             g_arch.results[j].skip_rank = 1;
@@ -667,9 +674,11 @@ bool pass_compact(void)
            "(%d items measured, mean %.6f σ %.6f unchanged)\n",
            dropped, n, w, g_run.items_done, g_arch.pass_mean, g_arch.pass_sigma);
 
-    /* One compaction merges at most UNLIM_RUNS_MAX rows (NUM_RUNS − the
-     * survivors), so this much room guarantees the next one fits whole. */
-    return s_full_cap - s_full_n < UNLIM_RUNS_MAX;
+    /* One compaction can push up to NUM_RUNS - w rows (UNLIM_RUNS_MAX when
+     * w == PASS_KEEP_EXTREME, and up to NUM_RUNS when w == 0 across consecutive
+     * quarantined rounds), so reserving NUM_RUNS - w guarantees the next
+     * compaction never silently drops a row in full_push(). */
+    return s_full_cap - s_full_n < NUM_RUNS - w;
 }
 
 /* The per-node z of one row (soft-down nodes included). */
@@ -684,6 +693,7 @@ void archive_store(int slot, const WindowMeas *w)
  * runs_completed already 0. */
 void archive_session_begin(void)
 {
+    archive_lock();
     g_arch.runs_completed = 0;
     g_arch.compacted      = 0;
     g_arch.result_count   = 0;
@@ -692,22 +702,19 @@ void archive_session_begin(void)
     g_arch.pass_n_valid = g_arch.pass_n_void = g_arch.pass_n_excl = 0;
     s_drop_sum = s_drop_sumsq = 0.0;
     s_drop_n = s_drop_void = s_drop_excl = 0;
-    archive_lock();
-    s_full_n  = 0;
+    s_full_n    = 0;
     s_sel_valid = false;
+    g_arch.trip_n = 0;
+    memset(g_arch.trip_hist, 0, sizeof(g_arch.trip_hist));
+    g_arch.wsig_n = 0;
     archive_unlock();
     /* Without it only the soft-down origins are missing. */
     if (!s_node_z)
         s_node_z = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                     MALLOC_CAP_SPIRAM);
-    /* The board and the per-node history behind it start empty every session:
-     * a jump across a reboot or a parameter change is not an event. */
-    memset(g_arch.trip_hist, 0, sizeof(g_arch.trip_hist));
-    g_arch.trip_n = 0;
     if (!g_arch.wsig_top)
         g_arch.wsig_top = heap_caps_calloc(WSIG_KEEP_N, sizeof(WsigEvent),
                                              MALLOC_CAP_SPIRAM);
-    g_arch.wsig_n = 0;
     for (int i = 0; i < MAX_NODES; i++) s_prev_wsig[i] = NAN;
     s_wsig_jsq = 0.0; s_wsig_jn = 0;
     g_arch.wsig_sd = 0.0; g_arch.wsig_sd_n = 0;

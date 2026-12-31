@@ -90,7 +90,7 @@ static double compute_v_eff(void)
         }
     }
     double v = num / (double)k;
-    return (v > 1e-12) ? v : 1.0;
+    return (v > 1e-12) ? v : 1e-12;
 }
 
 /* ── Session diagnostics: independence and drift ─────────────────────────
@@ -131,8 +131,10 @@ static void pairs_commit_span(void)
             PairAcc *p = &s_pair[i][j];
             if (p->n >= 2) {
                 double n = (double)p->n, mx = p->sx / n, my = p->sy / n;
-                p->cxx += p->sxx - n * mx * mx;
-                p->cyy += p->syy - n * my * my;
+                double dx = p->sxx - n * mx * mx;
+                double dy = p->syy - n * my * my;
+                if (dx > 0.0) p->cxx += dx;
+                if (dy > 0.0) p->cyy += dy;
                 p->cxy += p->sxy - n * mx * my;
                 p->cn  += p->n;
                 p->cspans++;
@@ -143,7 +145,7 @@ static void pairs_commit_span(void)
 
 static void publish_pair_stats(void)
 {
-    for (int i = 0; i < g_net.node_count; i++) {
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
         const PairAcc *a = &s_pair[i][i];
         int df = a->cn - a->cspans;          // one mean estimated per span
         double v = (df >= 1) ? a->cxx / df : 0.0;
@@ -153,17 +155,15 @@ static void publish_pair_stats(void)
     memset(g_diag.pair_r, 0, sizeof(g_diag.pair_r));
     double best = 0.0;
     int    bi = 0, bj = 0, bn = 0, count = 0;
-    for (int i = 0; i < g_net.node_count; i++)
-        for (int j = i + 1; j < g_net.node_count; j++) {
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
+        for (int j = i + 1; j < g_net.node_count && j < MAX_NODES; j++) {
             const PairAcc *p = &s_pair[i][j];
-            if (p->cn - p->cspans < 1 || p->cxx <= 0.0 || p->cyy <= 0.0) continue;
+            int df = p->cn - p->cspans;
+            if (df < 1 || p->cxx <= 0.0 || p->cyy <= 0.0) continue;
             count++;
             double r = p->cxy / sqrt(p->cxx * p->cyy);
             g_diag.pair_r[i][j] = r;
-            // |r| decides, but the signed value is what gets published — the
-            // sign says whether nodes move together or against each other, and
-            // that is the first clue to a mechanism if one ever shows up.
-            if (fabs(r) >= fabs(best)) { best = r; bi = i; bj = j; bn = p->cn; }
+            if (fabs(r) >= fabs(best)) { best = r; bi = i; bj = j; bn = df; }
         }
     g_diag.pair_r_max = best;
     g_diag.pair_r_i   = bi;

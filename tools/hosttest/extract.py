@@ -106,13 +106,15 @@ EX void windows(float *u,const float *sync,int n,double *o){
 /* n rows, R = v; full table with room for cap rows, used rows taken.
  * held[]/full[] = the .index of the rows kept in results[] / copied to the table. */
 EX double q_null(int k,float lam,int one,int want){float m,s;rank_q_null(k,lam,one!=0,&m,&s);return want?s:m;}
-EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
+EX int compact_q(const float *v,const uint8_t *quar,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
   memset(g_arch.results,0,sizeof g_arch.results);
   g_arch.runs_completed=n; s_full_cap=cap; s_full_n=used;
-  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; r->index=(int16_t)j; r->k=10; r->key=v[j];}
+  for(int j=0;j<n;j++){RunResult*r=&g_arch.results[j]; r->index=(int16_t)j; r->k=10; r->key=v[j]; r->skip_rank=quar&&quar[j]?1:0;}
   int end=pass_compact();
   *nh=g_arch.runs_completed; for(int j=0;j<*nh;j++) held[j]=g_arch.results[j].index;
   *nf=s_full_n-used; for(int j=0;j<*nf;j++) full[j]=full_row[used+j].index; return end; }
+EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
+  return compact_q(v,NULL,n,cap,used,held,nh,full,nf); }
 static uint64_t nx(uint64_t*s){uint64_t z=(*s+=0x9E3779B97F4A7C15ull);z=(z^(z>>30))*0xBF58476D1CE4E5B9ull;z=(z^(z>>27))*0x94D049BB133111EBull;return z^(z>>31);}
 static double nrm(uint64_t*s){double u=((nx(s)>>11)+0.5)/9007199254740992.0,v=((nx(s)>>11)+0.5)/9007199254740992.0;return sqrt(-2*log(u))*cos(6.283185307179586*v);}
 /* null: independent cameras, each slot against its window's mean as camera_win_slots() does, through window_sync(); sums for moments + tail counts */

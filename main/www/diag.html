@@ -67,53 +67,45 @@ var nodes=null;
 function nameOf(ip){return NODE_NAMES[ip]||'unnamed';}
 /* Name over address, both always visible: the name is what the operator thinks
    in, the address is what they need to curl or to find the node in the router. */
-function cell(nm,ip){return "<td class='l n'>"+nm+"<div class='ip'>"+ip+"</div></td>";}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function cell(nm,ip){return "<td class='l n'>"+esc(nm)+"<div class='ip'>"+esc(ip)+"</div></td>";}
 /* Node list comes from /status, which is populated by the discovery broadcast
    at boot -- so the page works even when no session has ever run. */
 function cls(v,warn,bad){return Math.abs(v)>=bad?'bad':(Math.abs(v)>=warn?'warn':'ok');}
-function f(v,n){return (v===undefined||v===null)?'-':Number(v).toFixed(n);}
-/* The endpoint lives on the node itself, exactly like the reads above it: the
-   master proxying it would need the UDP link, which is only safe between runs,
-   and a node that has crashed must fail on its own row rather than through the
-   master. `base` is '' for the master (same origin) and 'http://<ip>' for a
-   slave, which is the one thing that differs between them. */
-/* Reports into its own line, not #foot: tick() rewrites #foot every 2 s, so the
-   answer to a click would vanish before it was read. */
+function f(v,n){return (v===undefined||v===null||!isFinite(Number(v)))?'-':Number(v).toFixed(n);}
 function setExp(base,ip,v){
-var f=document.getElementById('msg'),who=nameOf(ip)+' ('+ip+')';
-f.textContent='setting '+who+' to exposure '+v+'\u2026';
+var m=document.getElementById('msg'),who=nameOf(ip)+' ('+ip+')';
+m.textContent='setting '+who+' to exposure '+v+'\u2026';
 fetch(base+'/expose?exp='+v,{method:'POST'}).then(function(r){
-return r.json().then(function(j){return {s:r.status,j:j};});}).then(function(x){
-if(x.j&&x.j.ok)f.textContent=who+': exposure now '+x.j.exposure+' (gain '+x.j.gain+')';
-else f.textContent='\u26a0 '+who+': '+((x.j&&x.j.err)?x.j.err:'refused ('+x.s+')');
+return r.text().then(function(t){var j=null;try{j=JSON.parse(t);}catch(e){}return {s:r.status,j:j,t:t};});}).then(function(x){
+if(x.j&&x.j.ok)m.textContent=who+': exposure now '+x.j.exposure+' (gain '+x.j.gain+')';
+else m.textContent='\u26a0 '+who+': '+((x.j&&x.j.err)?x.j.err:(x.t||('refused ('+x.s+')')));
 tick();
-}).catch(function(){f.textContent='\u26a0 '+who+': no answer to /expose';});
+}).catch(function(){m.textContent='\u26a0 '+who+': no answer to /expose';});
 }
 function row(name,ip,d,base){
 if(!d)return "<tr class='off'>"+cell(name,ip)+
 "<td class='l' colspan='10'>no answer</td></tr>";
 var c=d.cam||{};
-var b=(c.bias===undefined?0:c.bias-0.5);
-var s=(c.sigma===undefined?1:c.sigma);
+var b=(c.bias===undefined?0:Number(c.bias)-0.5);
+var s=(c.sigma===undefined?1:Number(c.sigma));
 var ac=0;if(c.autocorr&&c.autocorr.length){for(var i=0;i<c.autocorr.length;i++)
-ac=Math.max(ac,Math.abs(c.autocorr[i]));}
-var st=c.stalls||0;
-/* Powers of two, because that is the ladder calibration itself sweeps
-   (4..512) — stepping in the same units keeps a hand-set rung comparable with a
-   swept one. Clamped to 65535, the most /expose takes, and to 1 at the
-   bottom, where 0 would stop integration altogether. */
-var e=c.exposure,ctl='-';
+ac=Math.max(ac,Math.abs(Number(c.autocorr[i])||0));}
+var st=Math.max(0,parseInt(c.stalls,10)||0);
+var e=(c.exposure!==undefined&&isFinite(Number(c.exposure)))?Math.floor(Number(c.exposure)):undefined;
+var g=(c.gain!==undefined&&isFinite(Number(c.gain)))?Math.floor(Number(c.gain)):undefined;
+var ctl='-';
 if(e!==undefined){
-var dn=Math.max(1,Math.floor(e/2)),up=Math.min(65535,e*2);
-ctl="<button class='e' onclick=\"setExp('"+base+"','"+ip+"',"+dn+")\" "+
+var dn=Math.max(1,Math.floor(e/2)),up=Math.min(65535,Math.max(1,e*2));
+ctl="<button class='e' onclick=\"setExp('"+esc(base)+"','"+esc(ip)+"',"+dn+")\" "+
 (e<=1?'disabled':'')+">&minus;</button>"+
-"<button class='e' onclick=\"setExp('"+base+"','"+ip+"',"+up+")\" "+
+"<button class='e' onclick=\"setExp('"+esc(base)+"','"+esc(ip)+"',"+up+")\" "+
 (e>=65535?'disabled':'')+">+</button>";
 }
 return "<tr>"+cell(name,ip)+
-"<td>"+(c.exposure===undefined?'-':c.exposure)+"</td>"+
+"<td>"+(e===undefined?'-':e)+"</td>"+
 "<td class='l set'>"+ctl+"</td>"+
-"<td>"+(c.gain===undefined?'-':c.gain)+"</td>"+
+"<td>"+(g===undefined?'-':g)+"</td>"+
 "<td class='"+(c.mean_pixel>0&&c.mean_pixel<5?'bad':'')+"'>"+f(c.mean_pixel,1)+"</td>"+
 "<td>"+(b>=0?'+':'')+b.toExponential(2)+"</td>"+
 "<td>"+f(s,4)+"</td>"+
@@ -122,33 +114,41 @@ return "<tr>"+cell(name,ip)+
 "<td>"+f(c.consume_mbit_s>0?c.consume_mbit_s:c.mbit_s,3)+"</td>"+
 "<td class='"+(st>0?'bad':'ok')+"'>"+st+"</td></tr>";
 }
-function get(u){return fetch(u).then(function(r){return r.json();}).catch(function(){return null;});}
-/* Discovery is a one-shot broadcast at boot, so a slave that was rebooting then
-   is missing from the list until the next session starts -- which is exactly
-   what happens after flashing all nodes together. Re-scan rebuilds it. Clearing
-   the cache is the point: without it the page would keep the stale list. */
+function get(u){
+var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+var tm=ctrl?setTimeout(function(){ctrl.abort();},1500):null;
+return fetch(u,ctrl?{signal:ctrl.signal}:undefined).then(function(r){
+if(tm)clearTimeout(tm);return r.ok?r.json():null;
+}).catch(function(){if(tm)clearTimeout(tm);return null;});
+}
 function rescan(){
 document.getElementById('foot').textContent='re-scanning\u2026';
-fetch('/probe',{method:'POST'}).then(function(r){return r.text();}).then(function(t){
+fetch('/probe',{method:'POST'}).then(function(r){
+return r.text().then(function(t){return {ok:r.ok,s:r.status,t:t};});
+}).then(function(x){
+if(!x.ok){document.getElementById('msg').textContent='\u26a0 re-scan refused ('+x.s+'): '+x.t;return;}
+document.getElementById('msg').textContent=x.t;
 nodes=null;tick();
 }).catch(function(){document.getElementById('foot').textContent='re-scan failed';});
 }
+var tickBusy=false;
 function tick(){
-var p=nodes?Promise.resolve(nodes):get('/status').then(function(d){
-nodes=(d&&d.nodes)?d.nodes:[];return nodes;});
+if(tickBusy)return;
+tickBusy=true;
+var p=(nodes&&nodes.length)?Promise.resolve(nodes):get('/status').then(function(d){
+if(d&&d.nodes&&d.nodes.length)nodes=d.nodes;
+return (nodes&&nodes.length)?nodes:[];});
 p.then(function(ns){
 var jobs=[get('/diagjson')];
 for(var i=1;i<ns.length;i++)jobs.push(get('http://'+ns[i].ip+'/diag'));
-Promise.all(jobs).then(function(res){
+return Promise.all(jobs).then(function(res){
 var h='';
-/* The master's own row has no address in /status — it is 'self' there — so it
-   takes the one the browser is already talking to. */
 h+=row(nameOf(location.hostname)+' (self)',location.hostname,res[0],'');
 for(var i=1;i<ns.length;i++)
 h+=row(nameOf(ns[i].ip),ns[i].ip,res[i],'http://'+ns[i].ip);
 document.getElementById('rows').innerHTML=h;
 document.getElementById('foot').textContent=
 'updated '+new Date().toLocaleTimeString()+' \u00b7 '+ns.length+' node(s) known';
-});});}
+});}).catch(function(){}).then(function(){tickBusy=false;});}
 tick();setInterval(tick,2000);
 </script></body></html>

@@ -111,6 +111,8 @@ ScoreAcc *score_acc(int ix) { return &s_sacc[ix]; }
 
 void score_acc_begin(int ix, int max_val, int pool_size)
 {
+    if (max_val < 0)  max_val = 0;
+    if (max_val > 50) max_val = 50;
     memset(&s_sacc[ix], 0, sizeof(s_sacc[ix]));
     s_sacc[ix].max_val   = max_val;
     s_sacc[ix].pool_size = pool_size;
@@ -126,17 +128,23 @@ static double score_rank_val(const ScoreAcc *A, int j)
     return n > 0.0 ? A->sum[j] / sqrt(n) : NAN;
 }
 
-/* The number with the largest ΣR/√n (signed) not yet used. Equal values keep the
- * lower number (strict >). */
-static int score_pick_best(const ScoreAcc *A, const bool *used)
+/* The number with the largest ΣR/√n (signed) not yet used.
+ * `rand_tie`: break exact ties uniformly at random (final pick, avoiding low-number
+ * bias when one-sided channels yield Q = 0 ties); false keeps live UI stable. */
+static int score_pick_best(const ScoreAcc *A, const bool *used, bool rand_tie)
 {
     int b = 0;
+    uint32_t ties = 0;
     double bs = 0.0;
     for (int j = 1; j <= A->max_val; j++) {
         if (used[j]) continue;
         double s = score_rank_val(A, j);
         if (!isfinite(s)) continue;
-        if (!b || s > bs) { b = j; bs = s; }
+        if (!b || s > bs) {
+            b = j; bs = s; ties = 1;
+        } else if (rand_tie && s == bs) {
+            if ((fast_rng() % ++ties) == 0) b = j;
+        }
     }
     return b;
 }
@@ -152,7 +160,7 @@ void score_publish_live(int ix)
     int n = 0;
     const int cap = ix ? POOL_EURO_12 : POOL_SLOTS;
     for (int i = 0; i < A->pool_size && n < cap; i++) {
-        int b = score_pick_best(A, used);
+        int b = score_pick_best(A, used, false);
         if (!b) break;
         used[b] = true;
         num[n]  = (uint8_t)b;
@@ -167,11 +175,6 @@ void score_publish_live(int ix)
     portEXIT_CRITICAL(&s_pub_mux);
 }
 
-/* The final pick — called once the whole scoring (both runs in Eurojackpot)
- * is over. Sorted ascending for a stable combination enumeration; out_z
- * follows the sort. */
-/* `fix` > 0: the first `fix` picks (the best) are the fixed numbers; the
- * fixed part and the free part are each sorted on their own, fixed first. */
 void pool_sort(uint8_t *pool, int n)
 {
     for (int i = 1; i < n; i++) {
@@ -186,7 +189,7 @@ bool score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix)
     const ScoreAcc *A = &s_sacc[ix];
     bool used[51] = {false};
     for (int i = 0; i < A->pool_size; i++) {
-        int b = score_pick_best(A, used);
+        int b = score_pick_best(A, used, true);
         if (b == 0) {
             snprintf(g_ctl.fault, sizeof(g_ctl.fault),
                      "scoring: only %d of %d candidates carry an R "
@@ -207,20 +210,20 @@ bool score_pick_pool(int ix, uint8_t *pool, float *out_z, int fix)
     return true;
 }
 
-/* TEST ?fakepool=1: n distinct numbers of 1..max_val, sorted ascending. */
-void fake_pick_pool(int max_val, int n, uint8_t *pool, float *out_z)
+/* TEST ?fakepool=1: n distinct numbers of 1..max_val, fixed and free parts sorted. */
+void fake_pick_pool(int max_val, int n, int fix, uint8_t *pool, float *out_z)
 {
     uint8_t v[51];
+    if (max_val > 50) max_val = 50;
+    if (n > max_val) n = max_val;
     for (int i = 0; i < max_val; i++) v[i] = (uint8_t)(i + 1);
     for (int i = 0; i < n; i++) {
         int j = i + (int)(fast_rng() % (uint32_t)(max_val - i));
         uint8_t t = v[i]; v[i] = v[j]; v[j] = t;
     }
-    for (int i = 1; i < n; i++) {
-        uint8_t key = v[i]; int j = i - 1;
-        while (j >= 0 && v[j] > key) { v[j+1] = v[j]; j--; }
-        v[j+1] = key;
-    }
+    if (fix < 0 || fix > n) fix = 0;
+    pool_sort(v, fix);
+    pool_sort(v + fix, n - fix);
     for (int i = 0; i < n; i++) { pool[i] = v[i]; if (out_z) out_z[i] = 0.0f; }
 }
 
@@ -320,6 +323,7 @@ bool score_row_copy(int i, ScoreItem *out)
 static ScoreSnap     *s_snaps;
 static volatile int   s_snap_n;
 static volatile int   s_snap_drop;
+static int            s_acc_slot[2] = { -1, -1 };
 /* Around one snap's copy, in and out: the continuous scoring rewrites its snap
  * every pass, and Save must not get the sums of two passes. */
 static portMUX_TYPE   s_snap_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -335,9 +339,12 @@ static void score_snap_reset(void)
             printf("score snap alloc failed (%u bytes)\n",
                    (unsigned)(SCORE_SNAP_MAX * sizeof(ScoreSnap)));
     }
+    portENTER_CRITICAL(&s_snap_mux);
     s_snap_n = 0;
     s_snap_drop = 0;
-    __sync_synchronize();
+    s_acc_slot[0] = s_acc_slot[1] = -1;
+    if (s_snaps) memset(s_snaps, 0, 2 * sizeof(ScoreSnap));
+    portEXIT_CRITICAL(&s_snap_mux);
 }
 
 static void score_snap_write(int slot, const ScoreAcc *A, bool euro, int passes)
@@ -384,9 +391,16 @@ static void score_snap_store(const ScoreAcc *A, bool euro, int passes)
 void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate)
 {
     if (!accumulate) { score_snap_store(A, euro, passes); return; }
-    if (score_acc_empty(A) || !s_snaps) return;
+    if (score_acc_empty(A)) return;
+    if (!s_snaps) { s_snap_drop++; return; }
     if (A->max_val < 1) return;
-    score_snap_write(euro ? 1 : 0, A, euro, passes);
+    int ix = euro ? 1 : 0;
+    int slot = s_acc_slot[ix];
+    if (slot < 0) {
+        if (s_snap_n >= SCORE_SNAP_MAX) { s_snap_drop++; return; }
+        slot = s_acc_slot[ix] = s_snap_n;
+    }
+    score_snap_write(slot, A, euro, passes);
 }
 
 int score_snap_count(void)   { return s_snap_n; }
@@ -410,16 +424,21 @@ void pool_session_begin(void)
     if (!g_pool.score_rows)
         g_pool.score_rows = heap_caps_calloc(SCORE_ROWS_MAX, sizeof(ScoreItem),
                                                MALLOC_CAP_SPIRAM);
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.score_rows_n = 0;
-    score_snap_reset();
     g_pool.pool_used_n = g_pool.pool_used_round = 0;
-    score_health_reset();
+    g_pool.score_sig_z = 0.0;
+    g_pool.score_span_n = 0;
+    portEXIT_CRITICAL(&s_pub_mux);
+    score_snap_reset();
 }
 
 void score_health_reset(void)
 {
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.score_sig_z  = 0.0;
     g_pool.score_span_n = 0;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 void pool_withdraw(void)
@@ -431,13 +450,17 @@ void pool_withdraw(void)
 
 void pool_set_draw(int main_n, int euro_n)
 {
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.pool_need_main = (uint8_t)main_n;
     g_pool.pool_need_euro = (uint8_t)euro_n;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 void pool_publish(int round, const uint8_t *pm, const float *pmz, int nm,
                   const uint8_t *pe, const float *pez, int ne)
 {
+    if (nm > POOL_SLOTS)   nm = POOL_SLOTS;
+    if (ne > POOL_EURO_12) ne = POOL_EURO_12;
     portENTER_CRITICAL(&s_pub_mux);
     g_pool.pool_used_n     = nm + (g_pool.pool_need_euro ? ne : 0);
     g_pool.pool_used_round = round;
@@ -452,6 +475,9 @@ void pool_publish(int round, const uint8_t *pm, const float *pmz, int nm,
  * ranked on it. */
 void score_health_pass(int n, double sum, double sumsq)
 {
-    g_pool.score_sig_z  = sample_sigma(n, sum, sumsq);
+    double sig = sample_sigma(n, sum, sumsq);
+    portENTER_CRITICAL(&s_pub_mux);
+    g_pool.score_sig_z  = sig;
     g_pool.score_span_n = n;
+    portEXIT_CRITICAL(&s_pub_mux);
 }

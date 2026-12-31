@@ -24,15 +24,12 @@
 
 ## Resources
 - **PSRAM is mandatory**: capture buffers, the LSB-ones side ring (`s_ring_raw`), `loop_hist`,
-  per-item per-node archives (`s_node_z` and the Mau / Ser / Disp / Byt copies, sized to `NUM_RUNS`),
-  the scoring-sum log (`SCORE_SNAP_MAX` 128 snaps, ~40 KB) and the camera-jump board
-  (`WSIG_KEEP_N` 100 rows, ~7 KB), and the full table (`FULL_MAX` 250000 rows, ~11 MB of the
-  ~22 MB free in a session).
+  the scoring-sum log (`SCORE_SNAP_MAX` 128 snaps, ~40 KB), the scoring-measurement log
+  (`SCORELOG_MAX` 150000 rows, ~4,2 MB), the camera-jump board (`WSIG_KEEP_N` 100 rows, ~7 KB),
+  and the full table (`FULL_MAX` 250000 rows, ~11 MB of the ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 2000.
-  ⚠ A session with a pass is aborted at its start (`fault`) when the z archive or
-  the archive of a weighted channel cannot be had (its weight above 0). The full table is
-  optional, see **The full table** below.
+  The full table is optional, see **The full table** below.
 - ⚠ **The measurement path reads the ring in BLOCKS** — `camera_read_words()`, 112 words per call
   from `gcp_zscore_raw()`. `camera_read_word()` takes `s_mutex` and fences four times per
   32 bits; read that way, the reader — not PSRAM, not the camera — sets the session rate. Single words are for seeding only.

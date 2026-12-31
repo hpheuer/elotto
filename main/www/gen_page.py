@@ -32,7 +32,7 @@ def strip(text, name='page'):
             if end is None:
                 out.append(s)
                 continue
-            s = s[2:]
+            s = s[4:] if s.startswith('<!--') else s[2:]
         if end in s:
             if s.split(end, 1)[1].strip():
                 sys.exit(f'{name}:{no}: text after the end of a comment would be lost')

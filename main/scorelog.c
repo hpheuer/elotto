@@ -12,6 +12,7 @@
 
 #define CHUNK  25000
 #define CHUNKS (SCORELOG_MAX / CHUNK)
+_Static_assert(SCORELOG_MAX % CHUNK == 0, "SCORELOG_MAX must be a multiple of CHUNK");
 static ScoreMeas *s_log[CHUNKS];
 #define ROW(i) (s_log[(i) / CHUNK][(i) % CHUNK])
 static int        s_cap, s_n, s_total;
@@ -113,20 +114,32 @@ void scorelog_add(const ScoreMeas *m)
 
 int scorelog_top(ScoreMeas *out, int max, int ch, bool low, int *total, int *held)
 {
-    *total = *held = 0;
-    if (!s_mutex || ch < 0 || ch >= SCORE_SUM_N) return 0;
+    if (total) *total = 0;
+    if (held)  *held  = 0;
+    if (!s_mutex || !out || max <= 0 || ch < 0 || ch >= SCORE_SUM_N) return 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     int n = s_top_n[ch][low] < max ? s_top_n[ch][low] : max;
     if (n > 0) memcpy(out, TOP(ch, low), (size_t)n * sizeof(*out));
-    *total = s_total;
-    *held  = s_n;
+    if (total) *total = s_total;
+    if (held)  *held  = s_n;
     xSemaphoreGive(s_mutex);
     return n;
 }
 
+void scorelog_counts(int *total, int *held)
+{
+    if (total) *total = 0;
+    if (held)  *held  = 0;
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (total) *total = s_total;
+    if (held)  *held  = s_n;
+    xSemaphoreGive(s_mutex);
+}
+
 int scorelog_rows(int from, ScoreMeas *out, int max)
 {
-    if (!s_mutex || from < 0) return 0;
+    if (!s_mutex || !out || max <= 0 || from < 0) return 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     int n = 0;
     while (n < max && from + n < s_n) { out[n] = ROW(from + n); n++; }

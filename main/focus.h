@@ -75,6 +75,7 @@ void focus_show_number(int value, bool is_euro);
 
 // Blank it. Sampling is over; what follows is dark time.
 void focus_off(void);
+void focus_break_gap(void);         /* do not bill the preceding break as inter-run gap */
 void focus_copy(FocusState *out);   /* one consistent copy, for /focus */
 
 /* Measured window and gap, in ms. The segment-count-to-window conversion is
@@ -97,7 +98,7 @@ void pause_gate(void);
 #define EVLOG_TXT  120
 typedef struct {
     uint32_t seq;
-    uint32_t t_ms;
+    int64_t  t_ms;
     char     txt[EVLOG_TXT];
 } EvEntry;
 

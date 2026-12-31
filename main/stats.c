@@ -55,9 +55,10 @@ static double sync_rstar(double c, const int *m, int nt)
         }
         double f = K1 - c;
         if (f > 0.0) hi = s; else lo = s;
+        if (fabs(f) <= 1e-11 * (1.0 + fabs(c)) || hi - lo <= 1e-15 * (1.0 + fabs(s))) break;
         double sn = s - f / K2;
-        if (!(sn > lo && sn < hi)) sn = 0.5 * (lo + hi);
-        if (fabs(sn - s) < 1e-14 * (1.0 + fabs(s))) break;
+        if (!(sn > lo && sn < hi) || fabs(sn - s) <= 1e-14 * (1.0 + fabs(s)))
+            sn = 0.5 * (lo + hi);
         s = sn;
     }
     double w2 = 2.0 * (s * c - K);
@@ -102,10 +103,10 @@ double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
 
 /* Weight as used by R: NaN and anything outside (0, 1] becomes 0 (off)
  * or 1 (full). The /start parser already refuses values outside 0..1. */
-static float rank_w01(double w)
+static double rank_w01(double w)
 {
-    if (!(w > 0.0)) return 0.0f;
-    return w > 1.0 ? 1.0f : (float)w;
+    if (!(w > 0.0) || !isfinite(w)) return 0.0;
+    return w > 1.0 ? 1.0 : w;
 }
 
 /* The window σ of a node (,wsig=, 1 under chance) as a N(0,1) z.
@@ -114,7 +115,7 @@ static float rank_w01(double w)
  * 5595 pieces (0,6 s): wsig 1,0095 is +1,00. */
 float disp_u(float wsig, float pieces)
 {
-    if (!(pieces > 1.0f) || !(wsig >= 0.0f) || !isfinite(wsig)) return NAN;
+    if (!(pieces > 1.0f) || !isfinite(pieces) || !(wsig >= 0.0f) || !isfinite(wsig)) return NAN;
     double inv9df = 2.0 / (9.0 * (double)(pieces - 1.0f));
     double r = (double)wsig * (double)wsig;
     return (float)((cbrt(r) - (1.0 - inv9df)) / sqrt(inv9df));
@@ -136,7 +137,8 @@ static double q_two_rstar(double Q, int k, float lam)
     double k2 = 2.0 * (a1 * a1 + m2 * a2 * a2);
     double k3 = 8.0 * (a1 * a1 * a1 + m2 * a2 * a2 * a2);
     double sd = sqrt(k2);
-    double centre = (Q - k1) / sd - k3 / (6.0 * k2 * sd);
+    /* Near the mean r* is 0/0: its limit is (Q − κ₁)/σ + κ₃/(6·κ₂·σ) = +γ₁/6. */
+    double centre = (Q - k1) / sd + k3 / (6.0 * k2 * sd);
     if (fabs(Q - k1) < 1e-6 * sd) return centre;
     if (Q < 1e-9) Q = 1e-9;
     double amax = a1 > a2 ? a1 : a2;
@@ -162,9 +164,10 @@ static double q_two_rstar(double Q, int k, float lam)
         }
         double f = K1 - Q;
         if (f > 0.0) hi = s; else lo = s;
+        if (fabs(f) <= 1e-11 * (1.0 + Q) || hi - lo <= 1e-15 * (1.0 + fabs(s))) break;
         double sn = s - f / K2;
-        if (!(sn > lo && sn < hi)) sn = 0.5 * (lo + hi);
-        if (fabs(sn - s) < 1e-14 * (1.0 + fabs(s))) { s = sn; break; }
+        if (!(sn > lo && sn < hi) || fabs(sn - s) <= 1e-14 * (1.0 + fabs(s)))
+            sn = 0.5 * (lo + hi);
         s = sn;
     }
     double w2 = 2.0 * (s * Q - K);
@@ -233,30 +236,37 @@ void rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
                  RunResult *r)
 {
     static const int side[AGREE_COLS] = { 0, -1, 1, 0, 1 };
-    const float w[AGREE_COLS] = { rank_w01(g_cfg.k_z),    rank_w01(g_cfg.k_mau),
-                                  rank_w01(g_cfg.k_ser),  rank_w01(g_cfg.k_disp),
-                                  rank_w01(g_cfg.k_byt) };
-    const float wy = rank_w01(g_cfg.k_sync), lam = rank_w01(g_cfg.lam);
-    float col[AGREE_COLS], q = 0.0f, w2 = 0.0f, dev = 0.0f;
-    int   df = 0;
+    const double w[AGREE_COLS] = { rank_w01(g_cfg.k_z),    rank_w01(g_cfg.k_mau),
+                                   rank_w01(g_cfg.k_ser),  rank_w01(g_cfg.k_disp),
+                                   rank_w01(g_cfg.k_byt) };
+    const double wy = rank_w01(g_cfg.k_sync);
+    const float  lam = (float)rank_w01(g_cfg.lam);
+    /* Scale weights by their max so even tiny positive weights (e.g. 1e-25)
+     * never underflow w*w to 0. */
+    double wmax = wy;
+    for (int c = 0; c < AGREE_COLS; c++) if (w[c] > wmax) wmax = w[c];
+    double col[AGREE_COLS], q = 0.0, w2 = 0.0, dev = 0.0;
+    int    df = 0;
     for (int c = 0; c < AGREE_COLS; c++) {
-        float s = 0.0f, ss = 0.0f;      /* both sides: column and Δn */
-        float s1 = 0.0f, s2 = 0.0f;     /* the side that counts in R */
-        int   k = 0;
+        double s = 0.0, ss = 0.0;       /* both sides: column and Δn */
+        double s1 = 0.0, s2 = 0.0;      /* the side that counts in R */
+        int    k = 0;
         for (int i = 0; i < MAX_NODES; i++) {
-            float v = u[c][i];
-            if (!(mask & (1u << i)) || !isfinite(v)) continue;
+            float vf = u[c][i];
+            if (!(mask & (1u << i)) || !isfinite(vf)) continue;
+            double v = (double)vf;
             k++;
             s += v; ss += v * v;
-            if (side[c] && v * (float)side[c] <= 0.0f) continue;
+            if (side[c] && v * (double)side[c] <= 0.0) continue;
             s1 += v; s2 += v * v;
         }
-        col[c] = k ? s / sqrtf((float)k) : NAN;
+        col[c] = k ? s / sqrt((double)k) : NAN;
         if (!k) continue;
-        dev += ss - s * s / (float)k;
-        df  += k - 1;
-        if (!(w[c] > 0.0f)) continue;
-        double Q = (1.0 - (double)lam) * (double)s2 + (double)lam * (double)s1 * (double)s1;
+        double d = ss - s * s / (double)k;
+        if (d > 0.0) dev += d;
+        df += k - 1;
+        if (!(w[c] > 0.0) || !(wmax > 0.0)) continue;
+        double Q = (1.0 - (double)lam) * s2 + (double)lam * s1 * s1;
         double qc;
         if (side[c] == 0) {
             qc = q_two_rstar(Q, k, lam);
@@ -266,19 +276,21 @@ void rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
             qc = q_one_wh(Q, mean, sd);
         }
         if (isfinite(qc)) {
-            q  += w[c] * (float)qc;
-            w2 += w[c] * w[c];
+            double ws = w[c] / wmax;
+            q  += ws * qc;
+            w2 += ws * ws;
         }
     }
     if (!mask) sync = NAN;
-    if (wy > 0.0f && isfinite(sync)) {
-        q  += wy * (float)sync;
-        w2 += wy * wy;
+    if (wy > 0.0 && wmax > 0.0 && isfinite(sync)) {
+        double ws = wy / wmax;
+        q  += ws * sync;
+        w2 += ws * ws;
     }
-    r->key     = w2 > 0.0f ? q / sqrtf(w2) : NAN;
-    r->node_sd = df > 0 ? sqrtf(dev > 0.0f ? dev / (float)df : 0.0f) : NAN;
-    r->mau     = col[1];
-    r->disp    = col[3];
+    r->key     = w2 > 0.0 ? (float)(q / sqrt(w2)) : NAN;
+    r->node_sd = df > 0 ? (float)sqrt(dev > 0.0 ? dev / (double)df : 0.0) : NAN;
+    r->mau     = (float)col[1];
+    r->disp    = (float)col[3];
     run_ser_set(r, col[2]);
     run_byt_set(r, col[4]);
     run_sync_set(r, sync);

@@ -119,7 +119,8 @@ void elotto_ota_boot_check(void)
         abort();
     }
 
-    uint8_t attempts = nvs_get_u8_or(NVS_KEY_BOOTS, 0) + 1;
+    uint8_t attempts = nvs_get_u8_or(NVS_KEY_BOOTS, 0);
+    if (attempts < 255) attempts++;
     nvs_set_u8_commit(NVS_KEY_BOOTS, attempts);
     ESP_LOGI(TAG, "boot attempt %u since last healthy run", attempts);
     if (attempts >= BOOT_ATTEMPT_LIMIT) {
@@ -168,7 +169,8 @@ void elotto_ota_mark_valid(void)
         esp_ota_mark_app_valid_cancel_rollback();
         ESP_LOGI(TAG, "image marked valid (network reachable)");
     }
-    xTaskCreate(health_task, "ota_health", 3072, NULL, 3, NULL);
+    if (xTaskCreate(health_task, "ota_health", 3072, NULL, 3, NULL) != pdPASS)
+        ESP_LOGE(TAG, "ota_health task create failed — boot counter will not clear");
     if (nvs_get_u8_or(NVS_KEY_POISON, 0) == POISON_LATE)
         xTaskCreate(poison_task, "ota_poison", 3072, NULL, 3, NULL);
 }
@@ -448,6 +450,8 @@ static esp_err_t update_post_handler(httpd_req_t *req)
 static esp_err_t boot_post_handler(httpd_req_t *req)
 {
     if (!origin_ok(req) || reboot_refused(req)) return ESP_OK;
+    if (s_update_busy)
+        return refuse_409(req, "busy: an update is in progress\n");
     const esp_partition_t *p = boot_slot(req);
     if (!p) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot= must be factory, 0 or 1"); return ESP_FAIL; }
     esp_err_t err = esp_ota_set_boot_partition(p);
@@ -466,6 +470,8 @@ static esp_err_t boot_post_handler(httpd_req_t *req)
 static esp_err_t reboot_post_handler(httpd_req_t *req)
 {
     if (!origin_ok(req) || reboot_refused(req)) return ESP_OK;
+    if (s_update_busy)
+        return refuse_409(req, "busy: an update is in progress\n");
     httpd_resp_sendstr(req, "ok: rebooting\n");
     reboot_soon();
     return ESP_OK;
@@ -494,12 +500,15 @@ static esp_err_t otainfo_get_handler(httpd_req_t *req)
     char buf[512];
     int  pos = snprintf(buf, sizeof(buf), "{\"role\":\"%s\",",
                         s_from_slot ? "app" : "factory");
-    pos += elotto_ota_status_json(buf + pos, sizeof(buf) - pos);
+    if (pos < 0) pos = 0;
+    if (pos >= (int)sizeof(buf)) pos = (int)sizeof(buf) - 1;
+    int n = elotto_ota_status_json(buf + pos, (int)sizeof(buf) - pos);
+    if (n > 0) pos = (pos + n < (int)sizeof(buf)) ? pos + n : (int)sizeof(buf) - 1;
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
-    pos += snprintf(buf + pos, sizeof(buf) - pos,
-                    ",\"next_slot\":\"%s\",\"poison\":%d,\"heap_free\":%lu}",
-                    next ? next->label : "?", (int)nvs_get_u8_or(NVS_KEY_POISON, 0),
-                    (unsigned long)esp_get_free_heap_size());
+    snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+             ",\"next_slot\":\"%s\",\"poison\":%d,\"heap_free\":%lu}",
+             next ? next->label : "?", (int)nvs_get_u8_or(NVS_KEY_POISON, 0),
+             (unsigned long)esp_get_free_heap_size());
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_sendstr(req, buf);

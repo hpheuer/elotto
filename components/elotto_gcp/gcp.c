@@ -141,14 +141,20 @@ static void ser_finish(uint64_t ones, uint64_t words)
         double nby = (double)words * 4.0;
         if (nby / 256.0 >= 5.0) {                   /* the usual χ² floor per cell */
             double e[9];
-            for (int w = 0; w <= 8; w++) e[w] = nby * pow(p, w) * pow(q, 8 - w);
-            double chi = 0.0;
-            for (uint32_t b = 0; b < 256; b++) {
-                double ex = e[cam_popcount32(b)];
-                double d  = (double)s_bhist[b] - ex;
-                chi += d * d / ex;
+            bool   ok_e = true;
+            for (int w = 0; w <= 8; w++) {
+                e[w] = nby * pow(p, w) * pow(q, 8 - w);
+                if (!(e[w] > 0.0) || !isfinite(e[w])) ok_e = false;
             }
-            bchi = (chi - 254.0) / sqrt(2.0 * 254.0);
+            if (ok_e) {
+                double chi = 0.0;
+                for (uint32_t b = 0; b < 256; b++) {
+                    double ex = e[cam_popcount32(b)];
+                    double d  = (double)s_bhist[b] - ex;
+                    chi += d * d / ex;
+                }
+                bchi = (chi - 254.0) / sqrt(2.0 * 254.0);
+            }
         }
     }
     camera_winlog_set_serial(acz, (float)bchi);

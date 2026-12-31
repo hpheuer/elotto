@@ -69,19 +69,12 @@ _Static_assert(sizeof(s_cal_ladder_imx) == sizeof(s_cal_ladder),
  * Both limits are reported per step, so a sweep says which one bound it. */
 #define CAL_MAX_Z_OFFSET      1.0
 #define CAL_BIAS_SE_K         3.0
-/* ── Bias selection ────────────────────────────────────────────────────────
- * Selection is on |raw_bias−0,5|, never a gate.
+/* ── Dispersion selection & hysteresis ────────────────────────────────────
+ * Selection is on `raw_sigma` (lowest wins among passing rungs), never on bias.
  * ⛔ There is NO absolute bar on the raw bias: it is NON-STATIONARY on the
  * timescale of a session, so an absolute bar certified a healthy node empty.
- * What is stable is its SHAPE across the ladder, so it SELECTS and it does not
- * GATE.
- * The LSB bias bar stays the gate: toothless but bounded, and it cannot blank
- * a node. */
-/* Standard errors of the CHALLENGER's own measurement that it must beat the
- * incumbent by before the rung is changed. 3 is the same "outside its own
- * noise" convention CAL_BIAS_SE_K uses.
- * ⚠ Raising this makes the array slower to follow a sensor that is actually
- * drifting, which is the failure mode on the other side. */
+ * Standard errors of the difference between incumbent and challenger that a
+ * challenger must beat the incumbent by before the rung is changed. */
 #define CAL_KEEP_MARGIN_K     3.0
 /* ── The dispersion gate ────────────────────────────────────────────────────
  * ⛔ RELATIVE, not absolute: the raw dispersion moves with the front end's
@@ -114,7 +107,7 @@ void camera_cal_set_z_scale(double z_per_bias)
 }
 
 /* The LSB bias bar for ONE window. Publish/audit only — cal_gate() does not
- * read it; selection is |raw_bias−0,5|. */
+ * read it; selection is `raw_sigma`. */
 static double cal_bias_bar(uint64_t bits)
 {
     if (s_cal_z_scale <= 0.0 || bits == 0) return CAL_BIAS_TOL;
@@ -305,7 +298,8 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
         n++;
     }
 
-    out->nsteps = n;
+    /* Keep out->nsteps == 0 until every step and summary field is finalised so
+     * a concurrent GET /calibrate never reads a half-populated sweep. */
 
     /* ── The RELATIVE LSB dispersion gate ────────────────────────────
      * Runs here and not in cal_gate() because it needs the whole ladder: the
@@ -323,6 +317,7 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
     for (int i = 0; i < n; i++)
         if (!out->step[i].fail && out->step[i].raw_bits > 0 &&
             out->step[i].raw_sigma > 0.0 &&
+            (!cam_dark() || out->step[i].exposure == IMX_DARK_EXPOSURE) &&
             (rsig_ref == 0.0 || out->step[i].raw_sigma < rsig_ref))
             rsig_ref = out->step[i].raw_sigma;
     if (rsig_ref > 0.0) {
@@ -332,34 +327,10 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
                 out->step[i].fail |= CAM_CAL_FAIL_RSIG;
     }
 
-    /* ── Selection ────────────────────────────────────────────────────────
-     * Only rungs with fail == 0 are eligible; among them the LOWEST
-     * `raw_sigma` wins. See cal_key() above for why dispersion and not
-     * the bias.
-     *
-     * The incumbent rung is KEPT unless a challenger beats it by
-     * CAL_KEEP_MARGIN_K standard errors of the challenger's own measurement,
-     * so "decisively better" is measured rather than a fixed fraction. Without
-     * it the sweep hops whenever two rungs sit within noise of each other, and
-     * a hop is not free: the operating point moves underneath the per-block
-     * mean that the drift regression is built from.
-     * The incumbent must still PASS every gate — this is hysteresis, not
-     * tenure; a rung that starts failing is left at once.
-     *
-     * ⚠ The incumbent is the rung the camera is on when the sweep STARTS
-     * (e0/g0), which after a manual /expose is not what the last sweep chose.
-     * Deliberate — the operator's setting is the running program, and /expose
-     * already says it is not sticky past the next sweep. It does mean a
-     * hand-set rung gets one sweep of protection.
-     *
-     * ⚠ CAL_RAW_SIGMA_K, the relative dispersion gate applied just above,
-     * cannot reject the rung this picks: the gate's reference IS the
-     * ladder's lowest raw_sigma, which is exactly what the key now selects. It
-     * still marks the rest of the ladder, so /calibrate keeps saying which
-     * rungs were wide. Redundant here, not wrong. */
-    int pick = -1;
+    int pick = -1, passed = 0;
     for (int i = 0; i < n; i++) {
         if (out->step[i].fail) continue;
+        passed++;
         /* Dark operation never chooses: only the fixed rung is eligible, so an
          * entry setting left by /expose or /linearity is replaced, not kept. */
         if (cam_dark() && out->step[i].exposure != IMX_DARK_EXPOSURE) continue;
@@ -367,18 +338,25 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
             pick = i;
     }
 
-    /* Hysteresis. Find the incumbent among the candidates that PASSED, then
-     * keep it unless `pick` beats it by more than the challenger's own noise. */
+    /* Hysteresis. Find the best passing incumbent rung (e0/g0 may appear twice
+     * in the ladder), then keep it unless `pick` beats it by more than
+     * CAL_KEEP_MARGIN_K standard errors of the difference. */
     bool kept = false;
     if (pick >= 0) {
         int inc = -1;
         for (int i = 0; i < n; i++) {
             if (out->step[i].fail) continue;
             if (cam_dark() && out->step[i].exposure != IMX_DARK_EXPOSURE) continue;
-            if (out->step[i].exposure == e0 && out->step[i].gain == g0) { inc = i; break; }
+            if (out->step[i].exposure == e0 && out->step[i].gain == g0) {
+                if (inc < 0 || cal_key(&out->step[i]) < cal_key(&out->step[inc]))
+                    inc = i;
+            }
         }
-        if (inc >= 0 && inc != pick) {
-            double margin = CAL_KEEP_MARGIN_K * cal_key_se(&out->step[pick]);
+        if (inc >= 0 && out->step[pick].exposure == e0 && out->step[pick].gain == g0) {
+            kept = true;
+        } else if (inc >= 0 && inc != pick) {
+            double margin = CAL_KEEP_MARGIN_K *
+                            hypot(cal_key_se(&out->step[inc]), cal_key_se(&out->step[pick]));
             if (cal_key(&out->step[inc]) - cal_key(&out->step[pick]) <= margin) {
                 ESP_LOGI(TAG_CAM, "cal: keeping exposure=%lu (key %.2e) over %lu "
                          "(key %.2e, margin %.2e) -- not decisive",
@@ -388,8 +366,6 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
                 pick = inc;
                 kept = true;
             }
-        } else if (inc >= 0 && inc == pick) {
-            kept = true;
         }
     }
 
@@ -401,14 +377,14 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
     uint32_t use_g   = (pick >= 0) ? out->step[pick].gain     : g0;
 
     bool applied = camera_set_exposure(use_e, use_g);
-    if (!applied && pick >= 0) {
-        // It latched while being scored and refuses now. Do not run the session
-        // on an unverified setting: fall back to the entry one and say so.
-        ESP_LOGE(TAG_CAM, "cal: chosen exposure=%lu would not re-apply -- reverting",
-                 (unsigned long)use_e);
-        camera_set_exposure(e0, g0);
-        use_e = e0; use_g = g0;
-        pick  = -1;
+    if (!applied) {
+        if (pick >= 0) {
+            ESP_LOGE(TAG_CAM, "cal: chosen exposure=%lu would not re-apply -- reverting",
+                     (unsigned long)use_e);
+            camera_set_exposure(e0, g0);
+            pick = -1;
+        }
+        camera_get_exposure(&use_e, &use_g);
     }
 
     out->chosen   = pick;
@@ -419,9 +395,9 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
 
     /* Report the measurements of the setting the camera is ACTUALLY on, whether
      * or not a gate certified it. When nothing passed we revert to the entry
-     * setting, and step 0 measured exactly that. `ok` is what says certified or
-     * not; these are just what was seen. */
-    int rep = (pick >= 0) ? pick : 0;
+     * setting (or step 1 on cam_dark when step 1 is IMX_DARK_EXPOSURE). */
+    int rep = (pick >= 0) ? pick
+            : (cam_dark() && n > 1 && out->step[1].exposure == IMX_DARK_EXPOSURE) ? 1 : 0;
     if (rep < n && out->step[rep].bits >= CAL_MIN_BITS) {
         out->bias             = out->step[rep].bias;
         out->sigma            = out->step[rep].sigma;
@@ -445,17 +421,19 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
         if (abort_cb && abort_cb()) break;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    if (!camera_stats_settled()) cam_settle_cancel();
 
     out->elapsed_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    __sync_synchronize();
+    out->nsteps = n;
     ESP_LOGI(TAG_CAM, "cal: %s exposure=%lu gain=%lu (%d/%d passed, %lu ms)",
              out->ok ? "chose" : "NO gated setting -- kept",
              (unsigned long)use_e, (unsigned long)use_g,
-             pick >= 0 ? 1 : 0, n, (unsigned long)out->elapsed_ms);
+             passed, n, (unsigned long)out->elapsed_ms);
     return out->ok;
 
 aborted:
     cam_want_runs(false);  /* measurement does not rank runs */
-    out->nsteps = n;
     camera_set_exposure(e0, g0);
     // Re-arm rather than clear: nobody waits for it now, but the ring still holds
     // words extracted at whatever candidate the sweep died on, and the next
@@ -464,6 +442,8 @@ aborted:
     out->exposure   = e0;
     out->gain       = g0;
     out->elapsed_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    __sync_synchronize();
+    out->nsteps = n;
     ESP_LOGW(TAG_CAM, "cal: aborted after %d step(s) -- entry setting restored", n);
     return false;
 }

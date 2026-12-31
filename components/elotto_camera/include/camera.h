@@ -46,7 +46,7 @@ typedef struct {
     double   win_sigma;           // per-mini-run sigma over THIS window only
     int      win_sigma_samples;   // mini-runs behind win_sigma; 0 = no value
     double   autocorr_lag[4];     // lag-1..4 word-stream bit autocorrelation (ideal 0),
-                                  // cumulative since the last sweep
+                                  // measured only while runs/autocorr is armed (sweeps, /linearity)
     double   mean_pixel_level;    // running mean raw pixel byte, light-leak check (black floor)
     double   mbit_per_sec;        // sustained PRODUCTION rate: what extraction wrote
                                   // into the ring, over wall time. ⚠ NOT what a
@@ -468,6 +468,11 @@ esp_err_t camera_winlog_send_json(void *httpd_req);
  * ⚠ It is not a substitute for the sweep. It answers "does mean_px follow the
  * exposure", not "which rung should this node run on". */
 esp_err_t camera_linearity_handle(void *httpd_req, bool busy);
+
+/* True while an HTTP camera-control handler (/expose, /linearity, /camtest)
+ * is driving the sensor or probe. The slave's link task checks this so a
+ * broadcast M/K cannot collide with an in-flight HTTP sensor operation. */
+bool camera_ctrl_busy(void);
 
 // Priority of the extraction task created by camera_init().
 #define ELOTTO_CAM_TASK_PRIO 4

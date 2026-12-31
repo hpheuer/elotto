@@ -44,13 +44,14 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
-    if (busy) {
+    if (busy || !cam_ctrl_enter()) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req,
             "{\"ok\":false,\"err\":\"measuring -- abort first\"}");
         return ESP_OK;
     }
     if (!camera_is_ready()) {
+        cam_ctrl_leave();
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req,
             "{\"ok\":false,\"err\":\"camera not streaming\"}");
@@ -65,27 +66,26 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
     esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
     bool have_q = qe == ESP_OK;
 
-    /* OV5647 boot settings and register reads: no exposure write, no stats reset.
-     *   ?rd=<reg>              read one sensor register (hex or decimal)
-     *   ?isp=0|1               store the boot ISP state
-     *   ?reg=<reg>&val=<v>     store a boot register override (replaces same reg)
-     *   ?clr=1                 drop every stored override
-     * Stored settings apply on the next boot (POST /reboot), never live. */
-    if (have_q && (httpd_query_key_value(qry, "rd",  val, sizeof(val)) == ESP_OK ||
-                   httpd_query_key_value(qry, "isp", val, sizeof(val)) == ESP_OK ||
-                   httpd_query_key_value(qry, "reg", val, sizeof(val)) == ESP_OK ||
-                   httpd_query_key_value(qry, "clr", val, sizeof(val)) == ESP_OK)) {
-        return ov_boot_handle(req, qry);
+    if (have_q && (httpd_query_key_value(qry, "rd",  val, sizeof(val)) != ESP_ERR_NOT_FOUND ||
+                   httpd_query_key_value(qry, "isp", val, sizeof(val)) != ESP_ERR_NOT_FOUND ||
+                   httpd_query_key_value(qry, "reg", val, sizeof(val)) != ESP_ERR_NOT_FOUND ||
+                   httpd_query_key_value(qry, "clr", val, sizeof(val)) != ESP_ERR_NOT_FOUND)) {
+        esp_err_t rv = ov_boot_handle(req, qry);
+        cam_ctrl_leave();
+        return rv;
     }
 
-    /* Exposure 0 would stop integration altogether. A gain past the chip's
-     * ceiling is set to the ceiling, and the reply shows it. */
-    if ((!have_q && qe != ESP_ERR_NOT_FOUND) ||
-        (have_q && (query_u32(qry, "exp", 1, 0xFFFF, &want_e) < 0 ||
-                    query_u32(qry, "gain", 0, 1023, &want_g) < 0))) {
+    /* Exposure 0 would stop integration altogether. Require at least one valid
+     * exp= or gain= parameter so a typo never silently resets camera stats. */
+    int he = have_q ? query_u32(qry, "exp",  1, cam_dark() ? (IMX_DARK_VTS - 4u) : 0xFFFFu, &want_e) : 0;
+    int hg = have_q ? query_u32(qry, "gain", 0, 1023, &want_g) : 0;
+    if ((!have_q && qe != ESP_ERR_NOT_FOUND) || he < 0 || hg < 0 || (he == 0 && hg == 0)) {
+        cam_ctrl_leave();
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_sendstr(req,
-            "{\"ok\":false,\"err\":\"exp= must be 1..65535, gain= 0..1023\"}");
+            cam_dark()
+                ? "{\"ok\":false,\"err\":\"exp= must be 1..1496, gain= 0..1023\"}"
+                : "{\"ok\":false,\"err\":\"exp= must be 1..65535, gain= 0..1023\"}");
         return ESP_OK;
     }
     if (want_g > cam_gain_max()) want_g = cam_gain_max();
@@ -95,6 +95,7 @@ esp_err_t camera_expose_handle(void *httpd_req, bool busy)
 
     uint32_t got_e = 0, got_g = 0;
     camera_get_exposure(&got_e, &got_g);
+    cam_ctrl_leave();
     snprintf(buf, sizeof(buf),
         "{\"ok\":%s,\"exposure\":%lu,\"gain\":%lu,\"asked\":%lu,\"isp\":%d}",
         applied ? "true" : "false",
@@ -166,28 +167,44 @@ static esp_err_t cam_dump_send(httpd_req_t *req, uint32_t off)
     for (int k = 0; k < 5; k++) m5[k] /= CAM_DUMP_N / 5;
     for (int k = 0; k < 2; k++) m2[k] /= CAM_DUMP_N / 2;
 
+    char fc[5];
+    for (int i = 0; i < 4; i++) {
+        unsigned char c = (unsigned char)((fr.fourcc >> (8 * i)) & 0xFF);
+        fc[i] = (c >= 0x20 && c < 0x7F && c != '"' && c != '\\') ? (char)c : '?';
+    }
+    fc[4] = '\0';
+
     char buf[1100];
     int len = snprintf(buf, sizeof(buf),
-        "{\"fourcc\":\"%c%c%c%c\",\"w\":%lu,\"h\":%lu,\"size\":%lu,\"packed_raw10\":%s,"
+        "{\"fourcc\":\"%s\",\"w\":%lu,\"h\":%lu,\"size\":%lu,\"packed_raw10\":%s,"
         "\"buf_len\":%lu,\"off\":%lu,\"n\":%d,"
         "\"packed\":{\"mean\":%.1f,\"zero_diff\":%.4f,\"lsb_bias\":%.4f},"
         "\"u16le\":{\"mean\":%.1f,\"zero_diff\":%.4f,\"lsb_bias\":%.4f,\"over_1023\":%.4f},"
         "\"byte_mean_mod5\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"byte_mean_mod2\":[%.1f,%.1f],"
         "\"a\":\"",
-        (char)(fr.fourcc & 0xFF), (char)((fr.fourcc >> 8) & 0xFF),
-        (char)((fr.fourcc >> 16) & 0xFF), (char)((fr.fourcc >> 24) & 0xFF),
+        fc,
         (unsigned long)fr.w, (unsigned long)fr.h, (unsigned long)fr.size,
         fr.packed_raw10 ? "true" : "false", (unsigned long)fr.buf_len,
         (unsigned long)off, CAM_DUMP_N,
         p_sum / p_n, (double)p_zero / p_n, (double)p_one / p_n,
         u_sum / u_n, (double)u_zero / u_n, (double)u_one / u_n, (double)u_big / u_n,
         m5[0], m5[1], m5[2], m5[3], m5[4], m2[0], m2[1]);
-    for (int i = 0; i < 80 && len < (int)sizeof(buf) - 4; i++)
-        len += snprintf(buf + len, sizeof(buf) - len, "%02x", a[i]);
-    len += snprintf(buf + len, sizeof(buf) - len, "\",\"b\":\"");
-    for (int i = 0; i < 80 && len < (int)sizeof(buf) - 4; i++)
-        len += snprintf(buf + len, sizeof(buf) - len, "%02x", b[i]);
-    snprintf(buf + len, sizeof(buf) - len, "\"}");
+    if (len < 0) len = 0;
+    if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
+    for (int i = 0; i < 80 && len < (int)sizeof(buf) - 12; i++) {
+        int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "%02x", a[i]);
+        if (n > 0) len = (len + n < (int)sizeof(buf)) ? len + n : (int)sizeof(buf) - 1;
+    }
+    if (len < (int)sizeof(buf) - 8) {
+        int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "\",\"b\":\"");
+        if (n > 0) len = (len + n < (int)sizeof(buf)) ? len + n : (int)sizeof(buf) - 1;
+    }
+    for (int i = 0; i < 80 && len < (int)sizeof(buf) - 4; i++) {
+        int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "%02x", b[i]);
+        if (n > 0) len = (len + n < (int)sizeof(buf)) ? len + n : (int)sizeof(buf) - 1;
+    }
+    if (len < (int)sizeof(buf) - 2)
+        snprintf(buf + len, sizeof(buf) - (size_t)len, "\"}");
     return httpd_resp_sendstr(req, buf);
 }
 
@@ -222,10 +239,11 @@ static esp_err_t cam_bitscan_send(httpd_req_t *req, uint32_t sec)
     camera_get_exposure(&e, &g);
     double px = (double)s->pixels;
     double dm = px > 0 ? (double)s->d_sum / px : 0.0;
-    double dsd = px > 1 ? sqrt(((double)s->d_sumsq - px * dm * dm) / (px - 1.0)) : 0.0;
+    double dss = (double)s->d_sumsq - px * dm * dm;
+    double dsd = (px > 1 && dss > 0.0) ? sqrt(dss / (px - 1.0)) : 0.0;
 
     char buf[640];
-    snprintf(buf, sizeof(buf),
+    int len = snprintf(buf, sizeof(buf),
         "{\"sensor\":\"%s\",\"nbits\":%d,\"exposure\":%lu,\"gain\":%lu,"
         "\"mean_px\":%.3f,\"sec\":%.1f,\"pairs\":%lu,\"pixels\":%llu,"
         "\"zero_diff\":%.5f,\"d_mean\":%.4f,\"d_sd\":%.4f,\"bits\":[",
@@ -233,11 +251,12 @@ static esp_err_t cam_bitscan_send(httpd_req_t *req, uint32_t sec)
         cs.mean_pixel_level, el_s, (unsigned long)s->pairs,
         (unsigned long long)s->pixels,
         px > 0 ? (double)s->zeros / px : 0.0, dm, dsd);
-    httpd_resp_sendstr_chunk(req, buf);
+    elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     double n0 = (double)s->words * 32.0;
     double p0 = n0 > 0 ? (double)s->b[0].ones / n0 : 0.0;
     for (int k = 0; k < s->nbits; k++) {
+        if (req->user_ctx == ELOTTO_SEND_FAILED) break;
         const cam_bs_bit_t *x = &s->b[k];
         double n = n0, p = n > 0 ? (double)x->ones / n : 0.0, q = p * (1.0 - p);
         double sig = 0.0;
@@ -256,17 +275,17 @@ static esp_err_t cam_bitscan_send(httpd_req_t *req, uint32_t sec)
         }
         double v0 = q * p0 * (1.0 - p0);
         double r0 = (n > 0 && v0 > 0) ? ((double)x->both0 / n - p * p0) / sqrt(v0) : 0.0;
-        snprintf(buf, sizeof(buf),
+        len = snprintf(buf, sizeof(buf),
             "%s{\"k\":%d,\"bias\":%.6f,\"sigma\":%.4f,\"runs_z\":%.2f,"
             "\"ac\":[%.5f,%.5f,%.5f,%.5f],\"ac_z\":[%.2f,%.2f,%.2f,%.2f],"
             "\"r0\":%.5f,\"z0\":%.1f,\"mr_n\":%lu,\"frozen\":%s,\"bits\":%.0f}",
             k ? "," : "", k, p, sig, runs_z, r[0], r[1], r[2], r[3],
             z[0], z[1], z[2], z[3], r0, r0 * sqrt(n), (unsigned long)x->mr_n,
             (x->ones == 0 || (double)x->ones == n) ? "true" : "false", n);
-        httpd_resp_sendstr_chunk(req, buf);
+        elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
-    httpd_resp_sendstr_chunk(req, "]}");
-    return httpd_resp_sendstr_chunk(req, NULL);
+    elotto_chunk(req, "]}", 2);
+    return elotto_chunk_end(req);
 }
 
 esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
@@ -274,31 +293,52 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
     httpd_req_t *req = (httpd_req_t *)httpd_req;
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    if (busy) {
+    if (busy || !cam_ctrl_enter()) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "{\"err\":\"measuring\"}");
         return ESP_OK;
     }
 
     char qry[48], val[16];
-    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK) {
+    esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
+    if (qe != ESP_OK && qe != ESP_ERR_NOT_FOUND) {
+        cam_ctrl_leave();
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"err\":\"query too long\"}");
+    }
+    if (qe == ESP_OK) {
         esp_err_t de = httpd_query_key_value(qry, "dump", val, sizeof(val));
         if (de != ESP_ERR_NOT_FOUND) {
             /* Digits only: strtoul() would take "-6" and wrap it. A number past
              * 32 bits saturates and is refused as beyond the frame. */
             if (de != ESP_OK || !val[0] || val[strspn(val, "0123456789")]) {
+                cam_ctrl_leave();
                 httpd_resp_set_status(req, "400 Bad Request");
                 return httpd_resp_sendstr(req, "{\"err\":\"dump: byte offset expected\"}");
             }
-            return cam_dump_send(req, (uint32_t)strtoul(val, NULL, 10));
+            esp_err_t rv = cam_dump_send(req, (uint32_t)strtoul(val, NULL, 10));
+            cam_ctrl_leave();
+            return rv;
         }
         uint32_t sec = 0;
         int have = query_u32(qry, "bitscan", 1, 120, &sec);
         if (have < 0) {
+            cam_ctrl_leave();
             httpd_resp_set_status(req, "400 Bad Request");
             return httpd_resp_sendstr(req, "{\"err\":\"bitscan= must be 1..120 seconds\"}");
         }
-        if (have) return cam_bitscan_send(req, sec);
+        if (have) {
+            esp_err_t rv = cam_bitscan_send(req, sec);
+            cam_ctrl_leave();
+            return rv;
+        }
+    }
+
+    if (!camera_is_ready()) {
+        cam_ctrl_leave();
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req, "{\"err\":\"camera not streaming\"}");
+        return ESP_OK;
     }
 
     /* The probe FIRST, while this task is only sleeping: it has to see an idle
@@ -313,6 +353,7 @@ esp_err_t camera_selftest_handle(void *httpd_req, bool busy)
     vTaskDelay(pdMS_TO_TICKS(20));       /* let an arm already under way finish */
     bool ran = cam_extract_selftest(&t, frame_size);
     cam_autoload_hold(false);
+    cam_ctrl_leave();
     if (!ran) {
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_sendstr(req, "{\"err\":\"no psram for the test buffers\"}");
@@ -407,7 +448,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
-    if (busy) {
+    if (busy || !cam_ctrl_enter()) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req,
             "{\"ok\":false,\"err\":\"session running -- it drives the exposure "
@@ -415,6 +456,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
         return ESP_OK;
     }
     if (!camera_is_ready()) {
+        cam_ctrl_leave();
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"camera not streaming\"}");
         return ESP_OK;
@@ -423,10 +465,12 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     uint32_t exps[LIN_MAX_STEPS] = {32, 64, 128, 256};
     int      nexp = 4;
     uint32_t settle = LIN_SETTLE_MS_DEF;
+    const uint32_t emax = cam_dark() ? (IMX_DARK_VTS - 4u) : 0xFFFFu;
 
     char qry[128] = "", val[64] = "";
     esp_err_t qe = httpd_req_get_url_query_str(req, qry, sizeof(qry));
     if (qe != ESP_OK && qe != ESP_ERR_NOT_FOUND) {
+        cam_ctrl_leave();
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"query too long\"}");
         return ESP_OK;
@@ -434,31 +478,30 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     if (qe == ESP_OK) {
         esp_err_t ee = httpd_query_key_value(qry, "exp", val, sizeof(val));
         if (ee != ESP_ERR_NOT_FOUND) {
-            /* One bad entry refuses the whole list: dropping it, or falling back
-             * to the default ladder, would report a test the caller did not ask
-             * for under their own parameter. */
             int  k = 0;
             bool ok = ee == ESP_OK;
             for (const char *p = val; ok; p++) {
                 size_t len = strspn(p, "0123456789");
                 unsigned long e = strtoul(p, NULL, 10);
                 ok = len > 0 && (p[len] == ',' || p[len] == '\0') &&
-                     e >= 1 && e <= 0xFFFF && k < LIN_MAX_STEPS;
+                     e >= 1 && e <= emax && k < LIN_MAX_STEPS;
                 if (!ok) break;
                 exps[k++] = (uint32_t)e;
                 p += len;
                 if (*p == '\0') break;
             }
             if (!ok) {
+                cam_ctrl_leave();
                 httpd_resp_set_status(req, "400 Bad Request");
                 httpd_resp_sendstr(req,
                     "{\"ok\":false,\"err\":\"exp= must be 1..8 comma-separated "
-                    "exposure values in 1..65535\"}");
+                    "exposure values in range\"}");
                 return ESP_OK;
             }
             nexp = k;
         }
         if (query_u32(qry, "settle", LIN_SETTLE_MS_MIN, LIN_SETTLE_MS_MAX, &settle) < 0) {
+            cam_ctrl_leave();
             httpd_resp_set_status(req, "400 Bad Request");
             httpd_resp_sendstr(req,
                 "{\"ok\":false,\"err\":\"settle= must be 200..5000 ms\"}");
@@ -475,16 +518,15 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     bool   applied[LIN_MAX_STEPS] = {false};
 
     cam_want_pixels(true);    /* the pixel sum, for this run only */
+    cam_want_runs(true);      /* arm lag-1..4 autocorr so ac1 is real here */
 
     for (int i = 0; i < nexp; i++) {
-        /* Gain is carried, never laddered -- same rule the sweep follows:
-         * CONFIG_ELOTTO_CAM_REG_GAIN is the board's operating point, and a test
-         * that quietly moved it would answer about a different instrument. */
         applied[i] = camera_set_exposure(exps[i], g0);
         camera_stats_reset(CAL_SETTLE_PAIRS);
         int64_t limit = esp_timer_get_time() + CAL_SETTLE_TIMEOUT_MS * 1000LL;
         while (!camera_stats_settled() && esp_timer_get_time() < limit)
             vTaskDelay(pdMS_TO_TICKS(10));
+        if (!camera_stats_settled()) cam_settle_cancel();
         vTaskDelay(pdMS_TO_TICKS(settle));
 
         camera_stats_t cs;
@@ -497,8 +539,10 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     /* Restore BEFORE replying, not after: the reply can block on the socket for
      * an unbounded time and the sensor must not sit on the last rung meanwhile. */
     camera_set_exposure(e0, g0);
+    cam_want_runs(false);
     cam_want_pixels(false);
     camera_stats_reset(CAL_SETTLE_PAIRS);
+    cam_ctrl_leave();
 
     int len = snprintf(buf, sizeof(buf),
         "{\"ok\":true,\"gain\":%lu,\"restored_exposure\":%lu,\"settle_ms\":%lu,"
@@ -507,10 +551,7 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
     elotto_chunk_buf(req, buf, len, sizeof(buf));
 
     for (int i = 0; i < nexp; i++) {
-        /* ratio is against the PREVIOUS rung, and only when the exposure
-         * actually doubled-ish -- the caller may pass any ladder. Signal that
-         * integrates (a leak, dark current) gives ratio ~= exp[i]/exp[i-1];
-         * px_per_exp is the scale-free form. */
+        if (req->user_ctx == ELOTTO_SEND_FAILED) break;
         double ratio  = (i > 0 && px[i - 1] > 0.0) ? px[i] / px[i - 1] : 0.0;
         double eratio = (i > 0) ? (double)exps[i] / (double)exps[i - 1] : 0.0;
         len = snprintf(buf, sizeof(buf),
@@ -523,9 +564,8 @@ esp_err_t camera_linearity_handle(void *httpd_req, bool busy)
         elotto_chunk_buf(req, buf, len, sizeof(buf));
     }
     elotto_chunk(req, "]}", 2);
-    elotto_chunk(req, NULL, 0);
 
     ESP_LOGI(TAG_CAM, "linearity: %d rungs, exposure restored to %lu/%lu",
              nexp, (unsigned long)e0, (unsigned long)g0);
-    return ESP_OK;
+    return elotto_chunk_end(req);
 }

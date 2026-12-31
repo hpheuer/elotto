@@ -149,23 +149,24 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     eth_event_group = xEventGroupCreate();
+    configASSERT(eth_event_group != NULL);
     ethernet_init();
-    /* Off the extraction core too: it is priority 5, so wherever it lands it
-     * outranks cam_task, and a floating web server would put the /status and
-     * /focus polling on top of the measurement at unpredictable moments. */
-    xTaskCreatePinnedToCore(webserver_task, "ws_task", 8192, NULL, 5, NULL,
-                            ELOTTO_CAM_CONSUMER_CORE);
 
-    // Camera bring-up. Non-fatal HERE on purpose: Ethernet, the webserver and
-    // OTA must come up regardless, or a node with a dead camera could not be
-    // diagnosed, rebooted or reflashed over the wire. But it is the only source
-    // there is, so a session that finds no camera faults immediately — see
-    // camera_source_begin() in sensor.c.
+    // Camera bring-up BEFORE starting the webserver so a fast /start or /expose
+    // cannot race camera_init(). Still non-fatal: Ethernet, webserver and OTA
+    // come up regardless so a dead camera can be diagnosed or reflashed.
     esp_err_t cam_ret = camera_init();
     if (cam_ret != ESP_OK) {
         ESP_LOGE(TAG, "camera_init: %s -- THIS NODE CANNOT MEASURE",
                  esp_err_to_name(cam_ret));
     }
+
+    /* Off the extraction core too: it is priority 5, so wherever it lands it
+     * outranks cam_task, and a floating web server would put the /status and
+     * /focus polling on top of the measurement at unpredictable moments. */
+    BaseType_t ws_ok = xTaskCreatePinnedToCore(webserver_task, "ws_task", 8192, NULL, 5, NULL,
+                                               ELOTTO_CAM_CONSUMER_CORE);
+    if (ws_ok != pdPASS) ESP_LOGE(TAG, "ws_task create failed");
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(30000));
