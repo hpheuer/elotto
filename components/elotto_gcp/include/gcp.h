@@ -77,10 +77,11 @@ gcp_result_t gcp_zscore_raw(int nseg, bool (*on_yield)(void), double *out);
  * not finish. One caller per node (the measuring task), read right after it. */
 double gcp_last_maurer(void);
 
-/* The serial order of the same window's bits as ONE signed number: the
- * Stouffer z of the lag-1..4 bit agreement (see ser_finish() in gcp.c; the
- * four lags and the byte χ² themselves go to /camlog). Unit normal for random
- * bits, + = bits repeat. NAN when the window was too short or did not finish. */
+/* The serial order of the same window's bits as ONE non-negative statistic:
+ * the lag-1..4 bit agreement z values (acz[0..3] in /camlog) combined as
+ * χ²₄ = Σ acz[L]² and mapped to N(0,1) via Wilson–Hilferty (see ser_finish()
+ * in gcp.c), so positive and negative correlations across lags never cancel.
+ * + = bits show serial structure (lower entropy). NAN when too short. */
 double gcp_last_serial(void);
 
 /* The byte frequencies of the same window as ONE number: χ² of the 256 byte
@@ -88,6 +89,13 @@ double gcp_last_serial(void);
  * normal for random bits, + = some byte values too frequent. NAN when the
  * window was too short or did not finish. */
 double gcp_last_bytechi(void);
+
+/* Window-exact mini-run dispersion of the last gcp_zscore_raw() window,
+ * computed over the EXACT same nseg * 224 bits (100 words = 3200 bits per
+ * mini-run) instead of the asynchronously running capture task accumulator.
+ * gcp_last_wsig() is NAN and gcp_last_wsig_n() is 0 below 200 mini-runs. */
+double gcp_last_wsig(void);
+int    gcp_last_wsig_n(void);
 
 #ifdef __cplusplus
 }

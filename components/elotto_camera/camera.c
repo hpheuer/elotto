@@ -356,6 +356,15 @@ uint32_t cam_gain_max(void)
     return (s_sensor_pid == CAM_PID_IMX219) ? IMX219_GAIN_MAX : 0x3FFu;
 }
 
+static void imx_apply_dark_vts(void)
+{
+    if (!cam_dark()) return;
+    cam_reg_write(0x0104, 1);
+    cam_reg_write(0x0160, (IMX_DARK_VTS >> 8) & 0xFF);
+    cam_reg_write(0x0161, IMX_DARK_VTS & 0xFF);
+    cam_reg_write(0x0104, 0);
+}
+
 static void cam_verify_regs(const char *when)
 {
     uint32_t exposure = 0, gain = 0;
@@ -437,39 +446,55 @@ static void process_words(void)
 
     // Statistics cover every extracted word, including dropped ones: /diag must
     // characterise the source itself, not whichever subset got consumed.
-    // The batch is cut where a mini-run closes (every WORDS_PER_MINIRUN words);
-    // each piece is counted by cam_words_stats(). Bits are packed MSB-first, so a
-    // bit L positions later in the stream sits L positions lower in the word;
-    // pairs spanning a word boundary are skipped -- that drops 4 of every 32
-    // pairs but keeps the estimator unbiased.
+    // The full lag-1..4 autocorrelation (cam_words_stats()) is only needed
+    // while a calibration sweep is armed (s_raw.want_runs), where
+    // CAL_AUTOC_TOL gates on it; outside sweeps s_wb_raw[] already carries
+    // each word's exact ones count, saving ~8-10 ms per pair (needed for
+    // IMX_DARK_VTS 1500 on rev 1.3). Per-window acz/bchi/Ser come from gcp.c.
     uint32_t ones = 0, ac1 = 0, ac2 = 0, ac3 = 0, ac4 = 0;
     uint32_t run_ones = (uint32_t)s_run_ones, run_bits = (uint32_t)s_run_bits;
-    for (uint32_t i = 0; i < n; ) {
-        uint32_t room = (MINIRUN_BITS - run_bits) / 32u;     /* >= 1 */
-        uint32_t m = (n - i < room) ? n - i : room;
-        uint32_t c[5];
-        cam_words_stats(&s_wb[i], m, c);
-        ones += c[0]; ac1 += c[1]; ac2 += c[2]; ac3 += c[3]; ac4 += c[4];
-        run_ones += c[0];
-        run_bits += 32u * m;
-        i += m;
-        if (run_bits >= MINIRUN_BITS) {
-            uint64_t o = run_ones;
-            s_z_n++;       s_z_sum += o;     s_z_sumsq += o * o;
-            /* Same mini-run, second accumulator, window-scoped. */
-            s_win_z_n++;   s_win_z_sum += o; s_win_z_sumsq += o * o;
-            run_ones = 0;
-            run_bits = 0;
+    if (s_raw.want_runs) {
+        for (uint32_t i = 0; i < n; ) {
+            uint32_t room = (MINIRUN_BITS - run_bits) / 32u;     /* >= 1 */
+            uint32_t m = (n - i < room) ? n - i : room;
+            uint32_t c[5];
+            cam_words_stats(&s_wb[i], m, c);
+            ones += c[0]; ac1 += c[1]; ac2 += c[2]; ac3 += c[3]; ac4 += c[4];
+            run_ones += c[0];
+            run_bits += 32u * m;
+            i += m;
+            if (run_bits >= MINIRUN_BITS) {
+                uint64_t o = run_ones;
+                s_z_n++;       s_z_sum += o;     s_z_sumsq += o * o;
+                /* Same mini-run, second accumulator, window-scoped. */
+                s_win_z_n++;   s_win_z_sum += o; s_win_z_sumsq += o * o;
+                run_ones = 0;
+                run_bits = 0;
+            }
+        }
+        s_autocorr_both1[0] += ac1; s_autocorr_pairs[0] += 31u * (uint64_t)n;
+        s_autocorr_both1[1] += ac2; s_autocorr_pairs[1] += 30u * (uint64_t)n;
+        s_autocorr_both1[2] += ac3; s_autocorr_pairs[2] += 29u * (uint64_t)n;
+        s_autocorr_both1[3] += ac4; s_autocorr_pairs[3] += 28u * (uint64_t)n;
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t o1 = s_wb_raw[i];
+            ones += o1;
+            run_ones += o1;
+            run_bits += 32u;
+            if (run_bits >= MINIRUN_BITS) {
+                uint64_t o = run_ones;
+                s_z_n++;       s_z_sum += o;     s_z_sumsq += o * o;
+                s_win_z_n++;   s_win_z_sum += o; s_win_z_sumsq += o * o;
+                run_ones = 0;
+                run_bits = 0;
+            }
         }
     }
     s_bits_extracted += 32u * (uint64_t)n;
     s_ones_count     += ones;
     s_run_ones = run_ones;
     s_run_bits = run_bits;
-    s_autocorr_both1[0] += ac1; s_autocorr_pairs[0] += 31u * (uint64_t)n;
-    s_autocorr_both1[1] += ac2; s_autocorr_pairs[1] += 30u * (uint64_t)n;
-    s_autocorr_both1[2] += ac3; s_autocorr_pairs[2] += 29u * (uint64_t)n;
-    s_autocorr_both1[3] += ac4; s_autocorr_pairs[3] += 28u * (uint64_t)n;
 }
 
 static void win_stats_zero(void)
@@ -1120,6 +1145,7 @@ esp_err_t camera_init(void)
                                  : (uint32_t)CONFIG_ELOTTO_CAM_REG_EXPOSURE;
     if (!camera_set_exposure(boot_e, boot_g))
         ESP_LOGW(TAG_CAM, "boot exposure/gain did not latch");
+    imx_apply_dark_vts();
     if (s_sensor_pid != CAM_PID_IMX219) ov_boot_apply();
     cam_verify_regs("after-write");
 
@@ -1175,6 +1201,16 @@ esp_err_t camera_init(void)
     }
 
     cam_verify_regs("after-streamon");   // STREAMON rewrites sensor regs; confirm ours survived
+    if (cam_dark()) {
+        uint32_t vh = 0, vl = 0;
+        cam_reg_read(0x0160, &vh); cam_reg_read(0x0161, &vl);
+        if (((vh << 8) | vl) != IMX_DARK_VTS) {
+            imx_apply_dark_vts();
+            cam_reg_read(0x0160, &vh); cam_reg_read(0x0161, &vl);
+        }
+        ESP_LOGI(TAG_CAM, "IMX219 dark VTS=%lu (want %lu)",
+                 (unsigned long)((vh << 8) | vl), (unsigned long)IMX_DARK_VTS);
+    }
     /* PINNED, not floating: the consumer is pinned to the other core. See the
      * factor-of-two note at ELOTTO_CAM_TASK_CORE in camera.h. */
     if (xTaskCreatePinnedToCore(camera_task, "cam_task", 8192, NULL,

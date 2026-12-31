@@ -440,15 +440,18 @@ static int measure_window(WindowMeas *w, bool scoring)
     bool   fresh = onset_settle();
     double zm = 0.0;
     bool   zok = fresh && gcp_zscore_ok(nseg, &zm);
-    /* The master's own window Maurer z, from the run just finished. */
-    double maum = zok ? gcp_last_maurer() : NAN;
-    double serm = zok ? gcp_last_serial() : NAN;
-    double bytm = zok ? gcp_last_bytechi() : NAN;
-    /* The master's own window σ NOW, before waiting for the slaves: its camera
-     * keeps adding mini-runs to the window statistics until the next flush, so
-     * read later it would span more bits than the z above, by an amount that
-     * follows the network. A slave reads its own when it replies. */
+    /* The master's own window statistics from the exact nseg * 224 bits just
+     * consumed by gcp_zscore_ok(). */
+    double maum  = zok ? gcp_last_maurer() : NAN;
+    double serm  = zok ? gcp_last_serial() : NAN;
+    double bytm  = zok ? gcp_last_bytechi() : NAN;
+    double wsigm = zok ? gcp_last_wsig() : NAN;
+    int    mnm   = zok ? gcp_last_wsig_n() : 0;
     camera_get_stats(&s_master_cs);
+    if (zok) {
+        s_master_cs.win_sigma         = isfinite(wsigm) ? wsigm : 0.0;
+        s_master_cs.win_sigma_samples = mnm;
+    }
     s_master_mau  = maum;
     s_master_win  = zok;
     /* The master's own time slots, at the same instant and for the same reason. */
@@ -472,9 +475,8 @@ static int measure_window(WindowMeas *w, bool scoring)
         if (w->have[i]) node_slots(i - 1, sl[i]);
     w->sync = el_win_ms(nseg) < SYNC_MIN_MS ? NAN : window_sync(sl, w->mask);
     /* Now, before the next 'M' overwrites the slaves' values. */
-    /* Mini-runs behind a window σ: the node's own count — its camera runs on
-     * until the read, so it is above the nseg commanded — or, from a slave that
-     * sends none (,mn=), those of nseg. */
+    /* Mini-runs behind a window σ: the node's own exact count (,mn=) from
+     * gcp_zscore_raw(), or those of nseg for an older slave that sends none. */
     const float nominal = (float)nseg * GCP_SEGMENT_BITS / 3200.0f;
     for (int i = 0; i < MAX_NODES; i++) {
         const bool   slave = i > 0 && i < g_net.node_count;
@@ -482,11 +484,10 @@ static int measure_window(WindowMeas *w, bool scoring)
         float mau = slave ? N->cam_mau_now  : (float)maum;
         float ser = slave ? N->cam_ser_now  : (float)serm;
         float byt = slave ? N->cam_byt_now  : (float)bytm;
-        int mn = slave ? N->cam_wsig_n_now
-               : i == 0 ? s_master_cs.win_sigma_samples : 0;
+        int mn = slave ? N->cam_wsig_n_now : (i == 0 ? mnm : 0);
         w->wsig[i] = slave ? N->cam_wsig_now
-                   : (i == 0 && zok && s_master_cs.win_sigma_samples > 0)
-                   ? (float)s_master_cs.win_sigma : NAN;
+                   : (i == 0 && zok && mnm > 0 && isfinite(wsigm))
+                   ? (float)wsigm : NAN;
         const bool h = w->have[i];
         w->u[0][i] = h ? (float)w->znode[i] : NAN;
         w->u[1][i] = h ? mau : NAN;

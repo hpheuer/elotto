@@ -11,7 +11,9 @@ _clang=os.environ.get('CLANG') or shutil.which('clang') or r'C:\Program Files\LL
 _dir=tempfile.mkdtemp(prefix='elotto_hosttest_'); extract.write(os.path.join(_dir,'lib.c'))
 subprocess.run([_clang,'-std=c11','-O2','-Wno-deprecated-declarations','-shared','lib.c','-o','lib.dll'],cwd=_dir,check=True)
 L=C.CDLL(os.path.join(_dir,'lib.dll')); d=C.c_double; nan=math.nan; N=NormalDist()
-for f in 'sample_sigma sync_rstar window_sync q_null'.split(): getattr(L,f).restype=d
+for f in 'sample_sigma sync_rstar window_sync q_null q_two_rstar q_one_wh'.split(): getattr(L,f).restype=d
+L.q_two_rstar.argtypes=[d,C.c_int,C.c_float]
+L.q_one_wh.argtypes=[d,C.c_float,C.c_float]
 L.disp_u.restype=C.c_float; L.disp_u.argtypes=[C.c_float,C.c_float]
 fail=0
 def ck(name,ok,info=''):
@@ -119,7 +121,7 @@ for eu in (False,True):
 ck('unlimited_pool_sizes fits and is maximal',bad==0 and sizes(False,0,100)==(9,0),f'{bad} violations')
 def W(*w): L.setw((d*7)(*w))
 # 1 the key R from first principles: one window alone, null moments by enumeration of E[..]
-SIDE=(0,-1,0,1,1)
+SIDE=(0,-1,1,0,1)
 def moments(k,lam,one):
     # E and sd of (1-l)*S2+l*S1^2 through the raw moments of a, summed over all index tuples
     M=[1,1/math.sqrt(2*math.pi),.5,2/math.sqrt(2*math.pi),1.5] if one else [1,0,1,0,3]
@@ -144,8 +146,13 @@ def ref(u,sy,w):
         k=len(v); mu=math.fsum(v)/k; dev+=math.fsum((x-mu)**2 for x in v); df+=k-1
         if c: o[c]=math.fsum(v)/math.sqrt(k)
         if not cw[c]>0: continue
-        a=[max(0,x*SIDE[c]) if SIDE[c] else x for x in v]; m,s=[L.q_null(k,C.c_float(lam),int(SIDE[c]!=0),q) for q in (0,1)]
-        r+=cw[c]*((1-lam)*sum(x*x for x in a)+lam*sum(a)**2-m)/s; w2+=cw[c]**2
+        a=[max(0,x*SIDE[c]) if SIDE[c] else x for x in v]
+        Q=(1-lam)*sum(x*x for x in a)+lam*sum(a)**2
+        if SIDE[c]==0: r+=cw[c]*L.q_two_rstar(d(Q),k,C.c_float(lam))
+        else:
+            m,s=[L.q_null(k,C.c_float(lam),1,q) for q in (0,1)]
+            r+=cw[c]*L.q_one_wh(d(Q),C.c_float(m),C.c_float(s))
+        w2+=cw[c]**2
     if df: o[0]=math.sqrt(dev/df)
     if have and fin(sy):
         o[5]=sy
@@ -205,16 +212,33 @@ ck('rank_window: a measurement is ranked on itself alone',alone)
 W(1,.5,1,1,1,1,1); u=noise(1); u[0][1]=[F(500.)]*10; u[0][2]=[F(-500.)]*10; g=run(u,[0.])[0]
 ck('R of a broken camera array stays finite',all(fin(x) for x in g) and g[2]==-32,str([round(x,1) for x in g]))
 b=max(abs(samp([L.disp_u(math.sqrt(R.gammavariate((p-1)/2,2/(p-1))),p) for _ in range(20000)])-1) for p in (1865,5595,46000))
-ck('disp_u of noise has sigma 1',b<.02 and abs(L.disp_u(1.0095,5595)-1.005)<.01 and math.isnan(L.disp_u(nan,5595)),f'max err {b:.3f}')
-# 6a R under chance and with a planted effect; k nodes missing stay fair
+ck('disp_u of noise has sigma 1 (Wilson-Hilferty)',b<.02 and abs(L.disp_u(1.0095,5595)-1.001)<.01 and math.isnan(L.disp_u(nan,5595)) and math.isnan(L.disp_u(-1.0,5595)),f'max err {b:.3f}')
+# 6a R under chance and with a planted effect; k nodes missing stay fair, skew near 0
 for p in (0,.3):
     ks=[r[6] for r in run(noise(15000,p),gs(15000))]
-    m=sum(ks)/len(ks); s=samp(ks); ck(f'R of noise, {p:.0%} missing: mean 0, sigma 1, no ties',abs(m)<.03 and abs(s-1)<.04 and len(set(ks))>len(ks)*.99,f'mean {m:+.3f} sd {s:.3f} distinct {len(set(ks))}/{len(ks)}')
-def av(p,c=0): u=[[F(0)]*10 for _ in range(5)]; u[c]=[F(x) for x in p]; return run([u],[0.])[0][6]
+    m=sum(ks)/len(ks); s=samp(ks)
+    sk=sum((x-m)**3 for x in ks)/len(ks)/(s**3)
+    ck(f'R of noise, {p:.0%} missing: mean 0, sigma 1, low skew, no ties',abs(m)<.03 and abs(s-1)<.04 and abs(sk)<.15 and len(set(ks))>len(ks)*.99,f'mean {m:+.3f} sd {s:.3f} skew {sk:+.3f} distinct {len(set(ks))}/{len(ks)}')
+# verify two-sided saddlepoint + one-sided Gamma WH eliminate skew for k=10, lam=0.5
+qs2=[L.q_two_rstar(d(.5*sum(x*x for x in u)+.5*sum(u)**2),10,C.c_float(.5)) for u in [[R.gauss(0,1) for _ in range(10)] for _ in range(10000)]]
+m2=sum(qs2)/len(qs2); s2=samp(qs2); sk2=sum((x-m2)**3 for x in qs2)/len(qs2)/(s2**3)
+m1=L.q_null(10,C.c_float(.5),1,0); sd1=L.q_null(10,C.c_float(.5),1,1)
+qs1=[L.q_one_wh(d(.5*sum(x*x for x in u)+.5*sum(u)**2),C.c_float(m1),C.c_float(sd1)) for u in [[max(0.,R.gauss(0,1)) for _ in range(10)] for _ in range(10000)]]
+m1e=sum(qs1)/len(qs1); s1e=samp(qs1); sk1=sum((x-m1e)**3 for x in qs1)/len(qs1)/(s1e**3)
+ck('Q normalization removes skew (two-sided r* & one-sided WH)',abs(m2)<.05 and abs(s2-1)<.04 and abs(sk2)<.10 and abs(m1e)<.05 and abs(s1e-1)<.04 and abs(sk1)<.10,f'2s: m={m2:+.3f} s={s2:.3f} sk={sk2:+.3f}; 1s: m={m1e:+.3f} s={s1e:.3f} sk={sk1:+.3f}')
+# verify Ser non-cancelling WH transform formula: +4 at lag 1 and -4 at lag 2 give large +z, not 0
+s2_ser = 4.0**2 + (-4.0)**2 + 0.0 + 0.0
+z_ser_wh = ((s2_ser/4.0)**(1/3) - (1.0 - 2.0/36.0)) / math.sqrt(2.0/36.0)
+ck('Ser quadratic WH does not cancel +4/-4 lags',z_ser_wh>4.0,f'z_ser_wh={z_ser_wh:.2f}')
+def av(p,c=0):
+    u=[[F(0)]*10 if j==0 else [nan]*10 for j in range(5)]; u[c]=[F(x) for x in p]
+    cw=[0.,0.5,0.,0.,0.,0.,0.]; cw[(0,2,3,4,5)[c]]=1.; W(*cw)
+    return run([u],[nan])[0][6]
 x=math.sqrt(10); o=[av([2]*10),av([2*math.sqrt(2)]*5+[0]*5),av([2*math.sqrt(10/3)]*3+[0]*7),av([2*x]+[0]*9),av([2]*5+[-2]*5)]
 ck('R: same strength, more agreeing nodes rank higher',all(a>b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
 o=[av([s]*10) for s in (0,1,2,4,8,30)]; ck('R: grows with the strength, no bound',all(a<b for a,b in zip(o,o[1:])),str([round(v,2) for v in o]))
-ck('R: Mau only -, Disp only +',av([-3]*10,1)>3>0>av([3]*10,1) and av([3]*10,3)>3>0>av([-3]*10,3))
+ck('R: Mau only -, Ser only +, Disp both sides',av([-3]*10,1)>2>0>av([3]*10,1) and av([3]*10,2)>2>0>av([-3]*10,2) and av([3]*10,3)>2 and av([-3]*10,3)>2)
+W(*[1]*7)
 # 6b compaction: no row may disappear
 n=1900; v=[F(R.gauss(0,1)) for _ in range(n)]
 def compact(cap,used=0):

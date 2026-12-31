@@ -17,8 +17,8 @@ trips on.
 
 ## Extraction — where the rate stands
 Idle production is **~7,4 Mbit/s** on an OV5647 at RAW8, **~20,5 Mbit/s** at RAW10 1920×1080, and
-**~30 Mbit/s on an IMX219** (1640×1232, idle and loaded alike) — the sensor's ceiling: every
-pair in 2 frames (~66,7 ms). `ms_extract` belongs below the ~64 ms bar; above it a pair needs a
+**~35,0–35,5 Mbit/s on an IMX219** (1640×1232, `IMX_DARK_VTS` 1500, idle and loaded alike) — the sensor's ceiling: every
+pair in 2 frames (~56,7 ms). `ms_extract` belongs below ~54 ms; above it a pair needs a
 third frame. The sensor, not the extractor, is the session's clock.
 ⚠ **These times depend on the cache autoload** (hardware prefetch): `cam_autoload_arm()`
 re-arms L1 and L2 before EVERY pair over that pair's two buffers. Never point it at other buffers:
@@ -39,11 +39,14 @@ frame end. A faster extractor pays only when it crosses a frame boundary (3 → 
   `/camtest` reports `_fast` as `r10_*` / `ns10_*` / `ms_pair_r10_*` and `_lsb` as `r10l_*` /
   `ns10_lsb*` / `ms_pair_r10_lsb*`; `equal` and `ms_pair_ext` stay the RAW8 path. ⛔ Same rule as RAW8: never change
   the live extractor without `r10_equal` and `r10l_equal` true on the target.
-- ⚠ **Per-word statistics run in batches of 64** (`process_words()`), counted by
-  `cam_words_stats()` (`extract.c`, held against `cam_words_stats_ref()` by `/camtest`
-  `ws_equal`; `ns_ws` / `ns_ws_ref` per word), mini-run σ from integer sums. Flushed at the end of every
-  pair. Anything that resets the ring or the statistics must stay at a pair boundary, where
-  the batch is empty.
+- ⚠ **Per-word statistics run in batches of 64** (`process_words()`). Full lag-1..4 autocorrelation
+  (`cam_words_stats()` in `extract.c`, held against `cam_words_stats_ref()` by `/camtest`
+  `ws_equal`; `ns_ws` / `ns_ws_ref` per word) runs only while a sweep is armed (`s_raw.want_runs`),
+  where `CAL_AUTOC_TOL` gates on it; outside sweeps `s_wb_raw[]` supplies each word's exact ones
+  count for `bias`/`sigma`, saving ~8–10 ms per pair (needed for `IMX_DARK_VTS` 1500 on rev v1.3).
+  Per-window `acz`/`bchi`/`Ser` are computed in `gcp.c` on every window regardless.
+  Flushed at the end of every pair. Anything that resets the ring or the statistics must stay at
+  a pair boundary, where the batch is empty.
 - `/diagjson` publishes the per-pair split on every node: `ms_pair` = `ms_wait` + `ms_extract` +
   `ms_rest`.
 - **`GET /camtest`** runs the byte-wise reference against the word-wise path on the node's own
@@ -57,12 +60,12 @@ frame end. A faster extractor pays only when it crosses a frame boundary (3 → 
 comes from the FOURCC (`BG10`), not from `sizeimage` — esp_video leaves that 0. `GET /camtest?dump=1` shows what the buffer really holds.
 
 ## Sweep — rungs and gates
-**An IMX219 does not ladder: dark operation**  (`CAM_IMX_DARK` 1 in camera_int.h). Exposure fixed
-at `IMX_DARK_EXPOSURE` 1600 lines (the longest the 30 fps frame allows, so leaking light is as
-visible as possible), from boot. The sweep measures the entry setting and that rung — a health check,
+**An IMX219 does not ladder: dark operation**  (`CAM_IMX_DARK` 1 in camera_int.h). Frame length
+fixed at `IMX_DARK_VTS` 1500 (~35,3 fps) and exposure fixed at `IMX_DARK_EXPOSURE` 1496 lines
+(≤ VTS − 4, so leaking light is as visible as possible), from boot. The sweep measures the entry setting and that rung — a health check,
 never a choice — so it never moves the rung and the settle pause never fires. Its gates: autocorr,
 stuck, bits, relative σ — nothing on light (no DARK/ZDIFF).
-An uncertified node keeps measuring on 1600 and the Log names it ("NO certified setting").
+An uncertified node keeps measuring on 1496 and the Log names it ("NO certified setting").
 
 Gates a rung must clear: autocorr < `CAL_AUTOC_TOL` 0,03 (⚠ never subsample — it gates),
 σ ≤ `CAL_RAW_SIGMA_K` 1,35 × the ladder's own best (**relative, one-sided**, after the whole

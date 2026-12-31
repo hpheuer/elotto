@@ -26,7 +26,13 @@
  *    computes neither mean_px nor zero_diff (diff_and_extract()).
  * CAM_IMX_DARK 0 puts the IMX219 on the exposure ladder. */
 #define CAM_IMX_DARK        1
-#define IMX_DARK_EXPOSURE   1600u
+/* Shortened frame length (VTS, regs 0x0160/0x0161) from the driver's 1763
+ * (30 fps, ~30.2 Mbit/s) to 1500 (~35.3 fps, ~35.3 Mbit/s live on both
+ * rev 1.3 and rev 3.2). Exposure must stay <= VTS - 4. */
+#define IMX_DARK_VTS        1500u
+#define IMX_DARK_EXPOSURE   1496u
+_Static_assert(IMX_DARK_EXPOSURE + 4u <= IMX_DARK_VTS,
+               "IMX219 exposure must stay <= VTS - 4");
 
 #define CAM_DUMP_N 4000             // multiple of 10: whole RAW10 groups and u16s
 

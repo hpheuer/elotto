@@ -145,7 +145,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 /* The wire caps the segment count at EL_SEG_MAX, and a receiver REFUSES an
  * out-of-range value (seg_from_cmd() in the slave: the run is void on that node).
  * The master must therefore never ASK for more than the wire allows. With
- * RUN_S_MAX at 22 s that holds (2930503 of EL_SEG_MAX 3000000), and the assertion below
+ * RUN_S_MAX at 22 s that holds (3437005 of EL_SEG_MAX 3600000), and the assertion below
  * makes the compiler re-check it after any future recalibration instead of
  * leaving it to whoever edits RUN_MS_REF next. */
 _Static_assert(((long long)RUN_S_MAX * 1000 * RUN_SEGS_REF) / RUN_MS_REF <= EL_SEG_MAX,
@@ -184,7 +184,7 @@ static inline int segs_from_run_ms(int run_ms)
  * window: the ring flush, the trigger, the reply collect and the publish.
  *
  * An ESTIMATE; a running session shows its measured pace instead. */
-#define CYCLE_LOAD_MBIT_X100  2984   // slowest node's rate under load x100 (the window cal in elotto_link.h)
+#define CYCLE_LOAD_MBIT_X100  3500   // slowest node's rate under load x100 (the window cal in elotto_link.h)
 #define CYCLE_FIXED_MS         175   // per-run overhead that does not scale
 
 /* ── Rounds ───────────────────────────────────────────────────────────────

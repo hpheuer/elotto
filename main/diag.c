@@ -16,6 +16,8 @@ DiagStats g_diag;
  * channel, and flagged in /status. Excludes nothing. */
 static struct { double s, ss; uint32_t n; } s_ref[MAX_NODES][AGREE_COLS];
 static uint8_t s_ref_logged[MAX_NODES];
+static struct { double s, ss; uint32_t n; } s_ref_sync;
+static bool    s_ref_sync_logged;
 
 static void ref_check(const WindowMeas *w)
 {
@@ -42,6 +44,18 @@ static void ref_check(const WindowMeas *w)
                 evlog("%s: %s off the reference of R - mean %+.2f sigma %.2f over %d windows",
                       i == 0 ? "master" : N->ip, NAME[c], m, sd, (int)n);
             }
+        }
+    }
+    if (isfinite(w->sync)) {
+        s_ref_sync.s += w->sync; s_ref_sync.ss += w->sync * w->sync;
+        double n = (double)++s_ref_sync.n, m = s_ref_sync.s / n;
+        double sd = sample_sigma((int)n, s_ref_sync.s, s_ref_sync.ss);
+        if (n >= REF_MIN_N && !s_ref_sync_logged &&
+            (fabs(m) > fmax(REF_MEAN_MAX, REF_SE * sd / sqrt(n)) ||
+             fabs(sd - 1.0) > fmax(REF_SD_MAX, REF_SE / sqrt(2.0 * n)))) {
+            s_ref_sync_logged = true;
+            evlog("Sync off the reference of R - mean %+.2f sigma %.2f over %d windows",
+                  m, sd, (int)n);
         }
     }
 }
@@ -237,4 +251,6 @@ void diag_session_begin(void)
     s_span_n = s_span_nseg = 0;
     memset(s_ref, 0, sizeof(s_ref));
     memset(s_ref_logged, 0, sizeof(s_ref_logged));
+    memset(&s_ref_sync, 0, sizeof(s_ref_sync));
+    s_ref_sync_logged = false;
 }

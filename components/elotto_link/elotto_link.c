@@ -13,12 +13,12 @@ int elotto_link_pack(char *buf, int cap, uint32_t seq, const char *payload)
 
 void el_slots_fmt(char *buf, int cap, const float *z)
 {
-    char t[8 + EL_SLOTS * 5];
+    char t[8 + EL_SLOTS * 7];
     int  n = snprintf(t, sizeof(t), ",sl="), any = 0;
     for (int s = 0; s < EL_SLOTS; s++) {
         if (s) t[n++] = '/';
         if (z[s] == z[s]) {                       /* not NAN */
-            float v = z[s] > 9.99f ? 9.99f : (z[s] < -9.99f ? -9.99f : z[s]);
+            float v = z[s] > 99.99f ? 99.99f : (z[s] < -99.99f ? -99.99f : z[s]);
             n += snprintf(t + n, sizeof(t) - n, "%d",
                           (int)(v * 100.0f + (v < 0 ? -0.5f : 0.5f)));
             any = 1;

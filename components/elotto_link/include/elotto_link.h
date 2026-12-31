@@ -22,18 +22,19 @@
  * it, and the array then measures without that node and raises no fault.
  */
 #define EL_SEG_MIN      100
-#define EL_SEG_MAX  3000000
+#define EL_SEG_MAX  3600000
 
 /* WINDOW CALIBRATION — the one segs↔ms rate of the array: RUN_SEGS_REF
- * segments took RUN_MS_REF ms of real window (slowest node, a 14,7 s window,
- * ≈133,2 segs/ms ≈ 29,8 Mbit/s). The master turns ?run= into a segment count
- * with it, the master's reply wait and every node's time slots derive from it.
+ * segments took RUN_MS_REF ms of real reading (slowest node, master, 5×12 s
+ * loaded windows at IMX_DARK_VTS 1500, ≈156,2 segs/ms ≈ 35,0 Mbit/s). The
+ * master turns ?run= into a segment count with it, the master's reply wait and
+ * every node's time slots derive from it.
  * ⚠ THIS PAIR IS A MEASUREMENT: re-measure it after anything that changes the
  * extraction rate, then flash every node (the slots are cut on each node).
  * ⚠ Do not pool sessions measured against different pairs: same nominal
  * ?run=, different bit count per item. */
-#define RUN_SEGS_REF       1958642
-#define RUN_MS_REF           14704
+#define RUN_SEGS_REF       1864866
+#define RUN_MS_REF           11937
 
 /* Nominal window length of nseg segments, in ms, by the pair above. */
 static inline uint32_t el_win_ms(int nseg)
@@ -60,7 +61,7 @@ static inline uint32_t el_slot_us(int nseg)
     return ms * 1000u;
 }
 
-/* ",sl=<v>/<v>/…": EL_SLOTS slot z in hundredths (clamped to ±9,99), an empty
+/* ",sl=<v>/<v>/…": EL_SLOTS slot z in hundredths (clamped to ±99,99), an empty
  * field for a slot without a value. Appends to buf (NUL-terminated, capacity
  * cap); writes nothing if it does not fit or no slot has a value. */
 void el_slots_fmt(char *buf, int cap, const float *z);
@@ -107,7 +108,7 @@ bool el_slots_parse(const char *reply, float *z);
 #define ELOTTO_LINK_MASTER_PORT  5001
 
 #define ELOTTO_LINK_MAGIC        "EL1"
-#define ELOTTO_LINK_MAX          160   /* longest frame: the 'D:' diagnostics reply */
+#define ELOTTO_LINK_MAX          224   /* longest frame: 'Z:' with all tags + slots, or 'D:' */
 
 /* Formats "EL1 <seq> <payload>" into buf and returns the length to send. 0 if it
  * does not fit cap, negative on error: send nothing then. A cut frame would lose

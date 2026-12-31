@@ -167,7 +167,7 @@ broadcasts `K<budget_ms>,<segs>` and every node sweeps its exposure ladder, keep
 **lowest `raw_sigma` among candidates that clear the gates**; the incumbent stays unless a challenger
 beats it by 3 SE. Schedule, budget, keep margin, `/calibrate` and the `cam_*` readout traps: skill
 `calibration`.
-**An IMX219 does not ladder**: exposure fixed at 1600 lines, the sweep is a health check that never
+**An IMX219 does not ladder**: `IMX_DARK_VTS` 1500 / exposure fixed at 1496 lines (~35 Mbit/s), the sweep is a health check that never
 moves the rung. Gates: `components/elotto_camera/CLAUDE.md` — read it before interpreting `/calibrate`.
 
 ⛔ **The bias gates nothing and selects nothing**. It is non-stationary per node on a

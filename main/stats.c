@@ -108,12 +108,82 @@ static float rank_w01(double w)
     return w > 1.0 ? 1.0f : (float)w;
 }
 
-/* The window σ of a node (,wsig=, 1 under chance) as a N(0,1) z: a sample σ
- * over `pieces` mini-runs has the SE 1/√(2(pieces − 1)). 5595 pieces (0,6 s):
- * wsig 1,0095 is +1,0. */
+/* The window σ of a node (,wsig=, 1 under chance) as a N(0,1) z.
+ * A sample variance s² over `pieces` mini-runs follows χ²_{df}/df with
+ * df = pieces − 1; Wilson–Hilferty maps it to near-exact N(0,1) for any df.
+ * 5595 pieces (0,6 s): wsig 1,0095 is +1,00. */
 float disp_u(float wsig, float pieces)
 {
-    return pieces > 1.0f ? (wsig - 1.0f) * sqrtf(2.0f * (pieces - 1.0f)) : NAN;
+    if (!(pieces > 1.0f) || !(wsig >= 0.0f) || !isfinite(wsig)) return NAN;
+    double inv9df = 2.0 / (9.0 * (double)(pieces - 1.0f));
+    double r = (double)wsig * (double)wsig;
+    return (float)((cbrt(r) - (1.0 - inv9df)) / sqrt(inv9df));
+}
+
+/* Barndorff-Nielsen saddlepoint r* for two-sided Q = (1−lam)·Σu² + lam·(Σu)²
+ * over k independent N(0,1) nodes. The matrix (1−lam)I + lam·11ᵀ has exact
+ * eigenvalues a1 = 1 + (k−1)·lam (mult 1) and a2 = 1 − lam (mult k−1), so
+ * K(s) = −½[ln(1 − 2·a1·s) + (k−1)·ln(1 − 2·a2·s)]. Strictly monotone,
+ * unbounded, mean ≈ 0, σ ≈ 1, skew ≈ 0 across all k and lam. */
+static double q_two_rstar(double Q, int k, float lam)
+{
+    if (k < 1 || !isfinite(Q)) return NAN;
+    double l  = (double)lam;
+    double a1 = 1.0 + (double)(k - 1) * l;
+    double a2 = 1.0 - l;
+    double m2 = (double)(k - 1);
+    double k1 = a1 + m2 * a2;
+    double k2 = 2.0 * (a1 * a1 + m2 * a2 * a2);
+    double k3 = 8.0 * (a1 * a1 * a1 + m2 * a2 * a2 * a2);
+    double sd = sqrt(k2);
+    double centre = (Q - k1) / sd - k3 / (6.0 * k2 * sd);
+    if (fabs(Q - k1) < 1e-6 * sd) return centre;
+    if (Q < 1e-9) Q = 1e-9;
+    double amax = a1 > a2 ? a1 : a2;
+    double hi = 0.5 / amax;
+    double lo = -1.0;
+    for (int it = 0; it < 200; it++) {
+        double K1 = a1 / (1.0 - 2.0 * a1 * lo) +
+                    (m2 > 0.0 ? m2 * a2 / (1.0 - 2.0 * a2 * lo) : 0.0);
+        if (K1 < Q) break;
+        lo *= 2.0;
+    }
+    double s = 0.0, K = 0.0, K2 = 0.0;
+    for (int it = 0; it < 120; it++) {
+        double d1 = 1.0 - 2.0 * a1 * s;
+        K  = -0.5 * log(d1);
+        double K1 = a1 / d1;
+        K2 = 2.0 * a1 * a1 / (d1 * d1);
+        if (m2 > 0.0) {
+            double d2 = 1.0 - 2.0 * a2 * s;
+            K  += -0.5 * m2 * log(d2);
+            K1 += m2 * a2 / d2;
+            K2 += 2.0 * m2 * a2 * a2 / (d2 * d2);
+        }
+        double f = K1 - Q;
+        if (f > 0.0) hi = s; else lo = s;
+        double sn = s - f / K2;
+        if (!(sn > lo && sn < hi)) sn = 0.5 * (lo + hi);
+        if (fabs(sn - s) < 1e-14 * (1.0 + fabs(s))) { s = sn; break; }
+        s = sn;
+    }
+    double w2 = 2.0 * (s * Q - K);
+    double w  = copysign(sqrt(w2 > 0.0 ? w2 : 0.0), s);
+    double u  = s * sqrt(K2);
+    if (fabs(w) < 1e-4 || !(u / w > 0.0)) return centre;
+    return w + log(u / w) / w;
+}
+
+/* Moment-matched Gamma Wilson–Hilferty normalisation of one-sided Q >= 0
+ * (a = max(0, u)) using the exact mean and sd from rank_q_null(). Removes
+ * the strong right skew so channels and varying k compare on one N(0,1) scale. */
+static double q_one_wh(double Q, float mean, float sd)
+{
+    double mu = (double)mean, s = (double)sd;
+    if (!(mu > 0.0) || !(s > 0.0) || !isfinite(Q)) return NAN;
+    double inv9a = (s * s) / (9.0 * mu * mu);
+    double x = (Q > 0.0 ? Q : 0.0) / mu;
+    return (cbrt(x) - (1.0 - inv9a)) / sqrt(inv9a);
 }
 
 /* Mean and σ of Q = (1−λ)·Σa² + λ·(Σa)² over k independent nodes, a = u for a
@@ -137,16 +207,18 @@ static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd
  * measurement, no block, round or pass enters.
  *
  *   u   = a node's value of a channel, N(0,1) under chance (WindowMeas.u)
- *   Q   = (1−λ)·Σu² + λ·(Σu)² over the k combined nodes, per channel
- *   q   = (Q − mean)/σ of Q for k independent nodes (rank_q_null())
+ *   Q   = (1−λ)·Σa² + λ·(Σa)² over the k combined nodes, per channel
+ *   q   = N(0,1) transform of Q under chance: exact saddlepoint r* (q_two_rstar)
+ *         for two-sided channels (Z, Disp), moment-matched Gamma Wilson–Hilferty
+ *         (q_one_wh) for one-sided channels (Mau, Ser, Byt)
  *   R   = (Σ_c w_c·q_c + w_sync·Sync) / √(Σ w²) over the channels present
  *
- * Σu² is how unusual the nodes are one by one, (Σu)² grows only when they
- * deviate the SAME way; λ = g_cfg.lam weighs agreement. λ 0,5, ten nodes:
- * all at +1 → Q 55, q +5,58; one node at 3,16 → Q 10, q 0; five at +1 and
- * five at −1 → Q 5, q −0,62; all at 0 → q −1,24.
- * ⛔ Mau counts only −, Disp and Byt only + (the low-entropy side), per NODE:
- * the other side is 0. Z and Ser count either sign.
+ * Σa² is how unusual the nodes are one by one, (Σa)² grows only when they
+ * deviate the SAME way; λ = g_cfg.lam weighs agreement.
+ * ⛔ Mau counts only − (more compressible, bias-conditioned), Ser only +
+ * (non-cancelling χ²₄ of lags 1..4), Byt only + (uneven bytes); Z and Disp
+ * count either sign (bursty over-dispersion and overly regular under-dispersion
+ * both reduce entropy).
  * R is signed and never clamped: 0 is an ordinary item, there is no tie group.
  * NaN where no weighted channel has a value.
  *
@@ -160,7 +232,7 @@ static void rank_q_null(int k, float lam, bool one_sided, float *mean, float *sd
 void rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
                  RunResult *r)
 {
-    static const int side[AGREE_COLS] = { 0, -1, 0, 1, 1 };
+    static const int side[AGREE_COLS] = { 0, -1, 1, 0, 1 };
     const float w[AGREE_COLS] = { rank_w01(g_cfg.k_z),    rank_w01(g_cfg.k_mau),
                                   rank_w01(g_cfg.k_ser),  rank_w01(g_cfg.k_disp),
                                   rank_w01(g_cfg.k_byt) };
@@ -184,10 +256,19 @@ void rank_window(float u[AGREE_COLS][MAX_NODES], node_mask_t mask, double sync,
         dev += ss - s * s / (float)k;
         df  += k - 1;
         if (!(w[c] > 0.0f)) continue;
-        float mean, sd;
-        rank_q_null(k, lam, side[c] != 0, &mean, &sd);
-        q  += w[c] * ((1.0f - lam) * s2 + lam * s1 * s1 - mean) / sd;
-        w2 += w[c] * w[c];
+        double Q = (1.0 - (double)lam) * (double)s2 + (double)lam * (double)s1 * (double)s1;
+        double qc;
+        if (side[c] == 0) {
+            qc = q_two_rstar(Q, k, lam);
+        } else {
+            float mean, sd;
+            rank_q_null(k, lam, true, &mean, &sd);
+            qc = q_one_wh(Q, mean, sd);
+        }
+        if (isfinite(qc)) {
+            q  += w[c] * (float)qc;
+            w2 += w[c] * w[c];
+        }
     }
     if (!mask) sync = NAN;
     if (wy > 0.0f && isfinite(sync)) {
