@@ -74,7 +74,7 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
      * Floor: never soft-exclude so many that fewer than NODE_SOFT_MIN_COMBINE
      * ok nodes remain eligible; keep the least-bad among candidates.
      * Quarantine (pass blocks only): the block that *triggered* a new soft-down is excluded from
-     * pass mean/σ/Top-Bottom (results[] still holds every row). Never reboots. */
+     * pass mean/σ and every ranking (results[] still holds every row). Never reboots. */
     bool   want[MAX_NODES] = {false};
     double score[MAX_NODES] = {0};   /* higher = worse; for triage when floor binds */
     bool   have_stats[MAX_NODES] = {false};
@@ -159,7 +159,7 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
         double med_sig  = (npeer & 1) ? peer_sig[npeer / 2]
                                       : 0.5 * (peer_sig[npeer / 2 - 1] + peer_sig[npeer / 2]);
         double cs = med_sig * NODE_SOFT_CLEAR_SIG_K;
-        if (cs > clear_sig)  clear_sig  = cs;      /* floor: never tighter than before */
+        if (cs > clear_sig)  clear_sig  = cs;      /* the floor stays if it is higher */
         /* ...and never as loose as the TRIP bar, or a block that trips the node
          * could also be counted as a clean one. */
         if (trip_bar > 0.0 && clear_sig > trip_bar * NODE_SOFT_CLEAR_MARGIN)

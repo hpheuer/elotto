@@ -166,11 +166,6 @@ static void publish_pair_stats(void)
  * attaching to particular numbers, but it still widens the extremes. */
 static struct { int n; double w, x, xx, y, xy, yy; } s_drift;
 
-/* Spans needed before the slope is published at all: with n−2 degrees of
- * freedom t at three points has ONE, where the 5 % critical value is 12.7, not
- * 2. A flag that fires on noise is worse than no flag. */
-#define DRIFT_MIN_SPANS 6
-
 static void drift_add(double x, double y, double w)
 {
     s_drift.n++;

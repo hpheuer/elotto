@@ -21,7 +21,7 @@ typedef uint16_t node_mask_t;
 #define MAX_NODES 10
 #define EL_SLOTS 10
 #define AGREE_COLS 5
-'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
+'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS|MAU_MAX|NODE_MISS_LIMIT) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
 static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; 
 static struct { int runs_completed, compacted; RunResult results[NUM_RUNS]; } g_arch;
 #define printf(...) ((void)0)
@@ -40,19 +40,26 @@ typedef struct { double a; uint16_t j; } KeyIdx;
 static RunResult full_row[FULL_CAP]; static int s_full_cap,s_full_n;
 #define FULL_ROW(i) full_row[i]
 /* soft-down: the nodes, and what a check calls besides */
-typedef struct { bool ok; uint8_t soft_down; char ip[16]; double sigma,z_mean; uint32_t z_n; } NodeStatusT;
-static struct { NodeStatusT nodes[MAX_NODES]; int node_count; } g_net;
+typedef struct { bool ok; uint8_t soft_down; uint32_t lost; char ip[16]; double sigma,z_mean; uint32_t z_n; } NodeStatusT;
+static struct { NodeStatusT nodes[MAX_NODES]; int node_count,node_ok; uint32_t net_lost,net_missed; } g_net;
 static struct { int scoring_pass; bool cal_did_sweep; } g_run;
 static node_mask_t s_blk_contrib; static uint8_t s_soft_clean[MAX_NODES]; static int n_trip_rec;
 typedef struct { double s,ss; int n; } NodeSum;
 static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES];
-typedef struct { double znode[MAX_NODES]; bool have[MAX_NODES]; int k; node_mask_t mask; } WindowMeas;
+typedef struct { double znode[MAX_NODES]; bool have[MAX_NODES]; int k; node_mask_t mask; double z; float u[AGREE_COLS][MAX_NODES]; } WindowMeas;
+static struct { char fault[112]; bool abort_requested; } g_ctl;
 typedef NodeStatusT NodeStatus;
 static struct { double v_eff,drift_slope,drift_t,off_first,off_last,pair_r_max,pair_r[MAX_NODES][MAX_NODES]; int drift_spans,pair_r_i,pair_r_j,pair_n,pair_count; } g_diag;
 static int64_t s_now_ms; static int64_t elapsed_ms_now(void){return s_now_ms;}
 static bool s_swept; static bool calibrate_all(const char*w){(void)w;return s_swept;}
 static int n_evlog;
 #define evlog(...) (n_evlog++)
+/* the link: what link_account() reads */
+#define EL_VOID_MISSED "V:command missed"
+#define LINK_LOG_MS 60000
+static struct { bool replied; int miss_streak; char reply[32]; } s_link[MAX_NODES-1]; static int s_nslaves; static int64_t s_loss_log_us,s_us; static int s_loss_quiet;
+static int64_t esp_timer_get_time(void){return s_us;}
+#define note_first_drop(k) ((void)(k))
 #define ref_check(w) ((void)(w))
 #define calibrate_shorten(w) ((void)0)
 #define trip_record(b,i,m,s) (n_trip_rec++)
@@ -61,13 +68,22 @@ static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_ex
 m=re.search(r'^typedef struct \{[^}]*\} SoftVerdict;\n',H,re.M); verdict=m.group(0)
 for x in (r'typedef struct \{[^}]*\} PairAcc;', r'static PairAcc s_pair.*', r'static int +s_span_n.*', r'static int64_t s_span_ms.*', r'static int +s_span_nseg.*', r'static int +s_ref_nseg.*', r'static struct \{[^}]*\} s_drift;'): verdict+=re.search('^'+x+r'\n',S,re.M).group(0)
 out+=verdict
-for n in ['z_parse','soft_floor_keep','node_sum_sigma','soft_judge','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_sigma','soft_judge','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
 out+='''
 #undef printf
 /* soft-down: sd[i] over n windows (exact mean 0 and σ sd), then one check. pass = 1: as block 0. Returns the soft mask;
  * info: quarantine, trip origins, windows of node 0 left over */
 EX void soft_reset(int nodes){memset(&g_net,0,sizeof g_net);g_net.node_count=nodes;for(int i=0;i<nodes;i++)g_net.nodes[i].ok=true;
   memset(s_soft_clean,0,sizeof s_soft_clean);memset(s_score_nsum,0,sizeof s_score_nsum);memset(s_blk_nsum,0,sizeof s_blk_nsum);n_trip_rec=n_evlog=0;}
+/* one window of 10 nodes with Mau v on `node`; returns abort, k and the fault */
+EX int mau_step(int node,float v,int have,char *fault){WindowMeas w;memset(&w,0,sizeof w);memset(&g_ctl,0,sizeof g_ctl);soft_reset(10);strcpy(g_net.nodes[4].ip,"192.168.178.145");w.k=10;w.mask=1023;
+  for(int i=0;i<10;i++)w.have[i]=i!=node||have;w.u[1][node]=v;w.u[1][9]=NAN;mau_check(&w);strcpy(fault,g_ctl.fault);int h=0;for(int i=0;i<10;i++)h+=w.have[i];return g_ctl.abort_requested*1000+w.k*20+h;}
+/* fewest nodes of a window: bit masks of the ok and the soft-down nodes */
+EX int min_k(int nodes,int ok,int soft){soft_reset(nodes);for(int i=0;i<nodes;i++){g_net.nodes[i].ok=ok>>i&1;g_net.nodes[i].soft_down=soft>>i&1;}return window_min_k();}
+/* windows of the link at us[j], one letter per slave: z reply, m missed, f flush void, - silent. o = node_ok lost missed abort loglines, lost of each slave */
+EX void link_run(int slaves,const char *w,const double *us,int n,int *o){soft_reset(slaves+1);memset(s_link,0,sizeof s_link);memset(&g_ctl,0,sizeof g_ctl);s_loss_log_us=s_loss_quiet=0;s_nslaves=slaves;g_net.node_ok=slaves+1;
+  for(int j=0;j<n;j++){s_us=(int64_t)us[j];for(int k=0;k<slaves;k++){char c=w[j*slaves+k];s_link[k].replied=c!='-';strcpy(s_link[k].reply,c=='m'?EL_VOID_MISSED:c=='f'?"V:ring flush timeout":"Z:0.1");}link_account();}
+  *o++=g_net.node_ok;*o++=g_net.net_lost;*o++=g_net.net_missed;*o++=g_ctl.abort_requested;*o++=n_evlog;for(int k=0;k<slaves;k++)*o++=g_net.nodes[k+1].lost;}
 EX void soft_sweep(void){s_swept=true;sweep("x");}
 EX int soft_step(const double *sd,int n,int pass,int *info,int short3,double mean3){info[0]=0;
   for(int i=0;i<g_net.node_count;i++){NodeSum*q=pass?&s_blk_nsum[i]:&s_score_nsum[i];int c=i==3?n-short3:n;double m=i==3?mean3:0;q->n+=c;q->s+=m*c;q->ss+=(sd[i]*sd[i]+m*m)*c;}

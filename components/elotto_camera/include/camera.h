@@ -34,11 +34,13 @@ typedef struct {
     int      sigma_samples;       // number of mini-runs merged into sigma (gate wants >=200)
     /* The SAME statistic over ONE MEASUREMENT WINDOW, and nothing else.
      * `sigma` above is cumulative since the last camera_stats_reset(), which
-     * only a sweep or POST /expose performs — so on this rig it spans up to
-     * three blocks and cannot say WHEN anything happened. This pair is zeroed
+     * only a sweep, POST /expose or GET /linearity performs, so it cannot say
+     * WHEN anything happened. This pair is zeroed
      * where the window's first bit is produced (the ring flush in the capture
      * task), so it describes exactly the bits one item was scored from.
-     * ⚠ A 2 s window is ~3300 mini-runs, i.e. a sigma good to +-0,012. Below
+     * ⚠ Its standard error is 1/sqrt(2n) over n mini-runs of 3200 bits, so it
+     * depends on the sensor's rate. A 2 s window: IMX219 (29,8 Mbit/s) ~18 650
+     * mini-runs, +-0,0052; OV5647 at RAW8 (7,4 Mbit/s) ~4600, +-0,010. Below
      * WIN_SIGMA_MIN_N samples it is published as 0 and must be read as "no
      * value", never as a quiet window. */
     double   win_sigma;           // per-mini-run sigma over THIS window only
@@ -242,13 +244,12 @@ double camera_fps_probe(int frames, int timeout_ms);
 
 // Which gate a candidate failed. 0 = passed all of them. Reported per step so
 // a sweep that chose nothing says WHY rather than just "no".
+// ⛔ 0x04, 0x10 and 0x40 are taken: they meant bias, sigma and light in older
+// images. Do not reuse them and do not renumber the rest.
 #define CAM_CAL_FAIL_APPLY   0x01   // sensor did not latch the setting (read-back)
 #define CAM_CAL_FAIL_BITS    0x02   // too few bits in its slice to score at all
-#define CAM_CAL_FAIL_BIAS    0x04   // legacy; LSB bias no longer gated 
-#define CAM_CAL_FAIL_AUTOC   0x08   // some |autocorr lag 1..4| >= 0.01
-#define CAM_CAL_FAIL_SIGMA   0x10   // per-mini-run sigma outside 1 +- 0.05
+#define CAM_CAL_FAIL_AUTOC   0x08   // some |autocorr lag 1..4| >= CAL_AUTOC_TOL
 #define CAM_CAL_FAIL_STUCK   0x20   // a frame pair came back byte-identical
-#define CAM_CAL_FAIL_LIGHT   0x40   // legacy; bright mean_px no longer gated 
 #define CAM_CAL_FAIL_DARK    0x80   // mean pixel level below CAL_MIN_MEAN_PX
 #define CAM_CAL_FAIL_ZDIFF  0x100   // too many zero pixel differences
 #define CAM_CAL_FAIL_RSIG   0x200   // LSB per-mini-run sigma above the bar
@@ -290,7 +291,7 @@ typedef struct {
     int      nsteps;
     uint32_t elapsed_ms;
     /* The z-per-unit-bias the bias gate was scaled to (see
-     * camera_cal_set_z_scale). 0 = the sweep ran on the legacy constant. A
+     * camera_cal_set_z_scale). 0 = the sweep ran on the fixed bar. A
      * published sweep cannot be read without it: the same bias is a different
      * verdict at a different run length. */
     double   z_scale;
@@ -307,7 +308,7 @@ typedef struct {
  * become circular -- and because GCP_SEGMENT_SD is the one literal in this
  * project that must never be restated (see components/elotto_gcp/gcp.h).
  *
- * 0 restores the legacy fixed bar. Set it before camera_calibrate(); it is
+ * 0 restores the fixed bar. Set it before camera_calibrate(); it is
  * remembered until changed. */
 void camera_cal_set_z_scale(double z_per_bias);
 

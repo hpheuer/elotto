@@ -18,7 +18,7 @@
 ArchiveStatus g_arch;
 
 /* The full table (see full_push()): rows, their R, rows in use. */
-/* In FULL_CHUNK-row pieces: one 12 MB block need not exist in a PSRAM heap
+/* In FULL_CHUNK-row pieces: one 11 MB block need not exist in a PSRAM heap
  * the camera buffers have already cut up. s_full_cap is the rows there is
  * room for (0 = no table), s_full_n the rows in use. */
 #define FULL_CHUNK  25000
@@ -494,7 +494,7 @@ void quarantine_block(int block_idx)
 static double s_drop_sum, s_drop_sumsq;
 static int    s_drop_n, s_drop_void, s_drop_excl;
 
-/* Recompute pass mean/σ/χ² and Top-N / Bottom-N from the ranked prefix.
+/* Recompute pass mean/σ/χ² and the Top-N from the ranked prefix.
  * O(n·TOP_N), at most every LIVE_RANK_MS inside a block and at its close. */
 void recompute_pass_ranks(void)
 {
@@ -573,8 +573,7 @@ void recompute_pass_ranks(void)
 
 /* ── Round-boundary compaction ─────────────────────────────────────────────
  * Merge everything except the K largest R into moments, so
- * an unlimited session runs until it is aborted instead of stopping at
- * NUM_RUNS.
+ * a session can measure more than NUM_RUNS items.
  *
  * Called at every round boundary, after close_block(): the quarantine is
  * decided by then. n ≤ PASS_KEEP_EXTREME is a no-op, so a short session keeps every row.

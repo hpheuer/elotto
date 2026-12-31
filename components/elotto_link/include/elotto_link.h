@@ -12,9 +12,7 @@
  * SEGMENT COUNT BOUNDS: the run length travels on the wire (`M<seg>`)
  * precisely so a node cannot disagree about it, which only holds while both
  * ends accept the same range. The bounds therefore belong to the wire
- * definition, here, and not to one parser each — the master used to carry the
- * upper bound as a bare 200000 in two places and the slave as its own SEG_MAX,
- * three copies that nothing forced to agree.
+ * definition, here, and not to one parser each.
  *
  * ⚠ A value outside this range is REFUSED by the receiver (V: void), not
  * clamped or substituted; see seg_from_cmd() in the slave. Keep the master's

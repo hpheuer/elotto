@@ -25,8 +25,8 @@
 ## Resources
 - **PSRAM is mandatory**: capture buffers, the LSB-ones side ring (`s_ring_raw`), `loop_hist`,
   per-item per-node archives (`s_node_z` and the Mau / Ser / Disp / Byt copies, sized to `NUM_RUNS`),
-  the scoring-sum log (`SCORE_SNAP_MAX` 128 snaps, ~34 KB) and the camera-jump board
-  (`WSIG_KEEP_N` 100 rows, ~7 KB), and the full table (`FULL_MAX` 250000 rows, ~13 MB of the
+  the scoring-sum log (`SCORE_SNAP_MAX` 128 snaps, ~40 KB) and the camera-jump board
+  (`WSIG_KEEP_N` 100 rows, ~7 KB), and the full table (`FULL_MAX` 250000 rows, ~11 MB of the
   ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 2000.
@@ -49,8 +49,8 @@
   path over ~20 session starts.
 - ⚠ **`elotto_task`'s stack is load-bearing too**: `ELOTTO_TASK_STACK` 16384 (`sensor.h`). The
   deepest chain is the sweep candidate after a scoring pass — `score_run()` (~4,8 KB of locals) →
-  `calibrate_all()` → `camera_calibrate()` → `cal_step()` → a float `ESP_LOGI` — and needs
-  ~8,2 KB; it only runs with `?passes=` > 1 once the first post-start sweep is due. An overflow
+  `calibrate_all()` → `camera_calibrate()` → `cal_step()` → a float `ESP_LOGI` — and
+  overflows 8192 bytes (size: comment at the define); it only runs with `?passes=` > 1 once the first post-start sweep is due. An overflow
   trips the FreeRTOS canary: the master panics and reboots (`/status` `reset_reason` `PANIC`).
   `/status` `task_stack_free` is the least free stack this session — read it after adding locals
   or calls anywhere on that chain. `heap_int_*` / `heap_ps_*` (free, minimum, largest block) are
@@ -58,7 +58,7 @@
 
 ## The full table
 - **The full table**: every ranked or quarantined row a compaction merges is first copied to PSRAM with its
-  R (`FULL_MAX` 250000 rows, ~13 MB; no per-camera values — Δn carries the agreement). Once
+  R (`FULL_MAX` 250000 rows, ~11 MB; no per-camera values — Δn carries the agreement). Once
   the session is over, `/extremes` (Top-10, any column and direction, and Save's `?n=1000`)
   chooses from the full table plus the rows still in `results[]` — every ranked pass item of the
   session; `held` is that count. Only after the session: one request scans the whole table on
@@ -102,7 +102,7 @@ of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRA
 spans of `DIAG_SPAN_N` 50 windows; a sweep or a change of the window length (`?srun=` ≠ `?run=`) ends a span early. `PairAcc[i][j]` accumulates per-span-centred
 moments → full Pearson matrix + per-node σ (its diagonal) + `v_eff` in `/status` (flagged if |r|·√n > 3).
 `drift_add()` regresses the master's span mean on the session time, scaled to the pass window's length and weighted by the span's bits →
-`drift_slope` (z per hour), `drift_t` from 6 `drift_spans` on; |t| > 3 flags real drift.
+`drift_slope` (z per hour), `drift_t` from 6 `drift_spans` on; |t| > `DRIFT_FLAG_T` flags real drift.
 ⛔ Nothing decides on them. `v_eff` 0 = first span still open, the page shows –.
 
 ⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not

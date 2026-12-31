@@ -789,7 +789,7 @@ static void camera_task(void *arg)
 {
     // Hold both frames of a pair dequeued at once rather than copying the
     // first aside: a 640 KB PSRAM-to-PSRAM memcpy per pair cost more time
-    // than the diff itself. BUFFER_COUNT=4 leaves 2 queued to the driver
+    // than the diff itself. CAM_BUF_COUNT 4 leaves 2 queued to the driver
     // while we hold 2.
     struct v4l2_buffer first;
     bool have_first = false;
@@ -1294,7 +1294,7 @@ static bool read_words(uint32_t *out, uint32_t *out_raw, uint32_t n)
 
         out += k;
         n   -= k;
-        waited = 0;             // the stall limit is per wait, as it was per word
+        waited = 0;             // the stall limit is per wait
     }
     return true;
 }
@@ -1445,7 +1445,7 @@ void camera_get_stats(camera_stats_t *out)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     *out = s_stats;
     xSemaphoreGive(s_mutex);
-    /* Live: publish_stats() no longer runs once the capture task hangs. */
+    /* Live: publish_stats() is not reached once the capture task hangs. */
     out->qbuf_fails = s_qbuf_fails;
 }
 

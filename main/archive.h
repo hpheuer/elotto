@@ -59,7 +59,7 @@ typedef struct {
 } TripRec;
 
 typedef struct {
-    uint16_t round;      // (round, index) is the identity in unlimited mode
+    uint16_t round;      // (round, index) is the identity
     uint16_t index;      // combination id WITHIN that round
     uint8_t  node;       // discovery order, 0 = master
     uint8_t  nums[6];
@@ -110,8 +110,8 @@ typedef struct {
      * the first time a compaction runs. */
     volatile int     runs_completed;
     /* Items dropped by compaction, i.e. measured and merged into the pass
-     * statistics but no longer individually in results[]. 0 for any session
-     * that never filled the buffer, which is most of them.
+     * statistics but not individually in results[]. 0 until a round boundary
+     * finds more than PASS_KEEP_EXTREME rows.
      * ⚠ Non-zero means results[] holds the extremes plus whatever else
      * survived, not a sample of the session. Never compute a distribution
      * from its rows. */

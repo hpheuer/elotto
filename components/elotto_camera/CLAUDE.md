@@ -18,15 +18,13 @@ trips on.
 ## Extraction — where the rate stands
 Idle production is **~7,4 Mbit/s** on an OV5647 at RAW8, **~20,5 Mbit/s** at RAW10 1920×1080, and
 **~30 Mbit/s on an IMX219** (1640×1232, idle and loaded alike) — the sensor's ceiling: every
-pair in 2 frames (~66,7 ms). `ms_extract` under load is ~54,6 ms on rev v1.3, ~49,7 ms on rev v3.2
-(slave4…slave8), against the ~64 ms bar. Of it, the extraction is ~34 ms — the PSRAM read floor
-with autoload — the rest is
-`process_words()`. The sensor, not the extractor, is the session's clock.
+pair in 2 frames (~66,7 ms). `ms_extract` belongs below the ~64 ms bar; above it a pair needs a
+third frame. The sensor, not the extractor, is the session's clock.
 ⚠ **These times depend on the cache autoload** (hardware prefetch): `cam_autoload_arm()`
-re-arms L1 and L2 before EVERY pair over that pair's two buffers. Never point it at other buffers: a
-bench that did left the chip slower (`ms_extract` 60–77) until a power cycle; `esp_restart()` does not
-clear that. Armed once, the L2 switches itself
-off and `ms_extract` falls back to ~120 (4 frames). `/camtest` `al_l2_ctrl` must read ENA (bit 0) set.
+re-arms L1 and L2 before EVERY pair over that pair's two buffers. Never point it at other buffers:
+the chip stays slower until a power cycle, and `esp_restart()` does not clear that. Armed once, the
+L2 switches itself off and `ms_extract` falls back to ~120 (4 frames). `/camtest` `al_l2_ctrl` must
+read ENA (bit 0) set.
 **The pair cycle is quantised to whole frames (~33,3 ms)**: the CSI driver overwrites
 its last buffer until a free one is queued, so the second frame of every pair waits for the next
 frame end. A faster extractor pays only when it crosses a frame boundary (3 → 2 frames needs

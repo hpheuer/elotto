@@ -35,6 +35,15 @@ def zp(s): z=d(); return z.value if L.z_parse(s,C.byref(z)) else None
 L.z_parse.restype=C.c_bool
 g=[zp(s) for s in (b'0.000000',b'-1.234567,wsig=1.01,mn=5',b'12',b'',b',wsig=1',b'nan',b'-nan,wsig=1',b'inf',b'1e999',b'1.2x',b'x')]
 ck('z of a reply: numbers pass, everything else is no value',g==[0,-1.234567,12]+[None]*8,g)
+# 0b an impossible Mau ends the session, names the node and voids its window
+def mau(node,v,have=1): f=C.create_string_buffer(112); return L.mau_step(node,C.c_float(v),have,f),f.value.decode()
+g=[mau(4,v)[0] for v in (0,-5.1,999,-999,float('nan'))]+[mau(4,1e6,0)[0]]; ck('Mau: plausible, missing or unused values pass',g==[210]*5+[209],g)
+g=[mau(4,1.86e6),mau(4,-1000),mau(0,float('inf'))]; ck('Mau from 1000 on: abort, void window, node named',[x[0] for x in g]==[1000]*3 and '192.168.178.145' in g[0][1] and 'master' in g[2][1],g)
+# 0c windows lost to the link: both kinds count, three in a row drop the node, the log line at most once a minute
+def link(n,w,dt=1e6): w=w.split(); o=(C.c_int*(5+n))(); L.link_run(n,''.join(w).encode(),(d*len(w))(*[(j+1)*dt for j in range(len(w))]),len(w),o); return list(o)
+g=[link(3,'zzz zmz zzz'),link(3,'zmz z-z zzz zmz zmz'),link(3,'zmz z-z zmz zmz'),link(3,'zmz zmz zfz zmz'),link(3,'mmm mmm mmm'),link(2,'mz zz mz zz mz',61e6)]
+ck('link: losses per node, drop after three in a row, abort below two nodes',g==[[4,0,1,0,1,0,1,0],[4,1,3,0,1,0,4,0],[3,1,2,0,2,0,3,0],[4,0,3,0,1,0,3,0],[1,0,9,1,4,3,3,3],[3,0,3,0,3,3,0]],g)
+g=[L.min_k(*a) for a in ((10,1023,0),(9,511,0),(2,3,0),(1,1,0),(10,7,0),(10,1023,0b1111111110),(10,1023,1023),(10,1023,3))]; ck('window: half of the active nodes, soft-down and dropped ones aside',g==[5,5,1,1,2,1,5,4],g)
 # 0a soft-down check: trips in the scoring from 40 windows on, returns after four clean checks, scoring never quarantines
 def soft(steps):
     L.soft_reset(10); o=[]

@@ -204,14 +204,14 @@ static void restart_task(void *arg)
 
 static void reboot_soon(void) { xTaskCreate(restart_task, "ota_restart", 2048, NULL, 5, NULL); }
 
-/* The value of ?slot=. false = the request must be refused: the key or the query
- * is unreadable (too long). Absent = true with an empty val. */
-static bool slot_arg(httpd_req_t *req, char *val, size_t cap)
+/* The value of ?<key>=. false = it is unreadable (longer than val). Absent =
+ * true with an empty val. The buffer holds every query the server accepts. */
+static bool query_arg(httpd_req_t *req, const char *key, char *val, size_t cap)
 {
-    char qry[48];
+    char qry[CONFIG_HTTPD_MAX_URI_LEN + 1];
     val[0] = 0;
     esp_err_t err = httpd_req_get_url_query_str(req, qry, sizeof(qry));
-    if (err == ESP_OK) err = httpd_query_key_value(qry, "slot", val, cap);
+    if (err == ESP_OK) err = httpd_query_key_value(qry, key, val, cap);
     return err == ESP_OK || err == ESP_ERR_NOT_FOUND;
 }
 
@@ -225,7 +225,7 @@ static const esp_partition_t *app_partition(esp_partition_subtype_t subtype)
 static const esp_partition_t *update_slot(httpd_req_t *req)
 {
     char val[16];
-    if (!slot_arg(req, val, sizeof(val))) return NULL;
+    if (!query_arg(req, "slot", val, sizeof(val))) return NULL;
     if (!val[0] || !strcmp(val, "next")) return esp_ota_get_next_update_partition(NULL);
     if (!strcmp(val, "0")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_0);
     if (!strcmp(val, "1")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_1);
@@ -236,7 +236,7 @@ static const esp_partition_t *update_slot(httpd_req_t *req)
 static const esp_partition_t *boot_slot(httpd_req_t *req)
 {
     char val[16];
-    if (!slot_arg(req, val, sizeof(val))) return NULL;
+    if (!query_arg(req, "slot", val, sizeof(val))) return NULL;
     if (!strcmp(val, "factory")) return app_partition(ESP_PARTITION_SUBTYPE_APP_FACTORY);
     if (!strcmp(val, "0")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_0);
     if (!strcmp(val, "1")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_1);
@@ -339,11 +339,9 @@ static bool origin_ok(httpd_req_t *req)
  * a session that hangs and does not end on /abort. */
 static bool reboot_refused(httpd_req_t *req)
 {
-    char qry[48], val[4];
+    char val[4];
     if (!s_busy || !s_busy()) return false;
-    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
-        httpd_query_key_value(qry, "force", val, sizeof(val)) == ESP_OK &&
-        strcmp(val, "1") == 0) return false;
+    if (query_arg(req, "force", val, sizeof(val)) && !strcmp(val, "1")) return false;
     refuse_409(req, "busy: a session is running - abort it first, or add force=1\n");
     return true;
 }

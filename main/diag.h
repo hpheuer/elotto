@@ -8,6 +8,10 @@
 
 /* Diagnostic thresholds that appear in more than one place. */
 #define PAIR_FLAG_T            3.0   // |r|·√n above this = nodes not independent
+/* Spans needed before the slope is published at all: with n−2 degrees of
+ * freedom t at three points has ONE, where the 5 % critical value is 12.7, not
+ * 2. A flag that fires on noise is worse than no flag. */
+#define DRIFT_MIN_SPANS        6
 #define DRIFT_FLAG_T           3.0   // |drift_t| above this = real drift over the session
 #define DIAG_SPAN_N             50   // windows per span of the session diagnostics (diag_close_span())
 /* ── The cameras against the reference of R (ref_check()) ─────────────────
@@ -26,7 +30,7 @@ typedef struct {
     int              drift_spans;         // spans behind the drift (diag_close_span())
     double           drift_slope;         // z-offset change per hour (linear regression on
                                           // the master's raw z per span)
-    double           drift_t;             // slope / SE(slope); |t| > 3 = real drift, not noise
+    double           drift_t;             // slope / SE(slope); |t| > DRIFT_FLAG_T = real drift, not noise
     double           off_first, off_last; // master raw per-run z offset, first / latest span
     // Independence check across ALL node pairs (45 of them at ten nodes). Only the
     // worst is published as a scalar: the √n gain fails if ANY pair correlates,

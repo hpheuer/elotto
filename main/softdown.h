@@ -7,7 +7,7 @@
 #include "archive.h"
 
 #define NODE_SOFT_TRIP_K       1.5   // trip if block σ > K × peer-median σ
-/* ── |block mean| REPORTS, it no longer excludes ──────────────────────────
+/* ── |block mean| REPORTS, it excludes nothing ────────────────────────────
  *
  * An arm over this is flagged in the block's /loops row and printed. It does
  * not exclude, does not quarantine, and does not block a clear; ref_check()
@@ -24,12 +24,11 @@
  * bad block stop punishing the node that is down — every arm is noisy in the
  * same block, so the reference moves with them.
  *
- * The absolute constants survive as FLOORS: the dynamic bar may never be
- * STRICTER than the old fixed one. And it is capped below the TRIP bar, or a
- * block that would trip the node could also count as clean, which is incoherent.
+ * NODE_SOFT_CLEAR_SIG is the FLOOR: the dynamic bar may never be STRICTER than
+ * the floor. Last comes the cap below the TRIP bar, which wins over the floor: a
+ * block that would trip the node must not count as clean.
  * ⚠ Peers = ok, produced stats this block, not tripping this block, not
- * soft-down. With no peers left, the floors apply and the behaviour is exactly
- * what it was before. */
+ * soft-down. With no peers left, the floor applies. */
 #define NODE_SOFT_CLEAR_SIG    1.10  // floor: σ bar is never tighter
 #define NODE_SOFT_CLEAR_SIG_K  1.15  // σ bar = K x peer median σ
 #define NODE_SOFT_CLEAR_MARGIN 0.95  // cap, as a fraction of the TRIP bar

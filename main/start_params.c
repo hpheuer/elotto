@@ -160,7 +160,8 @@ static bool start_parse_fix(const char *val, StartReq *r, StartErr *e)
 static bool start_parse_maxruns(const char *val, StartReq *r, StartErr *e)
 {
     int m;
-    /* 0 = scoring-only: no combination pass, endless number-scoring. Otherwise
+    /* 0 = scoring-only: no combination pass, number scoring until Abort or
+     * SESSION_MAX_MS. Otherwise
      * the per-round run cap. */
     if (!parse_int_all(val, &m) ||
         (m != 0 && (m < UNLIM_RUNS_MIN || m > UNLIM_RUNS_MAX))) {
@@ -174,7 +175,7 @@ static bool start_parse_maxruns(const char *val, StartReq *r, StartErr *e)
 static bool start_parse_passes(const char *val, StartReq *r, StartErr *e)
 {
     int m;
-    /* 0 = one continuous scoring (sums accumulate, endless). Only legal with
+    /* 0 = one continuous scoring (sums accumulate until the session ends). Only legal with
      * maxruns=0 — the maxruns/passes combination is checked after the whole
      * query has parsed. */
     if (!parse_int_all(val, &m) ||

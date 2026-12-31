@@ -27,7 +27,8 @@ flowchart LR
    same number of 224-bit segments. The ones-count gives a binomial z. The same bits also give the
    window statistics below.
 3. **Combine.** The master adds the z of the k nodes that answered and divides by √k. A missing reply
-   costs that window some gain, not the session.
+   costs that window some gain, not the session. With fewer than half of the active nodes the window
+   is void.
 4. **Rank.** Every single measurement gets its own key, R, from its own window alone. Combinations and scoring measurements are ranked
    separately; a number's place in the pool comes from the sum of its R.
 
@@ -121,6 +122,8 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 |---|---|
 | reply lost | the master asks again with the same sequence number; the node repeats its answer |
 | command lost | the node says so and that window is void for it; a late window would not be the same one |
+| a node loses three windows in a row, by either | it leaves the session and returns with the next one |
+| fewer than half of the active nodes in a window | the window is void: not ranked, in no sum |
 | camera stops | node reported, dropped and rebooted; it returns with the next session |
 | fewer than two nodes left | the session aborts with the reason in `fault` |
 | node too loud in a block | out of the combine until four clean blocks; affected rows are flagged |

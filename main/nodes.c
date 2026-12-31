@@ -105,8 +105,10 @@ void node_flush_result(int node, bool flushed)
  * node that is merely slow is not mistaken for a missing one in either. */
 #define LINK_ACK_SLACK_MS 15000
 
-// Consecutive missed replies before a node leaves the session.
+// Windows in a row a node may lose to the link (no reply, or only the resend of
+// the 'M' reached it) before it leaves the session.
 #define NODE_MISS_LIMIT 3
+#define LINK_LOG_MS     60000     // at most one Log line about lost windows per minute
 
 /* All slaves reply at once while the master is still measuring; the socket's
  * receive mailbox must hold every reply, or the surplus is dropped and each
@@ -147,7 +149,7 @@ static struct { uint32_t seq; char cmd[24]; } s_pending;
 typedef struct {
     struct sockaddr_in addr;
     bool   replied;                    // answered the command in flight
-    int    miss_streak;                // consecutive commands unanswered
+    int    miss_streak;                // consecutive commands lost (link_account())
     double z;                          // its z for the current run
     char   reply[ELOTTO_LINK_MAX];
 } SlaveLink;
@@ -285,6 +287,56 @@ static void nodes_send(const char *cmd)
     link_send(s_pending.seq, s_pending.cmd);
 }
 
+/* Books what the link lost of the command just collected, per node: no reply, or
+ * only the resend of the 'M' arrived (EL_VOID_MISSED). Both cost the node this
+ * window and the array the full reply wait, so both count toward
+ * NODE_MISS_LIMIT; a node that reaches it leaves the session. Every other reply
+ * ends its streak.
+ * The Log names the nodes by the last part of their address, at most once per
+ * LINK_LOG_MS with the number of losses not shown; a drop is always logged. */
+static int64_t s_loss_log_us;             /* last line, 0 = none this session */
+static int     s_loss_quiet;              /* node losses since it, not logged */
+static void link_account(void)
+{
+    char who[64] = "";
+    int  pos = 0, missed = 0, silent = 0;
+    for (int k = 0; k < s_nslaves; k++) {
+        NodeStatus *N = &g_net.nodes[k + 1];
+        if (!N->ok) continue;
+        bool miss = s_link[k].replied && strcmp(s_link[k].reply, EL_VOID_MISSED) == 0;
+        if (s_link[k].replied && !miss) { s_link[k].miss_streak = 0; continue; }
+        N->lost++;
+        if (miss) { missed++; g_net.net_missed++; }
+        else      { silent++; g_net.net_lost++; }
+        const char *tail = strrchr(N->ip, '.');
+        int w = snprintf(who + pos, sizeof(who) - pos, " %s", tail ? tail : N->ip);
+        if (w > 0 && pos + w < (int)sizeof(who)) pos += w;
+        if (++s_link[k].miss_streak < NODE_MISS_LIMIT) continue;
+        N->ok = false;
+        g_net.node_ok--;
+        note_first_drop(k + 1);
+        evlog("Node %s left the session: %d windows in a row lost to the link, %d node(s) left",
+              N->ip, NODE_MISS_LIMIT, g_net.node_ok);
+        int floor_n = (g_net.node_count >= 2) ? 2 : 1;
+        if (g_net.node_ok < floor_n && !g_ctl.abort_requested) {
+            g_ctl.abort_requested = true;
+            snprintf(g_ctl.fault, sizeof(g_ctl.fault),
+                     "link lost to %s - only %d node(s) left, session aborted",
+                     N->ip, g_net.node_ok);
+        }
+    }
+    if (missed + silent == 0) return;
+    int64_t now = esp_timer_get_time();
+    if (s_loss_log_us && now - s_loss_log_us < LINK_LOG_MS * 1000LL) {
+        s_loss_quiet += missed + silent;
+        return;
+    }
+    evlog("Link: %d missed the command, %d no reply:%s (+%d since the last line)",
+          missed, silent, who, s_loss_quiet);
+    s_loss_log_us = now;
+    s_loss_quiet  = 0;
+}
+
 /* Gather replies from every node still marked ok. Returns how many answered.
  *
  * The resend is a broadcast, which sounds wasteful but is not: a node
@@ -293,11 +345,8 @@ static void nodes_send(const char *cmd)
  * An 'M' is resent with EL_RESEND_TAG: a node that missed the original voids its
  * run instead of measuring a later window (see elotto_link.h).
  *
- * A node that stays silent is dropped FOR THIS RUN — at n>=3
- * that is a degraded run over √(n−1), not a reason to end the session. After
- * NODE_MISS_LIMIT consecutive misses it leaves the session altogether, so an
- * unplugged node degrades the array instead of taxing every later run with the
- * full retry budget. */
+ * A node that stays silent, or says that it missed the command, is dropped FOR
+ * THIS RUN; link_account() keeps the count and decides when it leaves. */
 int nodes_collect(int timeout_ms, bool critical)
 {
     int want = 0;
@@ -330,22 +379,7 @@ int nodes_collect(int timeout_ms, bool critical)
      * the miss streak, in either direction: it says nothing about whether the
      * node can still measure, and a reply to it must not erase a real streak. */
     if (!critical) return got;
-    for (int k = 0; k < s_nslaves; k++) {
-        if (!g_net.nodes[k + 1].ok) continue;
-        if (s_link[k].replied) { s_link[k].miss_streak = 0; continue; }
-        g_net.nodes[k + 1].lost++;
-        g_net.net_lost++;
-        if (++s_link[k].miss_streak >= NODE_MISS_LIMIT) {
-            g_net.nodes[k + 1].ok = false;
-            g_net.node_ok--;
-            note_first_drop(k + 1);
-            printf("node %d (%s): %d missed replies -- dropped, %d node(s) left\n",
-                   k + 1, g_net.nodes[k + 1].ip, s_link[k].miss_streak,
-                   g_net.node_ok);
-            int floor_n = (g_net.node_count >= 2) ? 2 : 1;
-            if (g_net.node_ok < floor_n) g_ctl.abort_requested = true;
-        }
-    }
+    link_account();
     s_slave_ok = (g_net.node_ok > (g_net.nodes[0].ok ? 1 : 0));
     return got;
 }
@@ -358,6 +392,8 @@ void nodes_session_begin(void)
     g_net.flush_timeouts  = 0;
     g_net.cal_ms          = 0;
     g_net.net_retries = g_net.net_lost = g_net.net_missed = g_net.net_stale = 0;
+    s_loss_log_us = 0;
+    s_loss_quiet  = 0;
     g_net.drop_uptime_ms  = -1;
     g_net.drop_node       = -1;
     g_net.drop_eth_up     = false;
@@ -478,8 +514,8 @@ void slave_probe(void)
 /* "K<budget_ms>,<segments>". The segment count travels for the same reason it
  * travels on 'M': the bias gate is scaled by it (camera_cal_set_z_scale),
  * so a slave that guessed would apply a different gate to the same camera and
- * nothing would look wrong. A slave too old to parse the second field falls back
- * to its legacy fixed bar and says so on its own console -- tolerable ONLY
+ * nothing would look wrong. A slave that cannot parse the second field falls back
+ * to the fixed bar and says so on its own console -- tolerable ONLY
  * because this field decides a rung, never a combine, and because the two
  * firmwares are flashed together by policy. Do not copy the pattern to a field
  * that feeds a z. */
@@ -798,8 +834,8 @@ bool node_take_z(int k, double *out_z)
      * the whole point of voiding one run is that it costs only that run. Only
      * flush timeouts in a row escalate (node_flush_result()). */
     if (resp[0] == 'V' && resp[1] == ':') {
-        if (strcmp(resp, EL_VOID_MISSED) == 0) g_net.net_missed++;
-        else                                   g_net.flush_timeouts++;
+        /* A missed command is already booked: link_account(). */
+        if (strcmp(resp, EL_VOID_MISSED) != 0) g_net.flush_timeouts++;
         bool flush = strcmp(resp, EL_VOID_FLUSH) == 0;
         printf("node %d (%s): run voided -- %s" "\n", k + 1,
                g_net.nodes[k + 1].ip, resp + 2);
@@ -811,12 +847,12 @@ bool node_take_z(int k, double *out_z)
         return false;
     }
     if (resp[0] != 'Z' || resp[1] != ':') return false;
+    node_flush_result(k + 1, true);        /* it measured, readable or not */
     double z;
     if (!z_parse(resp + 2, &z)) {          /* the node is absent from this window */
         printf("node %d (%s): unreadable z in \"%.40s\"\n", k + 1, g_net.nodes[k + 1].ip, resp);
         return false;
     }
-    node_flush_result(k + 1, true);
     s_link[k].z = z;
     if (out_z) *out_z = z;
 

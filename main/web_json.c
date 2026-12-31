@@ -28,9 +28,9 @@ static const char *TAG = "WEB";
 
 /* Serialize one RunResult as a JSON object; returns chars written. */
 /* `round` travels with every published row because `index` alone does not
- * identify an item in unlimited mode: it is the position within ITS round, and
+ * identify an item: it is the position within ITS round, and
  * a later round re-uses the same numbers. The identity is (round, index) — see
- * the unlimited-mode notes in sensor.h. The UI prints round because every
+ * the **Rounds** block in sensor.h. The UI prints round because every
  * session is rounds; index alone does not identify an item. */
 /* One row as JSON — an item of the pass or a number of the scoring, the
  * same shape for both so the page renders them with one table. `key` is passed
@@ -273,8 +273,7 @@ esp_err_t status_handler(httpd_req_t *req)
         "\"score_span_n\":%d,"
         "\"completed\":%d,\"total\":%d,\"elapsed_ms\":%lld,\"compacted\":%d,"
         /* `completed` is session-wide (the results[] prefix); `total` is the
-         * CURRENT round's combination space. In an ordinary session there is
-         * one round and the two are the old pair. In unlimited mode a progress
+         * CURRENT round's combination space. A progress
          * bar has to use round_done/round_total, or its denominator moves. */
         "\"unlimited\":%s,\"runs_cap\":%d,\"round\":%d,"
         "\"round_base\":%d,\"round_done\":%d,\"round_total\":%d,"
@@ -360,7 +359,7 @@ esp_err_t status_handler(httpd_req_t *req)
     /* Served while RUNNING and only while a pool exists. sensor.c clears the
      * count while a scoring pass is choosing the next one, so a stale pool is
      * never served under a running bar; the UI shows the pool under the scoring
-     * bar, and in unlimited mode it is re-scored every round.
+     * bar, and it is re-scored every round.
      *
      * RUNNING is part of the test, not decoration: `phase` keeps its last value
      * after a session ends, so an ended session would otherwise keep serving
@@ -458,7 +457,7 @@ esp_err_t status_handler(httpd_req_t *req)
     buf_append(buf, sizeof(buf), &pos, "],");
 
     // Largest R, fallback until /extremes lands.
-    // Updated after EVERY measured item.
+    // Renewed at most every LIVE_RANK_MS and at every block close.
     bool euro = (g_cfg.mode == MODE_EUROJACKPOT);
 
     buf_append(buf, sizeof(buf), &pos, "\"top\":[");
@@ -511,10 +510,9 @@ esp_err_t status_handler(httpd_req_t *req)
     buf_append(buf, sizeof(buf), &pos,
         "\"wsig_sd\":%.4f,\"wsig_sd_n\":%d,\"wsig\":[",
         g_arch.wsig_sd, g_arch.wsig_sd_n);
-    /* The camera-sigma jump board: biggest |jump| first, session-wide.
-     * NOT a ranking -- these are the items whose bits were least quiet while
-     * they were taken, i.e. the z that deserve the least trust. Only nodes
-     * that were in the item's combine are on it; `t_ms` is master uptime. */
+    /* The camera-sigma jump board, biggest |jump| first — a suspicion list
+     * (`archive.h`). Only nodes that were in the item's combine are on it;
+     * `t_ms` is master uptime. */
     for (int i = 0; i < g_arch.wsig_n && i < WSIG_TOP_N; i++) {
         status_spill(req, buf, sizeof(buf), &pos, &err);
         const WsigEvent *e = &g_arch.wsig_top[i];
@@ -551,12 +549,10 @@ esp_err_t status_handler(httpd_req_t *req)
     return err == ESP_OK ? ESP_OK : ESP_FAIL;
 }
 
-/* ── /loops GET – per-BLOCK health table (endpoint name is historical) ─
- * The long-run drift record: one row per closed block (the span between two
- * camera sweeps) with the raw per-run offsets and σ per node, plus camera
+/* ── /loops GET – per-block health table ─
+ * One row per closed block (the pass of one round) with the raw per-run offsets and σ per node, plus camera
  * health at that moment. Chunked — the table outgrows any sane single buffer.
- * `raw_m` is the master's own per-run mean of the block — v3 subtracts
- * nothing, so that IS its raw offset. drift_* are the session's (diag_close_span()). */
+ * `raw_m` is the master's own per-run mean of the block, i.e. its raw offset. drift_* are the session's (diag_close_span()). */
 /* GET /loops?ev=1 — the event log instead of the blocks. On an existing
  * handler because the URI-handler cap fails silently. Streamed, oldest first;
  * the page asks only when /status `ev_seq` moved, so it costs nothing at 1 Hz. */
@@ -966,21 +962,20 @@ esp_err_t extremes_handler(httpd_req_t *req)
         ScoreItem row;
         const ScoreItem *s = &row;
         char sb[448];
-        int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"pass\":%d,\"extremes\":[",
-                          nr, g_run.scoring_pass);
+        int sl = snprintf(sb, sizeof(sb), "{\"pass\":%d,\"extremes\":[", g_run.scoring_pass);
         elotto_chunk_buf(req, sb, sl, sizeof(sb));
-        bool first = true;
+        int sent = 0;      /* "n" follows the rows: a new round may empty the table meanwhile */
         for (int i = 0; i < nr && score_row_copy(i, &row); i++) {
             if (s->r.k == 0 && s->passes == 0) continue;   /* not measured yet */
             char tail[96];
             snprintf(tail, sizeof(tail), ",\"sum\":%.4f,\"sum_n\":%d,\"passes\":%d",
                      (double)s->sum, (int)s->sum_n, (int)s->passes);
-            if (!first) elotto_chunk(req, ",", 1);
+            if (sent++) elotto_chunk(req, ",", 1);
             sl = emit_row(sb, sizeof(sb), &s->r, rank_key(&s->r), tail);
             elotto_chunk_buf(req, sb, sl, sizeof(sb));
-            first = false;
         }
-        elotto_chunk(req, "]}", 2);
+        sl = snprintf(sb, sizeof(sb), "],\"n\":%d}", sent);
+        elotto_chunk_buf(req, sb, sl, sizeof(sb));
         return elotto_chunk_end(req);
     }
 
@@ -1013,13 +1008,11 @@ bad:
 }
 
 /* ── /calibrate GET – the master's last camera sweep ──
- * The WHOLE per-candidate table, not just the winner. A full sweep should
- * produce a monotonic, explainable bias-vs-exposure curve rather than noise —
- * if bias does not respond to exposure, the premise is wrong. One chosen point
- * cannot answer that. Each row carries the gate bitmask it failed, so a sweep
+ * The WHOLE per-candidate table, not just the winner. σ selects; the bias
+ * is published and gates nothing (cal_gate() in calibrate.c). Each row carries the gate bitmask it failed, so a sweep
  * that certified nothing says which property was missing instead of only "no".
  *
- * Read-only: the sweep runs at the ROUND BOUNDARY, so this reports the
+ * Read-only: the sweep runs inside a session (calibrate_all()), so this reports the
  * real code path rather than a separate manual one that could quietly diverge
  * from it. ⚠ `?runs=` / `?loops=` / `?baseline=` answer 400. Start a session,
  * let the opening sweep run, then read this endpoint.
@@ -1159,7 +1152,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
         for (int i = 0; i < 8; i++)
             snprintf(master_sha + i * 2, 3, "%02x", fwd->app_elf_sha256[i]);
 
-        /* Discovery order — the same order z0..z3 and fw_nodes use — and the IP
+        /* Discovery order, and the IP
          * rides with each block so nothing is ever mapped by position.
          * ⚠ Row 0 is the MASTER and slaves_diag() does not fill it: it queries
          * the slaves over UDP and the master has no one to ask. Its row is

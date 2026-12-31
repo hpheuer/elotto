@@ -36,7 +36,7 @@ int comb(int n, int r)
     return res;
 }
 
-/* ── Unlimited mode: how big a pool fits `cap` measurement runs ────────
+/* ── How big a pool fits `cap` measurement runs ────────────────────────
  *
  * **Maximise the combinations measured**, and nothing else: the chance that a
  * round's pool contains the real draw is (combinations measured)/(combinations

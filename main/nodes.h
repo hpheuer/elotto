@@ -40,7 +40,8 @@ typedef struct {
     float    ref_mean[5], ref_sd[5];
     uint32_t ref_n;         // windows behind them
     uint8_t  ref_bad;       // bit c = channel c is off the reference (REF_*)
-    uint32_t lost;          // runs this node failed to answer in time
+    uint32_t lost;          // windows this node lost to the link: no reply in
+                            // time, or the command never reached it
     uint8_t  soft_down;     // 1 = excluded from combine after a block σ excursion
                             // (quality collapse, not a hard camera stall). Cleared
                             // when a later block is clean. Never reboots.
@@ -50,8 +51,7 @@ typedef struct {
     float    cam_cons_mbit; // CONSUMPTION rate: bits a measurement actually read,
                             // per second SPENT READING (gaps excluded). This is
                             // the number that compares nodes. 0 = the node did
-                            // not report it (slave older than 2026-08-30) or no
-                            // run has completed yet -- never "reads nothing".
+                            // not report it or no run has completed yet -- never "reads nothing".
     uint32_t cam_stalls;
     // What this node's camera calibration chose at the last sweep (round
     // boundary). Nodes land on DIFFERENT settings and that is correct —
@@ -97,8 +97,7 @@ typedef struct {
     float    cam_byt_now;
     /* Mean raw pixel level from that same 'D' query (,px=). The one covariate
      * that separates a light leak from a sensor change.
-     * ⚠ 0 = this node did not report it (firmware older than 2026-08-28), not
-     * a dark frame. */
+     * ⚠ 0 = not measured or not reported, not a dark frame. */
     float    cam_mean_px;
     float    die_temp_c;    // this node's P4 die temperature; NAN = not reported
     float    cam_cal_mbit;  // rate of that same window
@@ -210,7 +209,7 @@ int  nodes_slave_count(void);
 void slave_trigger(int nseg);
 
 // Wait for replies to the command in flight. `critical` marks a round whose
-// loss counts (lost, net_lost, miss streak, drop); a non-critical round
+// loss counts (lost, net_lost, net_missed, miss streak, drop); a non-critical round
 // touches none of them. Returns how many nodes answered.
 int  nodes_collect(int timeout_ms, bool critical);
 

@@ -35,6 +35,9 @@ round's pass) are what recalibrate it — soft-down itself does not call the lad
 - A soft-down arm still records its per-node z (`s_node_z`).
 
 `qbuf_fails` > 0 (`/diagjson` `cam`, slave `/diag`): the driver refused a frame buffer; the lost buffers end in a stall.
+**A |Mau| of 1000 or more on one node (`MAU_MAX`) aborts the session**: corrupt memory on that node, `fault` and the Log
+name it, that window is void. Reboot the node, it does not recover on its own.
+
 **A node whose camera stalls is REPORTED, DROPPED and REBOOTED** — nothing to fall back to by
 design. It replies `E:<reason>`; the master names it in `fault`, drops it, bumps `nodes[].reboots`,
 sends `R`; it rejoins the *next* session by discovery. The session aborts (`src_stalled`) only if
@@ -47,3 +50,8 @@ last booted: `PANIC`/`*_WDT`/`CPU_LOCKUP` = it crashed, `SW` = OTA or restart, `
 
 A run that dies part-way produces **no z at all** (`gcp_zscore_raw()` returns false) — archived with
 `k=0` (VOID), never ranked, never normalised short.
+
+**Lost to the link** — no reply even after the resend (`net_lost`), or only the resend reached the node
+(`net_missed`): both count in the node's `lost`, both are named in the Log (at most one line per
+minute), and three such windows in a row drop the node until the next session. A window in which fewer
+than half of the active nodes (ok, not soft-down) entered the combine is VOID (`window_min_k()`).

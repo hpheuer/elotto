@@ -44,14 +44,14 @@ Non-overlapping frame pairs, diff = f[2k+1]−f[2k] per pixel (cancels FPN exact
 
 **The ×√n gain is NOT established** — it assumes node independence. Judge a session on per-block
 combined σ **and** the full pairwise matrix, never on `pair_r` alone: **σ, not correlation, is
-where this array fails** (measured: σ 1,378 with every pairwise |r| ≤ 0,024).
+where this array fails**.
 
 Modes: Eurojackpot (5 of 50 + 2 of 12, 7920 combinations) and 6 of 49 (5005).
 `?mode=` is `0` for Eurojackpot (the default) and `1` for 6 of 49; anything else answers **400**.
 
 ---
 
-## v3 — rounds until Abort or 72 h
+## Rounds until Abort or 72 h
 **This file is the contract, as rounds.** A round scores every number, keeps as many of
 the best as fit `?maxruns=` (default 100), measures that space once in a Fisher–Yates order,
 then scores again. Ends on **Abort**, after `SESSION_MAX_MS` 72 h of session time (pauses
@@ -148,7 +148,7 @@ code or explaining a tripped, dropped or rebooted node.
 - **A node whose camera stalls is REPORTED, DROPPED and REBOOTED**; it rejoins the *next* session.
   ⚠ **The master never reboots itself** — that would destroy `/loops` and the operator's results.
 - A run that dies part-way produces **no z at all** — archived VOID (`k=0`), never ranked, never
-  normalised short.
+  normalised short. So is a window with fewer than half of the active nodes (`window_min_k()`).
 
 ---
 

@@ -113,8 +113,8 @@ void camera_cal_set_z_scale(double z_per_bias)
     s_cal_z_scale = (z_per_bias > 0.0) ? z_per_bias : 0.0;
 }
 
-/* The LSB bias bar for ONE window. Publish/audit only — cal_gate() no longer
- * fails on it; selection is |raw_bias−0,5|. */
+/* The LSB bias bar for ONE window. Publish/audit only — cal_gate() does not
+ * read it; selection is |raw_bias−0,5|. */
 static double cal_bias_bar(uint64_t bits)
 {
     if (s_cal_z_scale <= 0.0 || bits == 0) return CAL_BIAS_TOL;
@@ -352,8 +352,8 @@ bool camera_calibrate(int budget_ms, bool (*abort_cb)(void), camera_cal_t *out)
      * already says it is not sticky past the next sweep. It does mean a
      * hand-set rung gets one sweep of protection.
      *
-     * ⚠ CAL_RAW_SIGMA_K, the relative dispersion gate applied just above, can
-     * no longer reject the rung this picks: the gate's reference IS the
+     * ⚠ CAL_RAW_SIGMA_K, the relative dispersion gate applied just above,
+     * cannot reject the rung this picks: the gate's reference IS the
      * ladder's lowest raw_sigma, which is exactly what the key now selects. It
      * still marks the rest of the ladder, so /calibrate keeps saying which
      * rungs were wide. Redundant here, not wrong. */

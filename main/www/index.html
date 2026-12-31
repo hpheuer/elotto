@@ -1359,7 +1359,7 @@ var s3='<table style="width:100%;font-size:.82em;margin-top:6px">'
 +'<th align=left title="session mean of this node\u2019s RAW per-run z. 0 under chance. Not a result">Z</th>'
 +'<th align=left title="per-mini-run camera \u03c3 this block. Soft-down trips on this vs the peers">cam \u03c3</th>'
 +'<th align=left title="bits that actually entered this node\u2019s z, per second of session time: windows answered \u00d7 segments \u00d7 {{GCP_SEGMENT_BITS}} bits / elapsed. Gaps, flushes, sweeps and scoring overhead all count as time. Hover a cell for the reading and extraction rates">Mbit/s</th>'
-+'<th align=left title="exposure this block\u2019s sweep chose. ! = nothing certified, previous setting kept. Different rungs per node are normal">exp</th>'
++'<th align=left title="exposure the last sweep chose. ! = nothing certified, previous setting kept. Different rungs per node are normal">exp</th>'
 +'<th align=left title="frame pairs the sensor failed to deliver. Non-zero = check the hardware">stalls</th>'
 +'<th align=left title="runs this node missed. Each costs that run\u2019s share of the combine, not the session">lost</th>'
 +'<th align=left title="is this camera what R assumes? R takes every camera value as mean 0 and \u03c3 1 under chance, per channel. ok = the session means and \u03c3 fit; a channel name = it is off, and this camera\u2019s windows are ranked too high or too low in it. Judged from {{REF_MIN_N}} windows on, excludes nothing. Hover a cell for the values">reference</th>'
@@ -1408,7 +1408,7 @@ s3+='<tr style="opacity:'+(N.ok?1:.55)+'"><td>'+nm+st+'</td>'
    field. */
 +'<td id="nodeMbit'+i+'" title="'+mbitTitle(H,N,d)+'">'
 +mbitTxt(H,N,d)+'</td>'
-+'<td title="exposure chosen by this loop\u2019s calibration">'+ex+'</td>'
++'<td title="exposure the last sweep chose">'+ex+'</td>'
 +'<td>'+(N.cam_stalls>0?'\u26a0 '+N.cam_stalls:'0')+'</td>'
 +'<td>'+(N.lost>0?'\u26a0 '+N.lost:'0')+'</td>'
 +refCell(N)
@@ -1445,13 +1445,13 @@ var s5='link: UDP \u00b7 lost triggers '+nl+(nl?' \u26a0':' \u2713')
 +' \u00b7 resends '+(d.net_retries||0)+' \u00b7 missed commands '+(d.net_missed||0)+' \u00b7 stale replies '+(d.net_stale||0);
 sl.innerHTML+='<br>'+s5;}
 // Drift of the master's raw z over the session, scoring and pass alike: raw z
-// is published, so a trend lands directly in the numbers. 6 spans, not 3: at 3
-// the regression has one degree of freedom and |t|>3 fires on noise
+// is published, so a trend lands directly in the numbers. {{DRIFT_MIN_SPANS}} spans, not 3: at 3
+// the regression has one degree of freedom and |t|>{{DRIFT_FLAG_T}} fires on noise
 // (DRIFT_MIN_SPANS). The \u03c3 range is the blocks'.
 var s4=[];
 if(d.drift_spans>1){
 s4.push('offset '+d.off_first.toFixed(3)+' \u2192 '+d.off_last.toFixed(3)+' z/run');
-if(d.drift_spans>=6)s4.push('drift '+(d.drift_slope>=0?'+':'')+d.drift_slope.toFixed(4)+' z/h (t = '
+if(d.drift_spans>={{DRIFT_MIN_SPANS}})s4.push('drift '+(d.drift_slope>=0?'+':'')+d.drift_slope.toFixed(4)+' z/h (t = '
 +d.drift_t.toFixed(1)+(Math.abs(d.drift_t)>{{DRIFT_FLAG_T}}?' \u26a0 drifting)':' ok)'));}
 // A block has a \u03c3 from 4 items on.
 if(d.loops_done>1)s4.push('\u03c3 '+(d.sigma_hi>0?d.sigma_lo.toFixed(3)+'\u2013'+d.sigma_hi.toFixed(3):'\u2013')
