@@ -54,10 +54,10 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define SCORE_PASSES_MIN      1
 #define SCORE_PASSES_MAX    255   // WsigEvent.spass is one byte
 /* elotto_task's stack, bytes. ⚠ The deepest chain is a sweep candidate after a
- * scoring pass: score_run() (~4,8 KB of locals) → calibrate_all() →
- * camera_calibrate() → cal_step() → ESP_LOGI with float arguments, ~8,5 KB —
- * 8192 overflows it. Re-check /status `task_stack_free` (least free stack this
- * session) after adding locals anywhere on that chain. */
+ * scoring pass: score_run() → calibrate_all() → camera_calibrate() →
+ * cal_step() → ESP_LOGI with float arguments: ~3,1 KB used, measured after such
+ * a sweep. Large locals anywhere on that chain add to it: re-check /status
+ * `task_stack_free` (least free stack this session) after adding some. */
 #define ELOTTO_TASK_STACK   16384
 #define SCORE_START_PAUSE_MS 2000   // idle break before each round's scoring 
 /* POOL_MAIN_49 / POOL_MAIN_50 / POOL_EURO_12 are upper bounds: the pool a round
