@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "esp_http_server.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 
 /* Shared network-update endpoint and boot-safety logic.
  *
@@ -13,7 +15,9 @@
  * Typical wiring in app_main():
  *
  *     elotto_ota_boot_check();            // FIRST, before networking
- *     ... bring up Ethernet, start httpd ...
+ *     ... bring up Ethernet ...
+ *     elotto_ota_wait_net(events, GOT_IP_BIT);
+ *     ... start httpd ...
  *     elotto_ota_register(server, is_busy);
  *     elotto_ota_mark_valid();            // only once the server answers
  */
@@ -35,6 +39,15 @@ typedef bool (*elotto_ota_busy_fn)(void);
  * re-launch it forever. Must run before anything that can itself crash.
  * No-op when running from the factory partition. */
 void elotto_ota_boot_check(void);
+
+/* Blocks until `ip_bit` is set in `events`, i.e. the node has an IP.
+ *
+ * An image still in PENDING_VERIFY gets NET_TIMEOUT_MS, then the node restarts
+ * and the bootloader rolls back: nothing else would trigger that restart.
+ * Any other image waits without limit. ⛔ Never restart a validated one here:
+ * a missing network would walk it through the boot counter into factory.
+ * ⚠ A network that is down right after an update rolls a good image back. */
+void elotto_ota_wait_net(EventGroupHandle_t events, EventBits_t ip_bit);
 
 /* Marks the running image valid and cancels rollback.
  *

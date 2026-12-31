@@ -651,7 +651,7 @@ b.innerHTML='\uD83D\uDD17 '+n+'-node array \u00b7 SNR up to \u00d7'+gain
 }
 /* Items measured / whole space, and which block the pass is in. The block
    number matters to the operator for one reason: it says how many /loops rows
-   (drift points) exist so far. */
+   exist so far. */
 /* Round-relative, because in unlimited mode `completed` counts the whole
    session while `total` is only the current round's space — dividing one by the
    other would move the denominator under a growing numerator. Falls back to the
@@ -693,7 +693,7 @@ p.push(pItem('Sweep',d.cal_budget_ms>0
 ?((d.cal_budget_ms/1000)+' s, every '+fmt(d.cal_interval_ms||0)
 +((d.cal_due_ms>0)?' (next ≤ '+fmt(d.cal_due_ms)+')':''))
 :'off'));
-/* How many /loops rows -- i.e. drift points -- exist so far. Counts the OPEN
+/* How many /loops rows exist so far. Counts the OPEN
    block too while the session is live, because that is the one being filled. */
 if(d.loops_done>0||d.state==='running')
 p.push(pItem('Blocks',(d.loops_done||0)+((d.state==='running')?1:0)));
@@ -1302,7 +1302,6 @@ ph='pass mean '+(d.pass_mean||0).toFixed(3)
 +' \u00b7 \u03c3 '+(d.pass_sigma||0).toFixed(3)
 +' \u00b7 \u03a3z\u00b2/n '+((d.pass_chi2||0)/(d.pass_n_valid||1)).toFixed(3)
 +' \u00b7 Stouffer '+(d.pass_stouffer||0).toFixed(2)
-+' \u00b7 v_eff '+(d.v_eff||1).toFixed(3)
 +' \u00b7 ranked '+(d.pass_n_valid||0)
 +((d.pass_n_excl>0)?(' \u00b7 excl '+d.pass_n_excl):'')
 +((d.pass_n_void>0)?(' \u00b7 void '+d.pass_n_void):'');
@@ -1323,6 +1322,7 @@ var rz=Math.abs(d.pair_r)*Math.sqrt(d.pair_n);
 s2+=(s2?' \u00b7 ':'')+'worst pair r = '+d.pair_r.toFixed(3)
 +' (n'+d.pair_i+'\u2013n'+d.pair_j+' of '+d.pair_count+' pairs)'
 +(rz>{{PAIR_FLAG_T}}?' \u26a0 correlated':' ok');}
+s2+=(s2?' \u00b7 ':'')+'v_eff '+(d.v_eff>0?d.v_eff.toFixed(3):'\u2013');
 if(s2)sl.innerHTML+=(sl.innerHTML?'<br>':'')+s2;
 // Per-node camera health is fetched directly from each node while measuring.
 // The master must not send UDP diagnostic probes mid-run: doing so could race a
@@ -1444,20 +1444,20 @@ var nl=d.net_lost||0;
 var s5='link: UDP \u00b7 lost triggers '+nl+(nl?' \u26a0':' \u2713')
 +' \u00b7 resends '+(d.net_retries||0)+' \u00b7 missed commands '+(d.net_missed||0)+' \u00b7 stale replies '+(d.net_stale||0);
 sl.innerHTML+='<br>'+s5;}
-// Cross-block drift. v3 publishes raw z, so a trend across blocks lands
-// directly in the numbers — this line is the first thing to read on a v3
-// session, which is why it sits on the results screen and not only in /loops.
-if(d.loops_done>1){
-var sgn=d.drift_slope>=0?'+':'';
-// 6 blocks, not 3: at 3 the regression has one degree of freedom and |t|>3
-// fires on noise. DRIFT_MIN_LOOPS.
-var d4=d.loops_done<6?'':(' \u00b7 drift '+sgn+d.drift_slope.toFixed(4)+' z/block (t = '
-+d.drift_t.toFixed(1)+(Math.abs(d.drift_t)>{{DRIFT_FLAG_T}}?' \u26a0 drifting)':' ok)'));
-var s4='offset '+d.off_first.toFixed(3)+' \u2192 '+d.off_last.toFixed(3)+' z/run'+d4
-+' \u00b7 \u03c3 '+d.sigma_lo.toFixed(3)+'\u2013'+d.sigma_hi.toFixed(3)
+// Drift of the master's raw z over the session, scoring and pass alike: raw z
+// is published, so a trend lands directly in the numbers. 6 spans, not 3: at 3
+// the regression has one degree of freedom and |t|>3 fires on noise
+// (DRIFT_MIN_SPANS). The \u03c3 range is the blocks'.
+var s4=[];
+if(d.drift_spans>1){
+s4.push('offset '+d.off_first.toFixed(3)+' \u2192 '+d.off_last.toFixed(3)+' z/run');
+if(d.drift_spans>=6)s4.push('drift '+(d.drift_slope>=0?'+':'')+d.drift_slope.toFixed(4)+' z/h (t = '
++d.drift_t.toFixed(1)+(Math.abs(d.drift_t)>{{DRIFT_FLAG_T}}?' \u26a0 drifting)':' ok)'));}
+// A block has a \u03c3 from 4 items on.
+if(d.loops_done>1)s4.push('\u03c3 '+(d.sigma_hi>0?d.sigma_lo.toFixed(3)+'\u2013'+d.sigma_hi.toFixed(3):'\u2013')
 +' over '+d.loops_done+' blocks'
-+" \u00b7 <a href='/loops' target='_blank' style='color:#90ee90'>table</a>";
-sl.innerHTML+='<br>'+s4;}
++" \u00b7 <a href='/loops' target='_blank' style='color:#90ee90'>table</a>");
+if(s4.length)sl.innerHTML+='<br>'+s4.join(' \u00b7 ');
 document.getElementById('resCard').style.display='block';
 document.getElementById('nodeCard').style.display='block';
 if(SCM){LD=d;document.getElementById('resSub').textContent='';fetchScore();showWsig(d);showTrip(d);return;}

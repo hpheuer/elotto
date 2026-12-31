@@ -61,17 +61,19 @@ across rounds a combination can recur — identity is **(round, index)**.
 
 - **No loops, no Runs cap, no ranking modes.** `/start` is a **whitelist** (unknown key → **400**,
   out-of-range value → **400**, no fallback), and ⚠ a refused /start changes nothing. Every key, range
-  and default — `?run=`/`?srun=` 0,2–22 s, `?gap=`, `?maxruns=` 0 or 10..1000 (`?maxruns=0` =
+  and default — `?run=`/`?srun=` 0,2–22 s, `?gap=`, `?maxruns=` 0 or 1..1000 (`?maxruns=0` =
   scoring-only), `?passes=0` (continuous, only with `?maxruns=0`), `?cal=`: skill `start-params`.
   `NUM_RUNS` 2000 caps `results[]`; a round is sized to `?maxruns=` and never truncated.
 - **`results[]` is in MEASUREMENT order** (`.index` = combination id, `.block` stamped), so the
   prefix is always complete: aborts need no compaction. ⚠ RAM only — a master reboot or the
   next session start ends it; Save (see UI) writes it out while it is still in RAM.
-- **Blocks are the statistics unit, and ONE BLOCK IS ONE ROUND**. The round boundary is the
-  only block boundary: the pass parks there → `/loops` row, drift point, pairwise close,
+- **ONE BLOCK IS ONE ROUND**. The round boundary is the
+  only block boundary: the pass parks there → `/loops` row, soft-down check,
   then a sweep candidate before the next round scores (when a sweep runs: **Camera
   calibration**). `?calint=` answers **400**.
   ⚠ **A sweep is not a block boundary** (`main/CLAUDE.md` **Rounds**).
+- **Pairwise matrix, per-node σ, `v_eff` and drift belong to the SESSION**, not to blocks: every window, scoring and
+  pass alike (`diag_add_window()`). Published only; nothing reads them to decide.
 - Pause stops the clock; Abort publishes the measured prefix.
 
 ### Phases and rounds
@@ -140,8 +142,8 @@ LSB σ is **not** 1 — judge the measured number, do not expect the unit-sigma 
 **The software publishes the numbers and draws no verdict from them.**
 Thresholds, clearing, quarantine, reset reasons: skill `node-health` — read it before touching that
 code or explaining a tripped, dropped or rebooted node.
-- **Soft-down** takes a node whose block σ is too loud against its peers out of the combine; it
-  returns after four clean blocks. **σ is the only trip criterion**, never |mean|.
+- **Soft-down** takes a node whose σ is too loud against its peers out of the combine, checked at the
+  block close and after every scoring pass; it returns after four clean checks. **σ is the only trip criterion**, never |mean|.
 - **Quarantined** blocks stay in `results[]` but out of every ranking and statistic.
 - **A node whose camera stalls is REPORTED, DROPPED and REBOOTED**; it rejoins the *next* session.
   ⚠ **The master never reboots itself** — that would destroy `/loops` and the operator's results.
@@ -192,11 +194,13 @@ releases it — ⚠ `SESSION_IDLE_MS` must stay above the 60 s settle pause, whi
 - ⚠ **OTA uses the same session predicate**: `/update`, `/boot` and `/reboot` (these two not with `?force=1`) answer 409 for the whole session on every
   node (slave: `slave_busy()`, master: `session_running()`). "Abort, then flash" works because `A`
   releases the slave latch.
+- ⚠ **A slave locks with its first `K` or `M`, not with `/start`**: until then (discovery and, with `?cal=0`, the pause
+  before the first scoring window; seconds) its `/update`, `/boot` and `/reboot` still go through and cost the session that node.
 - ⛔ **The idle release is a deliberate hole**: a long parked phase leaves the latch to expire
   under it. It is kept because without it a master crash would leave every slave locked until
   someone rebooted it.
 
-- The same three endpoints refuse a foreign web page (403): allowed are the node itself, a page
+- `/expose`, `/linearity` and `/camtest` refuse a foreign web page (403): allowed are the node itself, a page
   from a numeric address in the node's /24 (the master's `/diag` posts `/expose` to the slaves) and
   a local file (`tools/tune.html`). Opened by host name, the master's page cannot set a slave.
 
@@ -211,11 +215,11 @@ with the exposure.
 
 ## Project structure
 Modules: `docs/ARCHITECTURE.md`; one file per concern in `main/`.
-⚠ Calls go downwards only: web → sensor → archive → pool → stats (a rule, not enforced; lower modules read `g_cfg`, `g_run` and `g_net` directly). Every reader of `results[]` on the HTTP task goes
+⚠ Calls go downwards only: web → sensor → diag, softdown → archive → pool → stats (a rule, not enforced; lower modules read `g_cfg`, `g_run` and `g_net` directly). Every reader of `results[]` on the HTTP task goes
 through `archive.h`, which takes the archive lock.
-⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it (except `sensor.c`, which writes the node health fields in `g_net`): `g_cfg` (the
+⚠ Published state is one global per owner, declared in the owner's header; only the owner writes it (except `sensor.c`, `diag.c` and `softdown.c`, which write the node health fields in `g_net`): `g_cfg` (the
 `/start` parameters), `g_ctl` (state, phase, abort, pause, fault — the only one with several writers), `g_run`,
-`g_blocks` in `sensor.h` · `g_arch` `archive.h` · `g_pool` `pool.h` · `g_net` `nodes.h` · `g_focus` `focus.h` · `g_eth` `eth.h`.
+`g_blocks` in `sensor.h` · `g_diag` `diag.h` · `g_arch` `archive.h` · `g_pool` `pool.h` · `g_net` `nodes.h` · `g_focus` `focus.h` · `g_eth` `eth.h`.
 A per-session field is cleared in its owner's `*_session_begin()`. ⚠ No initialiser on `g_arch`: one would put the
 whole 96 KB `results[]` into the firmware image.
 File-local traps live next to the code: `main/CLAUDE.md` (webserver sockets, `/diagjson`,

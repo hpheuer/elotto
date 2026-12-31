@@ -5,6 +5,7 @@
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
+#include <sys/lock.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -152,6 +153,12 @@ typedef struct {
 } SlaveLink;
 
 static SlaveLink s_link[MAX_SLAVES];
+
+/* Held for a whole discovery and a whole 'D' poll: the first discovery after
+ * boot runs while the web server already takes a /start, a /probe or a
+ * /diagjson?all=1, and all of them share the socket, s_pending and s_link. The
+ * rest of the link is the session task's alone (HTTP answers 409 meanwhile). */
+static _lock_t s_link_lock;
 static int       s_nslaves;
 
 static bool link_open(void)
@@ -361,7 +368,7 @@ void nodes_session_begin(void)
  * dynamic DHCP lease joins exactly like one on a static one. Every probe round
  * is a single datagram; several rounds because one can be lost, and every
  * distinct responder is a node. */
-void nodes_discover(void)
+static void discover_locked(void)
 {
     s_nslaves            = 0;
     g_net.node_count  = 1;                 // the master itself
@@ -444,6 +451,22 @@ void nodes_discover(void)
     printf("Nodes: %d (master", g_net.node_count);
     for (int k = 0; k < s_nslaves; k++) printf(" + %s", g_net.nodes[k + 1].ip);
     printf(")\n");
+}
+
+void nodes_discover(void)
+{
+    _lock_acquire(&s_link_lock);
+    discover_locked();
+    _lock_release(&s_link_lock);
+}
+
+/* ⚠ The state is read under the lock: the boot probe may have waited for the
+ * discovery of a session, and must not rebuild the node table under it. */
+void slave_probe(void)
+{
+    _lock_acquire(&s_link_lock);
+    if (g_ctl.state != ELOTTO_RUNNING) discover_locked();
+    _lock_release(&s_link_lock);
 }
 
 /* ── Round-boundary camera calibration ────────────────────────────────────
@@ -739,6 +762,15 @@ void slave_abort(void)
     link_send(s_pending.seq, s_pending.cmd);
 }
 
+/* The number behind "Z:", up to the end or the first tag. false = none, cut off
+ * or not finite: one NaN would stay in every running sum of the session. */
+static bool z_parse(const char *s, double *z)
+{
+    char *end;
+    *z = strtod(s, &end);
+    return end != s && (*end == '\0' || *end == ',') && isfinite(*z);
+}
+
 /* Parse one node's reply into s_link[k].z. Returns false if the node did not
  * contribute a usable value this run.
  *
@@ -779,9 +811,14 @@ bool node_take_z(int k, double *out_z)
         return false;
     }
     if (resp[0] != 'Z' || resp[1] != ':') return false;
+    double z;
+    if (!z_parse(resp + 2, &z)) {          /* the node is absent from this window */
+        printf("node %d (%s): unreadable z in \"%.40s\"\n", k + 1, g_net.nodes[k + 1].ip, resp);
+        return false;
+    }
     node_flush_result(k + 1, true);
-    s_link[k].z = atof(resp + 2);
-    if (out_z) *out_z = s_link[k].z;
+    s_link[k].z = z;
+    if (out_z) *out_z = z;
 
     /*,wsig= — the node's camera sigma over THIS window. Stored on the
      * node rather than returned, so the already-seven-argument signature of
@@ -832,7 +869,7 @@ bool node_take_z(int k, double *out_z)
  * loops, when the nodes are idle — never between an 'M' and its 'Z:' reply.
  * A missing/garbled answer is NOT treated as a disconnect: this is diagnostics,
  * and dropping a node over it would cost the session part of its SNR. */
-void slaves_diag(void)
+static void diag_locked(void)
 {
     if (!s_slave_ok) return;
     nodes_send("D");
@@ -916,7 +953,12 @@ void slaves_diag(void)
     }
 }
 
-void slave_probe(void) { nodes_discover(); }
+void slaves_diag(void)
+{
+    _lock_acquire(&s_link_lock);
+    diag_locked();
+    _lock_release(&s_link_lock);
+}
 
 /* Accessors, so the transport's state stays inside the transport. */
 bool nodes_have_slaves(void) { return s_slave_ok; }

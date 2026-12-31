@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stdarg.h>
 #include "freertos/FreeRTOS.h"
 #include "esp_heap_caps.h"
 #include "focus.h"
@@ -12,6 +13,17 @@
 #include "nodes.h"
 
 PoolStatus g_pool;
+
+/* Around every write and copy of the published pool and of one scoring row: the
+ * HTTP task shares the session's core and can come in between. */
+static portMUX_TYPE s_pub_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void pool_copy(PoolStatus *out)
+{
+    portENTER_CRITICAL(&s_pub_mux);
+    *out = g_pool;
+    portEXIT_CRITICAL(&s_pub_mux);
+}
 
 int comb(int n, int r)
 {
@@ -134,23 +146,25 @@ void score_publish_live(int ix)
 {
     const ScoreAcc *A = &s_sacc[ix];
     if (!A->active) return;
-    bool used[51] = {false};
+    bool    used[51] = {false};
+    uint8_t num[POOL_SLOTS];
+    float   sum[POOL_SLOTS];
     int n = 0;
-    for (int i = 0; i < A->pool_size; i++) {
+    const int cap = ix ? POOL_EURO_12 : POOL_SLOTS;
+    for (int i = 0; i < A->pool_size && n < cap; i++) {
         int b = score_pick_best(A, used);
         if (!b) break;
         used[b] = true;
-        if (ix) {
-            g_pool.pool_euro[n]   = (uint8_t)b;
-            g_pool.pool_euro_z[n] = (float)A->sum[b];
-        } else {
-            g_pool.pool_main[n]   = (uint8_t)b;
-            g_pool.pool_main_z[n] = (float)A->sum[b];
-        }
+        num[n]  = (uint8_t)b;
+        sum[n]  = (float)A->sum[b];
         n++;
     }
+    portENTER_CRITICAL(&s_pub_mux);
+    memcpy(ix ? g_pool.pool_euro   : g_pool.pool_main,   num, (size_t)n * sizeof(num[0]));
+    memcpy(ix ? g_pool.pool_euro_z : g_pool.pool_main_z, sum, (size_t)n * sizeof(sum[0]));
     if (ix) g_pool.pool_n_euro = (uint8_t)n;
     else    g_pool.pool_n_main = (uint8_t)n;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 /* The final pick — called once the whole scoring (both runs in Eurojackpot)
@@ -210,24 +224,28 @@ void fake_pick_pool(int max_val, int n, uint8_t *pool, float *out_z)
     for (int i = 0; i < n; i++) { pool[i] = v[i]; if (out_z) out_z[i] = 0.0f; }
 }
 
+/* Append to a string of `cap` bytes, cut at its end. */
+static void str_add(char *s, size_t cap, const char *fmt, ...)
+{
+    size_t  n = strlen(s);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s + n, cap - n, fmt, ap);
+    va_end(ap);
+}
+
 /* One Log line for the whole pool. */
 void pool_log(const uint8_t *pm, int nm, const uint8_t *pe, int ne,
               int fix)
 {
-    char nums[200];
-    int  np = 0;
-    nums[0] = '\0';
-    if (fix > 0)
-        np += snprintf(nums + np, sizeof(nums) - np, " fixed");
-    for (int i = 0; i < nm && np < (int)sizeof(nums) - 4; i++) {
-        if (fix > 0 && i == fix)
-            np += snprintf(nums + np, sizeof(nums) - np, " | free");
-        np += snprintf(nums + np, sizeof(nums) - np, " %d", pm[i]);
+    char nums[200] = "";
+    if (fix > 0) str_add(nums, sizeof(nums), " fixed");
+    for (int i = 0; i < nm; i++) {
+        if (fix > 0 && i == fix) str_add(nums, sizeof(nums), " | free");
+        str_add(nums, sizeof(nums), " %d", pm[i]);
     }
-    if (ne > 0 && np < (int)sizeof(nums) - 4)
-        np += snprintf(nums + np, sizeof(nums) - np, " +");
-    for (int i = 0; i < ne && np < (int)sizeof(nums) - 4; i++)
-        np += snprintf(nums + np, sizeof(nums) - np, " %d", pe[i]);
+    if (ne > 0) str_add(nums, sizeof(nums), " +");
+    for (int i = 0; i < ne; i++) str_add(nums, sizeof(nums), " %d", pe[i]);
     evlog("Pool by largest sum of R:%s", nums);
 }
 
@@ -243,6 +261,9 @@ void score_rows_begin(int main_max, bool euro)
     if (!R) { g_pool.score_rows_n = 0; return; }
     int n = main_max + (euro ? 12 : 0);
     if (n > SCORE_ROWS_MAX) n = SCORE_ROWS_MAX;
+    portENTER_CRITICAL(&s_pub_mux);
+    g_pool.score_rows_n = 0;          /* no reader while the rows are rebuilt */
+    portEXIT_CRITICAL(&s_pub_mux);
     memset(R, 0, (size_t)n * sizeof(ScoreItem));
     for (int i = 0; i < n; i++) {
         ScoreItem *s = &R[i];
@@ -260,7 +281,9 @@ void score_rows_begin(int main_max, bool euro)
     }
     g_pool.score_sig_z = 0.0;
     g_pool.score_span_n = 0;
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.score_rows_n = n;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 ScoreItem *score_row(bool euro_pool, int k)
@@ -268,6 +291,25 @@ ScoreItem *score_row(bool euro_pool, int k)
     int i = euro_pool ? s_score_main_n + k - 1 : k - 1;
     if (!g_pool.score_rows || i < 0 || i >= g_pool.score_rows_n) return NULL;
     return &g_pool.score_rows[i];
+}
+
+void score_row_put(ScoreItem *row, const ScoreItem *v)
+{
+    portENTER_CRITICAL(&s_pub_mux);
+    *row = *v;
+    portEXIT_CRITICAL(&s_pub_mux);
+}
+
+bool score_row_copy(int i, ScoreItem *out)
+{
+    bool ok = false;
+    portENTER_CRITICAL(&s_pub_mux);
+    if (g_pool.score_rows && i >= 0 && i < g_pool.score_rows_n) {
+        *out = g_pool.score_rows[i];
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_pub_mux);
+    return ok;
 }
 
 /* ── Scoring-sum archive ───────────────────────────────────────────────
@@ -382,7 +424,9 @@ void score_health_reset(void)
 
 void pool_withdraw(void)
 {
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.pool_n_main = g_pool.pool_n_euro = 0;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 void pool_set_draw(int main_n, int euro_n)
@@ -391,14 +435,17 @@ void pool_set_draw(int main_n, int euro_n)
     g_pool.pool_need_euro = (uint8_t)euro_n;
 }
 
-void pool_publish(int round, const uint8_t *pm, int nm, const uint8_t *pe, int ne)
+void pool_publish(int round, const uint8_t *pm, const float *pmz, int nm,
+                  const uint8_t *pe, const float *pez, int ne)
 {
+    portENTER_CRITICAL(&s_pub_mux);
     g_pool.pool_used_n     = nm + (g_pool.pool_need_euro ? ne : 0);
     g_pool.pool_used_round = round;
-    for (int i = 0; i < nm; i++) g_pool.pool_main[i] = pm[i];
-    for (int i = 0; i < ne; i++) g_pool.pool_euro[i] = pe[i];
+    for (int i = 0; i < nm; i++) { g_pool.pool_main[i] = pm[i]; g_pool.pool_main_z[i] = pmz[i]; }
+    for (int i = 0; i < ne; i++) { g_pool.pool_euro[i] = pe[i]; g_pool.pool_euro_z[i] = pez[i]; }
     g_pool.pool_n_main = (uint8_t)nm;
     g_pool.pool_n_euro = (uint8_t)ne;
+    portEXIT_CRITICAL(&s_pub_mux);
 }
 
 /* A scoring pass closed: σ of its combined z, for the health line. Nothing is

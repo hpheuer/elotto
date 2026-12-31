@@ -3,6 +3,7 @@
 #include "esp_http_server.h"
 #include "gcp.h"           /* GCP_SEGMENT_BITS, for the round-length model */
 #include "sensor.h"
+#include "diag.h"
 #include "elotto_ota.h"
 #include "web.h"
 

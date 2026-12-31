@@ -11,6 +11,8 @@ idf_component_register(
         "pool.c"
         "archive.c"
         "scorelog.c"
+        "diag.c"
+        "softdown.c"
         "nodes.c"
         "focus.c"
     INCLUDE_DIRS

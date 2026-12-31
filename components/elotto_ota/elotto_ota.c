@@ -30,6 +30,8 @@ static const char *TAG = "ota";
  * flash, or it will always say 1. */
 #define BOOT_ATTEMPT_LIMIT 3
 #define HEALTHY_UPTIME_MS 30000
+/* An unvalidated image without an IP for this long is rolled back. */
+#define NET_TIMEOUT_MS    30000
 #define UPLOAD_CHUNK      4096
 /* An upload holds the only httpd task, so a client that stops sending must not
  * keep it: one receive timeout (cfg.recv_wait_timeout) is forgiven, the second
@@ -138,12 +140,31 @@ void elotto_ota_boot_check(void)
     }
 }
 
+static bool pending_verify(void)
+{
+    esp_ota_img_states_t st;
+    return s_from_slot &&
+           esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+           st == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+void elotto_ota_wait_net(EventGroupHandle_t events, EventBits_t ip_bit)
+{
+    if (xEventGroupWaitBits(events, ip_bit, pdFALSE, pdTRUE,
+                            pdMS_TO_TICKS(NET_TIMEOUT_MS)) & ip_bit) return;
+    if (pending_verify()) {
+        ESP_LOGE(TAG, "no IP after %d s, image not validated -- restarting to roll back",
+                 NET_TIMEOUT_MS / 1000);
+        esp_restart();
+    }
+    ESP_LOGW(TAG, "no IP after %d s -- still waiting", NET_TIMEOUT_MS / 1000);
+    while (!(xEventGroupWaitBits(events, ip_bit, pdFALSE, pdTRUE, portMAX_DELAY) & ip_bit)) { }
+}
+
 void elotto_ota_mark_valid(void)
 {
     if (!s_from_slot) return;
-    const esp_partition_t *run = esp_ota_get_running_partition();
-    esp_ota_img_states_t st;
-    if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+    if (pending_verify()) {
         esp_ota_mark_app_valid_cancel_rollback();
         ESP_LOGI(TAG, "image marked valid (network reachable)");
     }
@@ -183,22 +204,43 @@ static void restart_task(void *arg)
 
 static void reboot_soon(void) { xTaskCreate(restart_task, "ota_restart", 2048, NULL, 5, NULL); }
 
-static const esp_partition_t *slot_from_query(httpd_req_t *req)
+/* The value of ?slot=. false = the request must be refused: the key or the query
+ * is unreadable (too long). Absent = true with an empty val. */
+static bool slot_arg(httpd_req_t *req, char *val, size_t cap)
 {
-    char qry[48], val[16];
-    if (httpd_req_get_url_query_str(req, qry, sizeof(qry)) == ESP_OK &&
-        httpd_query_key_value(qry, "slot", val, sizeof(val)) == ESP_OK) {
-        if (!strcmp(val, "0"))
-            return esp_partition_find_first(ESP_PARTITION_TYPE_APP,
-                                            ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
-        if (!strcmp(val, "1"))
-            return esp_partition_find_first(ESP_PARTITION_TYPE_APP,
-                                            ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
-        if (!strcmp(val, "factory"))
-            return esp_partition_find_first(ESP_PARTITION_TYPE_APP,
-                                            ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
-    }
-    return esp_ota_get_next_update_partition(NULL);
+    char qry[48];
+    val[0] = 0;
+    esp_err_t err = httpd_req_get_url_query_str(req, qry, sizeof(qry));
+    if (err == ESP_OK) err = httpd_query_key_value(qry, "slot", val, cap);
+    return err == ESP_OK || err == ESP_ERR_NOT_FOUND;
+}
+
+static const esp_partition_t *app_partition(esp_partition_subtype_t subtype)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_APP, subtype, NULL);
+}
+
+/* /update: next (or no slot=), 0, 1. ⛔ Never factory: the recovery updater must
+ * survive every update. NULL = refuse. */
+static const esp_partition_t *update_slot(httpd_req_t *req)
+{
+    char val[16];
+    if (!slot_arg(req, val, sizeof(val))) return NULL;
+    if (!val[0] || !strcmp(val, "next")) return esp_ota_get_next_update_partition(NULL);
+    if (!strcmp(val, "0")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_0);
+    if (!strcmp(val, "1")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_1);
+    return NULL;
+}
+
+/* /boot: factory, 0, 1, and slot= is required. NULL = refuse. */
+static const esp_partition_t *boot_slot(httpd_req_t *req)
+{
+    char val[16];
+    if (!slot_arg(req, val, sizeof(val))) return NULL;
+    if (!strcmp(val, "factory")) return app_partition(ESP_PARTITION_SUBTYPE_APP_FACTORY);
+    if (!strcmp(val, "0")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_0);
+    if (!strcmp(val, "1")) return app_partition(ESP_PARTITION_SUBTYPE_APP_OTA_1);
+    return NULL;
 }
 
 /* IDF has no HTTPD_409_CONFLICT. Set it by hand rather than reusing 400/403:
@@ -315,9 +357,9 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         return refuse_409(req, "busy: a session is running — abort it first\n");
     if (s_update_busy)
         return refuse_409(req, "busy: an update is already running\n");
-    const esp_partition_t *target = slot_from_query(req);
+    const esp_partition_t *target = update_slot(req);
     if (!target) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no target partition");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot= must be next, 0 or 1");
         return ESP_FAIL;
     }
     /* Never overwrite the slot we execute from — this is what keeps a failed
@@ -408,8 +450,8 @@ static esp_err_t update_post_handler(httpd_req_t *req)
 static esp_err_t boot_post_handler(httpd_req_t *req)
 {
     if (!origin_ok(req) || reboot_refused(req)) return ESP_OK;
-    const esp_partition_t *p = slot_from_query(req);
-    if (!p) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no such slot"); return ESP_FAIL; }
+    const esp_partition_t *p = boot_slot(req);
+    if (!p) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot= must be factory, 0 or 1"); return ESP_FAIL; }
     esp_err_t err = esp_ota_set_boot_partition(p);
     if (err != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));

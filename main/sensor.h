@@ -94,8 +94,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define CAL_SETTLE_AFTER_MS  60000
 /* ⛔ ONE BLOCK IS ONE ROUND, and there is no time trigger. The round
  * boundary parks the pass, closes the block and runs the camera sweep; the block
- * is the unit that carries the drift point, the pairwise close and the /loops
- * row. `?cal=0` turns the sweep off; nothing else changes the boundary.
+ * is the unit that carries the /loops row and the pass's soft-down check. `?cal=0` turns the sweep off; nothing else changes the boundary.
  *
  * ⚠ The sweep runs TWICE per round since  — at the boundary and again
  * between the scoring and the pass — but the BLOCK boundary is still only the
@@ -206,63 +205,19 @@ static inline int segs_from_run_ms(int run_ms)
  * `round` is part of a row's identity and `index` (the combination id) is only
  * meaningful WITHIN a round: the pool it enumerates changes every round. */
 #define UNLIM_RUNS_DEFAULT     100   // measurement runs per round
-#define UNLIM_RUNS_MIN          10
+#define UNLIM_RUNS_MIN           1
 #define UNLIM_RUNS_MAX        1000   // NUM_RUNS minus the compaction survivors
 _Static_assert(UNLIM_RUNS_MAX + PASS_KEEP_EXTREME <= NUM_RUNS,
                "a round of ?maxruns= must fit beside the compaction survivors");
-#define UNLIM_RUNS_STEP         10
+#define UNLIM_RUNS_STEP          1
 /* ⚠ The pool split is NOT a free choice: maximise the combinations measured.
  * A pool rule is neutral exactly when it spends the whole run budget. The
  * bonus-number preference survives only as the TIE-BREAK, where it is free.
  * No weights — see unlimited_pool_sizes(). */
 
-/* Diagnostic thresholds that appear in more than one place. */
-#define PAIR_FLAG_T            3.0   // |r|·√n above this = nodes not independent
-#define DRIFT_FLAG_T           3.0   // |drift_t| above this = real cross-block drift
 /* pass mean/σ and the top list of /status are recomputed at most this often
  * while a block is open (one walk over results[]); /extremes ranks live. */
 #define LIVE_RANK_MS        5000
-/* ── The cameras against the reference of R (ref_check()) ─────────────────
- * R takes every node value as N(0,1) under chance. A node's session mean or σ
- * in a channel is reported (Log, /status `ref_bad`) when it is off by more than
- * the bar AND by more than REF_SE standard errors. It excludes nothing. */
-#define REF_MIN_N            200    // windows before a node is judged
-#define REF_MEAN_MAX        0.10    // |mean| bar, in σ of one window
-#define REF_SD_MAX          0.10    // |σ − 1| bar
-#define REF_SE               5.0
-#define NODE_SOFT_TRIP_K       1.5   // trip if block σ > K × peer-median σ
-/* ── |block mean| REPORTS, it no longer excludes ──────────────────────────
- *
- * An arm over this is flagged in the block's /loops row and printed. It does
- * not exclude, does not quarantine, and does not block a clear; ref_check()
- * judges the session mean. σ is the trip wire: it is invariant to the run
- * length by construction. */
-#define NODE_MEAN_REPORT       1.50  // |block mean z| above this → flagged, not excluded
-#define NODE_SOFT_MIN_N       20     // min runs in the block before soft-exclude
-/* ── Clearing a soft-down: bars RELATIVE to the peers in the same block ────
- *
- * The bar is the peers' own median σ for that block, times a factor. That is
- * real hysteresis (trip and clear stay far apart) AND it makes a common-mode
- * bad block stop punishing the node that is down — every arm is noisy in the
- * same block, so the reference moves with them.
- *
- * The absolute constants survive as FLOORS: the dynamic bar may never be
- * STRICTER than the old fixed one. And it is capped below the TRIP bar, or a
- * block that would trip the node could also count as clean, which is incoherent.
- * ⚠ Peers = ok, produced stats this block, not tripping this block, not
- * soft-down. With no peers left, the floors apply and the behaviour is exactly
- * what it was before. */
-#define NODE_SOFT_CLEAR_SIG    1.10  // floor: σ bar is never tighter
-#define NODE_SOFT_CLEAR_SIG_K  1.15  // σ bar = K x peer median σ
-#define NODE_SOFT_CLEAR_MARGIN 0.95  // cap, as a fraction of the TRIP bar
-/* ⚠ There is no |mean| clear bar. A criterion that cannot trip a node must
- * not be able to keep it down either. */
-
-#define NODE_SOFT_CLEAR_BLOCKS 4     // consecutive clean blocks required to lift soft-down
-/* Never soft-exclude below this many live nodes. ⚠ 1, not 3: a floor
- * of 3 would keep a loud node in the combine as soon as only three are left. A bad arm in the combine costs more
- * than a small k does. */
-#define NODE_SOFT_MIN_COMBINE  1     // never soft-exclude below this many live nodes
 /* Weights of the channels in R, each independently 0..1. 0 leaves that channel out.
  * ?kz= Z, ?kmau= Mau, ?kser= Ser, ?kdisp= Disp, ?kbyt= Byt, ?ksync= Sync.
  * All of them 0 is refused: nothing would rank. The form stores them only on
@@ -388,8 +343,7 @@ _Static_assert(MAX_NODES <= 16, "per-node masks are node_mask_t (uint16_t)");
 // /loops serves the whole table, one row per block. With raw z published,
 // slow drift is the one thing that widens the extremes, so this table and the
 // drift regression on it matter because raw values remain uncorrected.
-/* ⚠ 1024 blocks: the drift regression survives beyond the table (running sums,
- * exact past it) but /loops, the per-block camera settings and the exclusion
+/* ⚠ 1024 blocks: past them /loops, the per-block camera settings and the exclusion
  * verdicts simply stop being recorded once it is full. Costs 1024 x ~180 B =
  * ~185 KB of PSRAM. */
 #define LOOP_HIST 1024           // blocks kept in the table; the drift regression
@@ -589,33 +543,13 @@ extern RunStatus g_run;
 
 /* What the closed blocks say about the array. Written by sensor.c. */
 typedef struct {
-    double           v_eff;               // Var(Σz_i/√k) under measured σ and r
-                                          // (1.0 = independent unit nodes)
     double           loop_sigma;          // per-run σ of the LAST CLOSED BLOCK (1.0 = ideal)
-    int              loops_done;          // BLOCKS closed and merged into the drift stats
+    int              loops_done;          // BLOCKS closed
     int              loop_hist_n;         // entries valid in loop_hist[] (<= LOOP_HIST)
-    double           drift_slope;         // z-offset change per block (linear regression on
-                                          // the master's raw per-run offset per block)
-    double           drift_t;             // slope / SE(slope); |t| > 3 = real drift, not noise
-    double           off_first, off_last; // master raw per-run z offset, first / latest block
     double           sigma_lo, sigma_hi;  // min / max per-block combined σ across the session
-    // Independence check across ALL node pairs (45 of them at ten nodes). Only the
-    // worst is published as a scalar: the √n gain fails if ANY pair correlates,
-    // so the maximum is the number that decides, not an average that would
-    // dilute one bad pair among the good ones.
-    double           pair_r_max;          // largest |r| over the pairs (signed value kept)
-    int              pair_r_i, pair_r_j;  // which two nodes produced it
-    int              pair_n;              // runs behind that worst pair
-    int              pair_count;          // pairs actually evaluated
-    // The FULL matrix, not only the worst pair. The measurement topology is the
-    // Risk 1 control — master on isolated power, slaves on one PoE rail — so
-    // which pairs correlate is the whole question: slaves-only implicates the
-    // shared rail, everything-with-everything implicates the room. Publishing a
-    // maximum answers neither. Upper triangle used; index 0 is the master.
-    double           pair_r[MAX_NODES][MAX_NODES];
     LoopStat        *loop_hist;           // per-block health table (LOOP_HIST entries,
                                           // PSRAM; NULL if the allocation failed, in
-                                          // which case only the drift/σ aggregates exist)
+                                          // which case only the σ aggregates exist)
 } BlockStats;
 
 extern BlockStats g_blocks;

@@ -22,7 +22,9 @@ session without asking, poll `fw_sha` after every OTA.
 | slave7 | 192.168.178.32 (static lease) | e8:f6:0a:e7:fe:13 | COM6 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
 | slave8 | 192.168.178.181 (static lease) | e8:f6:0a:e8:15:94 | COM9 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
 
-⚠ The updater starts its web server only if it gets an IP within 30 s of boot — plug LAN before power, else power-cycle.
+Without an IP every image waits and starts its web server when one arrives.
+⚠ Exception: a new image not yet marked valid restarts after 30 s without an IP and is rolled back (`fw_sha` stays the
+old one) — so no update while the router or switch is down.
 An image of the wrong revision is refused by the bootloader. Read the revision before flashing a
 new board (`esptool chip-id`).
 ⚠ **COM ports are not stable** — list the ports before an `erase-flash`; a wrong port wipes a
@@ -45,8 +47,8 @@ curl http://192.168.178.172/update --data-binary @../elotto_slave/build_rev3/elo
 ```
 
 ~750 KB in ~3 s. The node writes the *inactive* slot, reboots, and marks itself valid only once its
-webserver answers, so a failed transfer cannot strand it. `POST /update?slot=0|1` targets a slot;
-`POST /boot?slot=N` selects the next boot slot and clears the fail counter — that is how a node is
+webserver answers, so a failed transfer cannot strand it. Any other `slot=` answers 400. `POST /update?slot=next|0|1` targets a slot (default next, never factory);
+`POST /boot?slot=factory|0|1` (required) selects the next boot slot and clears the fail counter — that is how a node is
 put back on a known-good image without USB.
 
 - ⚠ **The master sometimes hangs at the very start of a restart** (seen in 2 of 14 restarts, whatever the image); the

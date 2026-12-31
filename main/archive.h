@@ -179,14 +179,6 @@ typedef struct {
     double  sync;                       /* window synchrony (Sync); NaN = none */
 } WindowMeas;
 
-/* Per-node running sums (sensor.c s_nacc). */
-typedef struct {
-    double s, ss;                   // this loop
-    int    n;
-    double css;                     // session, per-loop centered
-    int    cn, cloops;
-} NodeAcc;
-
 /* ── Readers (HTTP task) ── */
 /* Create the archive mutex that serialises pass_compact() against the archive
  * reader on the HTTP task (results_extremes). Called once from app_main before

@@ -12,10 +12,14 @@ LSB σ is **not** 1  — judge the measured number, do not expect the unit-sigma
 **The software publishes the numbers and draws no verdict from them**; `PAIR_FLAG_T`/`DRIFT_FLAG_T`
 are display hints on `/diag` and gate nothing.
 
-**Soft-down** (`nodes[].soft_down`) takes a node out of the combine after a block with
-σ > `NODE_SOFT_TRIP_K` (1,5) × the median of all nodes' σ in that block (its own included).
-⚠ A node is judged only with `NODE_SOFT_MIN_N` 20 items in the block and at least two nodes — a
-round of `?maxruns=` 10..19 can never trip, so a loud camera stays in the combine there. Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) blocks under the
+**Soft-down** (`nodes[].soft_down`) takes a node out of the combine after a check with
+σ > `NODE_SOFT_TRIP_K` (1,5) × the median of all nodes' σ in the same windows (its own included). `soft_judge()` (`softdown.c`) runs at two places:
+the close of a pass block, and the end of a scoring pass (`softdown_check_score()`).
+⚠ A node is judged only with at least two nodes and `NODE_SOFT_MIN_N` 20 items in a pass block, or
+`NODE_SOFT_SCORE_N` 40 scoring windows: every pass over the main numbers, while the 12 bonus numbers
+carry over until 40 are together. It runs once most live nodes have 40; a node short of it keeps its windows for the next check, a sweep drops them all. A scoring trip acts from the next window on; what is already in ΣR
+stays, nothing is quarantined, and it has no `/loops` row and no soft-down origin, only the Log line
+(`Scoring pass <n>: …`, once at the trip, not at every check that finds it still loud). The block σ in `/loops` needs 4 items, a node's 2. The session's pairwise matrix, σ and drift do not depend on the round (`main/CLAUDE.md` **Session diagnostics**). Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) consecutive clean checks of either kind, under the
 peer-referenced bar (`clear_sig`, published per block in `/loops`). It never reboots
 anything. The sweeps that follow the block close (the round boundary, then the one before that
 round's pass) are what recalibrate it — soft-down itself does not call the ladder.
@@ -24,12 +28,13 @@ round's pass) are what recalibrate it — soft-down itself does not call the lad
   ⚠ Replay a threshold change against `/loops` before believing it.
 - `NODE_SOFT_MIN_COMBINE` is **1** — a solo combine is possible; `k` is kept per item.
 - **Quarantine**: a block a tripping node could have contaminated is excluded from ranking
-  (`skip_rank=1`) but stays in `results[]`. Fires on every trip, but only when that node was in the
+  (`skip_rank=1`) but stays in `results[]`. Fires on every trip at a block close, but only when that node was in the
   block's combine. Its rows stay out of every table and statistic; compaction copies them to the
   full table, and Save's `elotto_all<n>_…` writes them with `Quarantined` = 1 (`excl` in
   `/extremes?full=1`).
 - A soft-down arm still records its per-node z (`s_node_z`).
 
+`qbuf_fails` > 0 (`/diagjson` `cam`, slave `/diag`): the driver refused a frame buffer; the lost buffers end in a stall.
 **A node whose camera stalls is REPORTED, DROPPED and REBOOTED** — nothing to fall back to by
 design. It replies `E:<reason>`; the master names it in `fault`, drops it, bumps `nodes[].reboots`,
 sends `R`; it rejoins the *next* session by discovery. The session aborts (`src_stalled`) only if

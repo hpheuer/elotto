@@ -30,6 +30,65 @@ bad=0 if floor_ok([i in(0,5,6,7) for i in range(8)],[1.07]*8,[True]*8,[i<5 for i
 for q in itertools.product((False,True),repeat=15):
     bad+=sum(not floor_ok(q[:5],sc,q[5:10],q[10:],fl) for fl,sc in ((1,(1.3,1.1,1.5,1.1,1.2)),(2,(1.5,1.4,1.3,1.2,1.1))))
 ck('soft_floor_keep',bad==0,f'{bad} violations')
+# 0 the z of a slave's reply: a number up to the end or a tag, finite, or none
+def zp(s): z=d(); return z.value if L.z_parse(s,C.byref(z)) else None
+L.z_parse.restype=C.c_bool
+g=[zp(s) for s in (b'0.000000',b'-1.234567,wsig=1.01,mn=5',b'12',b'',b',wsig=1',b'nan',b'-nan,wsig=1',b'inf',b'1e999',b'1.2x',b'x')]
+ck('z of a reply: numbers pass, everything else is no value',g==[0,-1.234567,12]+[None]*8,g)
+# 0a soft-down check: trips in the scoring from 40 windows on, returns after four clean checks, scoring never quarantines
+def soft(steps):
+    L.soft_reset(10); o=[]
+    for loud,n,p,*q in steps:      # q: windows node 3 lost, its mean, a sweep before
+        i=(C.c_int*4)(); q=q+[0,0,0][len(q):]
+        if q[2]: L.soft_sweep()
+        m=L.soft_step((d*10)(*[1.]*3,loud,*[1.]*6),n,p,i,q[0],d(q[1])); o.append((m,*i))
+    return o
+g=soft([(2,49,0)]+[(1,49,0)]*4); ck('soft-down in the scoring: trip, back after 4 clean passes',[x[0] for x in g]==[8,8,8,8,0] and all(x[1:4]==(0,0,0) for x in g),g)
+g=soft([(2,12,0)]*4); ck('soft-down: bonus passes carry over to 40 windows',[(x[0],x[3]) for x in g]==[(0,12),(0,24),(0,36),(8,0)],g)
+g=soft([(1.4,49,0),(2,19,1),(2,20,1),(1,20,1),(1,49,0),(2,49,0),(1,49,0),(1,49,0),(1,20,1),(1,49,0)])
+ck('soft-down: pass block and scoring share the streak',[x[0] for x in g]==[0,0,8,8,8,8,8,8,8,0] and [x[1] for x in g]==[0,0,1]+[0]*7 and g[-1][2]==1,g)
+g=soft([(2,49,0,10)]*2); ck('soft-down: a node short of windows is judged one pass later',[x[0] for x in g]==[0,8],g)
+g=soft([(2,49,0,10),(2,12,0)]+[(2,12,0)]*3); ck('soft-down: never judged without its peers',[x[0] for x in g]==[0,0,0,0,8],g)
+g=soft([(2,49,0)]*20); ck('soft-down: a camera that stays loud in the scoring is logged once',g[-1][4]==1,g[-1])
+a=soft([(1,24,0),(1,24,0,0,4)]); g=soft([(1,24,0),(1,24,0,0,4,1),(1,24,0,0,4)]); ck('soft-down: an offset step at a sweep is no trip',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
+# 0a2 session diagnostics against the definitions: spans of 50, cut by sweeps; matrix, sigma, v_eff, weighted drift
+def diag(z,t,sw,seg): n=len(z); o=(d*61)(); L.diag((d*(10*n))(*[x for r in z for x in r]),(d*n)(*t),(C.c_uint8*n)(*sw),(C.c_int*n)(*seg),n,o); return list(o)
+def diag_ref(z,t,sw,seg):
+    sp=[]
+    for j in range(len(z)):
+        if j==0 or sw[j] or seg[j]!=seg[j-1] or len(sp[-1])==50: sp.append([])
+        sp[-1].append(j)
+    def cov(i,k):
+        xx=yy=xy=0.; df=0
+        for s in sp:
+            q=[(z[j][i],z[j][k]) for j in s if fin(z[j][i]) and fin(z[j][k])]
+            if len(q)<2: continue
+            mx=sum(a for a,_ in q)/len(q); my=sum(b for _,b in q)/len(q); df+=len(q)-1
+            xx+=sum((a-mx)**2 for a,_ in q); yy+=sum((b-my)**2 for _,b in q); xy+=sum((a-mx)*(b-my) for a,b in q)
+        return xy/math.sqrt(xx*yy),math.sqrt(xx/df)
+    sg=[cov(i,i)[1] for i in range(10)]; r=[cov(i,k)[0] for i in range(10) for k in range(i+1,10)]; it=iter(r)
+    v=(sum(x*x for x in sg)+2*sum(next(it)*sg[i]*sg[k] for i in range(10) for k in range(i+1,10)))/10
+    p=[]
+    for s in sp:
+        q=[z[j][0] for j in s if fin(z[j][0])]
+        if len(q)>1: p.append((t[s[-1]]/3.6e6,sum(q)/len(q)/math.sqrt(seg[s[0]]/1000),len(q)*seg[s[0]]/1000))
+    W=sum(w for *_,w in p); X=sum(w*x for x,_,w in p)/W; Y=sum(w*y for _,y,w in p)/W
+    sxx=sum(w*(x-X)**2 for x,_,w in p); b=sum(w*(x-X)*(y-Y) for x,y,w in p)/sxx
+    se=math.sqrt(sum(w*(y-Y-b*(x-X))**2 for x,y,w in p)/(len(p)-2)/sxx)
+    return [len(p),b,b/se,v,p[0][1],p[-1][1],*sg,*r]
+n=2030; t=[3000.*j for j in range(n)]; sw=[j in(0,37,38,700,1311) for j in range(n)]
+z=[]
+for j in range(n):
+    c=R.gauss(0,1); u=[R.gauss(0,1) for _ in range(10)]; u[2]=.6*c+.8*u[2]; u[7]=.6*c+.8*u[7]; u[4]*=1.4
+    u[0]+=j/500; u[5]+=j/500; z.append([nan if R.random()<.02 else x for x in u])
+# a sweep closes the span at the time of the window before it, as the firmware's clock stands there
+seg=[1000]*n; o=diag(z,t,sw,seg); w=diag_ref(z,t,sw,seg); iu=[(i,k) for i in range(10) for k in range(i+1,10)]; r=dict(zip(iu,o[16:]))
+ck('session diagnostics vs brute force',max(abs(a-b)/max(1,abs(b)) for a,b in zip(o,w))<1e-8,f'{o[0]:.0f} spans')
+ck('session diagnostics: shared noise found, common drift is no correlation',abs(r[2,7]-.36)<.07 and abs(r[0,5])<.07 and abs(o[10]-1.4)<.08 and o[2]>10 and abs(o[1]-2.4)<.2,f'r27 {r[2,7]:.3f} r05 {r[0,5]:.3f} drift {o[1]:.2f} z/h t {o[2]:.0f}')
+# srun 1/10 of run, every camera with the same constant offset: 25 windows each in turn
+seg=[(100,1000)[j//25%2] for j in range(n)]; z=[[R.gauss(0,1)+1.05*math.sqrt(seg[j]/1000) for _ in range(10)] for j in range(n)]
+o=diag(z,t,[0]*n,seg); w=diag_ref(z,t,[0]*n,seg)
+ck('session diagnostics, two window lengths: vs brute force, offset is neither correlation nor drift',max(abs(a-b)/max(1,abs(b)) for a,b in zip(o,w))<1e-8 and max(map(abs,o[16:]))*math.sqrt(n)<4 and abs(o[2])<3 and all(abs(x-1)<.07 for x in o[6:16]),f'max |r| {max(map(abs,o[16:])):.3f} drift t {o[2]:.1f} offset {o[4]:.2f} {o[5]:.2f}')
 # 0b pool: combinations against itertools, pool sizes against the exhaustive best split
 bad=0
 for n in range(2,13):

@@ -36,10 +36,10 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
 - ⚠ z is normalised by √segments, so a number's scoring z and an item's z are comparable in unit;
   the scoring sums and the pass blocks are never mixed anyway.
 - Channel weights `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` 0..1, default 1, all 0 → **400**, only `ksync` above 0 with a window under 0,5 s → **400**; `lam` 0..1, default 0,5.
-- `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 10..1000** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
+- `?cal=` 0..`CAL_BUDGET_MAX_MS` (0 = no sweep), `?maxruns=` **0 or 1..1000** (`UNLIM_RUNS_MAX`); out of range **400**, no fallback.
 - **`?maxruns=0` is scoring-only**: no combination pass, the session just scores numbers round after round,
-  until Abort or the 72 h limit — `results[]`, blocks, compaction, drift and the pairwise matrix are
-  bypassed entirely (no pass → none of their counters move), no pool is picked (`pool_n_main/euro`
+  until Abort or the 72 h limit — `results[]`, blocks and compaction are
+  bypassed entirely (no pass → none of their counters move; drift and the pairwise matrix run on the scoring windows), no pool is picked (`pool_n_main/euro`
   stay 0), and the Top-10 comes from the sorted scoring table.
 - ⚠ **`?passes=0` is the continuous-scoring flag and is legal ONLY with `?maxruns=0`** (else **400**): one never-ending
   scoring, one pass per round, sums **accumulate without reset** (one snap per pool, refreshed),

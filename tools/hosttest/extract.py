@@ -2,7 +2,7 @@
 that builds on the PC. A function that is renamed or removed there fails here."""
 import os, re
 MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'main')
-S='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.c','stats.c','pool.c','archive.c')); H=open(os.path.join(MAIN, 'sensor.h'), encoding='utf-8').read()
+S='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.c','diag.c','softdown.c','stats.c','pool.c','archive.c','nodes.c')); H='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.h','diag.h','softdown.h'))
 def fn(name):
     m=re.search(r'^(static )?[\w ]+[ \*]'+name+r'\([^;{]*\)\s*\{',S,re.M); e=S.index('\n}\n',m.start())+3 if '\n' in S[m.start():S.index('}',m.start())] else S.index('}\n',m.start())+2
     return S[m.start():e].replace('static ','EX ',1) if m.group(1) else 'EX '+S[m.start():e]
@@ -21,7 +21,7 @@ typedef uint16_t node_mask_t;
 #define MAX_NODES 10
 #define EL_SLOTS 10
 #define AGREE_COLS 5
-'''+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
+'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
 static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; 
 static struct { int runs_completed, compacted; RunResult results[NUM_RUNS]; } g_arch;
 #define printf(...) ((void)0)
@@ -39,11 +39,47 @@ enum { SUM_KEY=-1, SUM_Z=100, SUM_DISP, SUM_NSD, SUM_SER, SUM_BYT, SUM_MAU, SUM_
 typedef struct { double a; uint16_t j; } KeyIdx;
 static RunResult full_row[FULL_CAP]; static int s_full_cap,s_full_n;
 #define FULL_ROW(i) full_row[i]
+/* soft-down: the nodes, and what a check calls besides */
+typedef struct { bool ok; uint8_t soft_down; char ip[16]; double sigma,z_mean; uint32_t z_n; } NodeStatusT;
+static struct { NodeStatusT nodes[MAX_NODES]; int node_count; } g_net;
+static struct { int scoring_pass; bool cal_did_sweep; } g_run;
+static node_mask_t s_blk_contrib; static uint8_t s_soft_clean[MAX_NODES]; static int n_trip_rec;
+typedef struct { double s,ss; int n; } NodeSum;
+static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES];
+typedef struct { double znode[MAX_NODES]; bool have[MAX_NODES]; int k; node_mask_t mask; } WindowMeas;
+typedef NodeStatusT NodeStatus;
+static struct { double v_eff,drift_slope,drift_t,off_first,off_last,pair_r_max,pair_r[MAX_NODES][MAX_NODES]; int drift_spans,pair_r_i,pair_r_j,pair_n,pair_count; } g_diag;
+static int64_t s_now_ms; static int64_t elapsed_ms_now(void){return s_now_ms;}
+static bool s_swept; static bool calibrate_all(const char*w){(void)w;return s_swept;}
+static int n_evlog;
+#define evlog(...) (n_evlog++)
+#define ref_check(w) ((void)(w))
+#define calibrate_shorten(w) ((void)0)
+#define trip_record(b,i,m,s) (n_trip_rec++)
 static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_excl;
 '''
-for n in ['soft_floor_keep','sample_sigma','rank_w01','rank_q_null','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+m=re.search(r'^typedef struct \{[^}]*\} SoftVerdict;\n',H,re.M); verdict=m.group(0)
+for x in (r'typedef struct \{[^}]*\} PairAcc;', r'static PairAcc s_pair.*', r'static int +s_span_n.*', r'static int64_t s_span_ms.*', r'static int +s_span_nseg.*', r'static int +s_ref_nseg.*', r'static struct \{[^}]*\} s_drift;'): verdict+=re.search('^'+x+r'\n',S,re.M).group(0)
+out+=verdict
+for n in ['z_parse','soft_floor_keep','node_sum_sigma','soft_judge','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
 out+='''
 #undef printf
+/* soft-down: sd[i] over n windows (exact mean 0 and σ sd), then one check. pass = 1: as block 0. Returns the soft mask;
+ * info: quarantine, trip origins, windows of node 0 left over */
+EX void soft_reset(int nodes){memset(&g_net,0,sizeof g_net);g_net.node_count=nodes;for(int i=0;i<nodes;i++)g_net.nodes[i].ok=true;
+  memset(s_soft_clean,0,sizeof s_soft_clean);memset(s_score_nsum,0,sizeof s_score_nsum);memset(s_blk_nsum,0,sizeof s_blk_nsum);n_trip_rec=n_evlog=0;}
+EX void soft_sweep(void){s_swept=true;sweep("x");}
+EX int soft_step(const double *sd,int n,int pass,int *info,int short3,double mean3){info[0]=0;
+  for(int i=0;i<g_net.node_count;i++){NodeSum*q=pass?&s_blk_nsum[i]:&s_score_nsum[i];int c=i==3?n-short3:n;double m=i==3?mean3:0;q->n+=c;q->s+=m*c;q->ss+=(sd[i]*sd[i]+m*m)*c;}
+  s_blk_contrib=(node_mask_t)((1u<<g_net.node_count)-1);
+  if(pass) info[0]=softdown_close_block(0).quarantine; else softdown_check_score();
+  info[1]=n_trip_rec;info[2]=s_score_nsum[0].n;info[3]=n_evlog;int m=0;for(int i=0;i<g_net.node_count;i++)m|=(g_net.nodes[i].soft_down?1:0)<<i;return m;}
+/* session diagnostics: n windows z[n][10] (NaN = node absent) at t_ms[n], a sweep before window j where sw[j] */
+EX void diag(const double *z,const double *t,const uint8_t *sw,const int *seg,int n,double *o){
+  soft_reset(10);memset(&g_diag,0,sizeof g_diag);memset(s_pair,0,sizeof s_pair);memset(&s_drift,0,sizeof s_drift);s_span_n=s_span_nseg=0;
+  for(int j=0;j<n;j++){WindowMeas w;s_swept=sw[j];sweep("x");s_now_ms=(int64_t)t[j];for(int i=0;i<10;i++){double x=z[j*10+i];w.have[i]=isfinite(x);w.znode[i]=w.have[i]?x:0;}diag_add_window(&w,seg[j],1000);}
+  diag_close_span();*o++=g_diag.drift_spans;*o++=g_diag.drift_slope;*o++=g_diag.drift_t;*o++=g_diag.v_eff;*o++=g_diag.off_first;*o++=g_diag.off_last;
+  for(int i=0;i<10;i++)*o++=g_net.nodes[i].sigma;for(int i=0;i<10;i++)for(int j=i+1;j<10;j++)*o++=g_diag.pair_r[i][j];}
 EX void setw(const double *w){g_cfg.k_z=w[0];g_cfg.lam=w[1];g_cfg.k_mau=w[2];g_cfg.k_ser=w[3];g_cfg.k_disp=w[4];g_cfg.k_byt=w[5];g_cfg.k_sync=w[6];}
 /* n windows, each on its own: u[n][5][10], sync[n]; NaN z = node absent. o[n][7] = dn mau ser disp byt sync key */
 EX void windows(float *u,const float *sync,int n,double *o){

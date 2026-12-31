@@ -69,7 +69,7 @@ An uncertified node keeps measuring on 1600 and the Log names it ("NO certified 
 Gates a rung must clear: autocorr < `CAL_AUTOC_TOL` 0,03 (⚠ never subsample — it gates),
 σ ≤ `CAL_RAW_SIGMA_K` 1,35 × the ladder's own best (**relative, one-sided**, after the whole
 ladder), no stuck frames, `mean_px` ≥ 5,0,
-`zero_diff` ≤ `CAL_MAX_ZERO_DIFF` 0,125. ⛔ `CAL_MAX_MEAN_PX` 100 is publish-only.
+`zero_diff` ≤ `CAL_MAX_ZERO_DIFF` 0,125. There is no ceiling on `mean_px`.
 
 - A dark OV5647 still ladders the exposure and keeps the `mean_px` ≥ 5,0 floor; the fixed dark
   rung is IMX219 only.

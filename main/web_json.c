@@ -15,6 +15,7 @@
 #include "sensor.h"
 #include "pool.h"
 #include "archive.h"
+#include "diag.h"
 #include "focus.h"
 #include "nodes.h"
 #include "camera.h"
@@ -263,7 +264,7 @@ esp_err_t status_handler(httpd_req_t *req)
         "\"cal_did_sweep\":%d,\"settle_left_ms\":%d,\"ev_seq\":%lu,"
         "\"cal_interval_ms\":%d,\"cal_due_ms\":%d,"
         "\"pool_used_n\":%d,\"pool_used_round\":%d,"
-        "\"loops_done\":%d,\"drift_slope\":%.5f,\"drift_t\":%.2f,"
+        "\"loops_done\":%d,\"drift_spans\":%d,\"drift_slope\":%.5f,\"drift_t\":%.2f,"
         "\"off_first\":%.4f,\"off_last\":%.4f,"
         "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,"
         "\"scoring_done\":%d,\"scoring_total\":%d,"
@@ -287,12 +288,12 @@ esp_err_t status_handler(httpd_req_t *req)
         g_arch.pass_mean, g_arch.pass_sigma, g_arch.pass_chi2,
         g_arch.pass_stouffer, g_arch.pass_n_valid, g_arch.pass_n_void,
         g_arch.pass_n_excl,
-        g_blocks.v_eff, (unsigned long)g_net.flush_timeouts,
+        g_diag.v_eff, (unsigned long)g_net.flush_timeouts,
         g_cfg.lam, g_cfg.k_mau, g_cfg.k_ser, g_cfg.k_disp, g_cfg.k_byt,
         g_cfg.k_sync, g_cfg.k_z, g_cfg.pool_fix,
         g_blocks.loop_sigma,
-        g_blocks.pair_r_max, g_blocks.pair_n,
-        g_blocks.pair_r_i, g_blocks.pair_r_j, g_blocks.pair_count,
+        g_diag.pair_r_max, g_diag.pair_n,
+        g_diag.pair_r_i, g_diag.pair_r_j, g_diag.pair_count,
         g_net.node_count, g_net.node_ok,
         (unsigned long)g_net.net_retries, (unsigned long)g_net.net_lost,
         (unsigned long)g_net.net_missed, (unsigned long)g_net.net_stale,
@@ -333,8 +334,8 @@ esp_err_t status_handler(httpd_req_t *req)
         g_net.cal_interval_ms, g_net.cal_due_ms,
         g_pool.pool_used_n,
         g_pool.pool_used_round,
-        g_blocks.loops_done, g_blocks.drift_slope, g_blocks.drift_t,
-        g_blocks.off_first, g_blocks.off_last,
+        g_blocks.loops_done, g_diag.drift_spans, g_diag.drift_slope, g_diag.drift_t,
+        g_diag.off_first, g_diag.off_last,
         g_blocks.sigma_lo, g_blocks.sigma_hi,
         g_run.scoring_done, g_run.scoring_total,
         g_run.scoring_pass, g_cfg.scoring_passes, g_run.scoring_euro,
@@ -364,20 +365,22 @@ esp_err_t status_handler(httpd_req_t *req)
      * RUNNING is part of the test, not decoration: `phase` keeps its last value
      * after a session ends, so an ended session would otherwise keep serving
      * its last pool. */
-    if (g_ctl.state == ELOTTO_RUNNING && g_pool.pool_n_main > 0) {
+    PoolStatus pool;
+    pool_copy(&pool);
+    if (g_ctl.state == ELOTTO_RUNNING && pool.pool_n_main > 0) {
         buf_append(buf, sizeof(buf), &pos, "\"pool_main\":[");
-        for (int i = 0; i < g_pool.pool_n_main; i++) {
+        for (int i = 0; i < pool.pool_n_main; i++) {
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
-                       i ? "," : "", g_pool.pool_main[i],
-                       (double)g_pool.pool_main_z[i]);
+                       i ? "," : "", pool.pool_main[i],
+                       (double)pool.pool_main_z[i]);
         }
         buf_append(buf, sizeof(buf), &pos, "],\"pool_euro\":[");
-        for (int i = 0; i < g_pool.pool_n_euro; i++) {
+        for (int i = 0; i < pool.pool_n_euro; i++) {
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos, "%s{\"n\":%d,\"z\":%.2f}",
-                       i ? "," : "", g_pool.pool_euro[i],
-                       (double)g_pool.pool_euro_z[i]);
+                       i ? "," : "", pool.pool_euro[i],
+                       (double)pool.pool_euro_z[i]);
         }
         buf_append(buf, sizeof(buf), &pos, "],");
     }
@@ -449,7 +452,7 @@ esp_err_t status_handler(httpd_req_t *req)
             status_spill(req, buf, sizeof(buf), &pos, &err);
             buf_append(buf, sizeof(buf), &pos,
                 "%s{\"i\":%d,\"j\":%d,\"r\":%.4f}",
-                first_pair ? "" : ",", i, j, g_blocks.pair_r[i][j]);
+                first_pair ? "" : ",", i, j, g_diag.pair_r[i][j]);
             first_pair = false;
         }
     buf_append(buf, sizeof(buf), &pos, "],");
@@ -553,7 +556,7 @@ esp_err_t status_handler(httpd_req_t *req)
  * camera sweeps) with the raw per-run offsets and σ per node, plus camera
  * health at that moment. Chunked — the table outgrows any sane single buffer.
  * `raw_m` is the master's own per-run mean of the block — v3 subtracts
- * nothing, so that IS the raw offset the drift regression runs on. */
+ * nothing, so that IS its raw offset. drift_* are the session's (diag_close_span()). */
 /* GET /loops?ev=1 — the event log instead of the blocks. On an existing
  * handler because the URI-handler cap fails silently. Streamed, oldest first;
  * the page asks only when /status `ev_seq` moved, so it costs nothing at 1 Hz. */
@@ -597,7 +600,7 @@ esp_err_t loops_handler(httpd_req_t *req)
         "\"drift_slope\":%.5f,\"drift_t\":%.2f,"
         "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,\"loops\":[",
         g_blocks.loops_done, n, LOOP_HIST,
-        g_blocks.drift_slope, g_blocks.drift_t,
+        g_diag.drift_slope, g_diag.drift_t,
         g_blocks.sigma_lo, g_blocks.sigma_hi);
     elotto_chunk_buf(req, buf, len, sizeof(buf));
 
@@ -959,15 +962,15 @@ esp_err_t extremes_handler(httpd_req_t *req)
     if (qsc < 0) goto bad;
     #undef QPARAM
     if (qsc > 0 && v[0] == '1') {
-        const ScoreItem *R = g_pool.score_rows;
-        int nr = R ? g_pool.score_rows_n : 0;
+        int nr = g_pool.score_rows_n;
+        ScoreItem row;
+        const ScoreItem *s = &row;
         char sb[448];
         int sl = snprintf(sb, sizeof(sb), "{\"n\":%d,\"pass\":%d,\"extremes\":[",
                           nr, g_run.scoring_pass);
         elotto_chunk_buf(req, sb, sl, sizeof(sb));
         bool first = true;
-        for (int i = 0; i < nr; i++) {
-            const ScoreItem *s = &R[i];
+        for (int i = 0; i < nr && score_row_copy(i, &row); i++) {
             if (s->r.k == 0 && s->passes == 0) continue;   /* not measured yet */
             char tail[96];
             snprintf(tail, sizeof(tail), ",\"sum\":%.4f,\"sum_n\":%d,\"passes\":%d",
@@ -1126,7 +1129,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
         "\"raw_runs_z\":%.2f,"
         /* P4 DIE temperature, not the sensor's. null = no driver. */
         "\"die_temp\":%s,"
-        "\"drops\":%lu,\"waits\":%lu,\"stalls\":%lu,"
+        "\"drops\":%lu,\"waits\":%lu,\"stalls\":%lu,\"qbuf_fails\":%lu,"
         /* Where one frame pair's wall time goes. ms_wait is DQBUF, i.e. the
          * loop waiting for the sensor; if that dominates, the extraction code
          * is not what limits the bit rate. */
@@ -1143,7 +1146,7 @@ esp_err_t diagjson_handler(httpd_req_t *req)
         cam.raw_bias, cam.raw_sigma, cam.raw_sigma_samples, cam.raw_runs_z,
         dt_txt,
         (unsigned long)cam.ring_drops, (unsigned long)cam.consumer_waits,
-        (unsigned long)cam.stalls,
+        (unsigned long)cam.stalls, (unsigned long)cam.qbuf_fails,
         cam.ms_pair, cam.ms_wait, cam.ms_extract, cam.ms_rest,
         (unsigned long)exp_now, (unsigned long)gain_now);
 

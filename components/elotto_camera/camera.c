@@ -1,4 +1,5 @@
 #include <string.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <math.h>
 #include <fcntl.h>
@@ -145,6 +146,7 @@ static volatile uint32_t s_consumer_waits = 0;
 static uint64_t s_cons_bits = 0;
 static int64_t  s_cons_us   = 0;
 static volatile uint32_t s_stalls = 0;
+static volatile uint32_t s_qbuf_fails = 0;
 
 /* ── Ring-tail reset guard ────────────────────────────────────────────────
  * s_ring_tail is owned by the consumer, but two PRODUCER paths reset it to
@@ -772,6 +774,17 @@ static void stats_reset_locked(void)
     xSemaphoreGive(s_mutex);
 }
 
+/* Hand a frame buffer back to the driver. A refused one is lost to the capture;
+ * with none left DQBUF blocks for good, so the refusal is what names the cause. */
+static void requeue(struct v4l2_buffer *b)
+{
+    if (ioctl(s_fd, VIDIOC_QBUF, b) == 0) return;
+    uint32_t n = ++s_qbuf_fails;
+    if (n <= CAM_BUF_COUNT || n % 256 == 0)     /* never a line per frame */
+        ESP_LOGE(TAG_CAM, "QBUF[%lu] refused, errno %d (%lu so far)",
+                 (unsigned long)b->index, errno, (unsigned long)n);
+}
+
 static void camera_task(void *arg)
 {
     // Hold both frames of a pair dequeued at once rather than copying the
@@ -795,7 +808,7 @@ static void camera_task(void *arg)
              * sensor, so it must never be waiting on us for somewhere to put a
              * frame. The first frame only starts the clock -- it may have been
              * finished long before the probe began. */
-            if (have_first) { ioctl(s_fd, VIDIOC_QBUF, &first); have_first = false; }
+            if (have_first) { requeue(&first); have_first = false; }
             int n = s_probe_req, got = 0;
             int64_t tp0 = 0;
             while (got <= n) {
@@ -808,7 +821,7 @@ static void camera_task(void *arg)
                     if (got == 0) tp0 = esp_timer_get_time();
                     got++;
                 }
-                ioctl(s_fd, VIDIOC_QBUF, &pb);
+                requeue(&pb);
             }
             int64_t dtp = esp_timer_get_time() - tp0;
             s_probe_fps = (got > 1 && dtp > 0) ? (double)(got - 1) * 1e6 / (double)dtp : 0.0;
@@ -832,7 +845,7 @@ static void camera_task(void *arg)
         }
 
         if (!(buf.flags & V4L2_BUF_FLAG_DONE)) {
-            ioctl(s_fd, VIDIOC_QBUF, &buf);
+            requeue(&buf);
             continue;
         }
 
@@ -853,8 +866,8 @@ static void camera_task(void *arg)
             // the new window's.
             if (s_settle_pairs == 1) stats_reset_locked();
             s_settle_pairs--;
-            ioctl(s_fd, VIDIOC_QBUF, &first);
-            ioctl(s_fd, VIDIOC_QBUF, &buf);
+            requeue(&first);
+            requeue(&buf);
             have_first = false;
             pair_wait_us = 0;       // a discarded pair times nothing
             s_last_pair_us = 0;
@@ -868,8 +881,8 @@ static void camera_task(void *arg)
          * buffers go straight back; the NEXT pair opens the window below. */
         if (s_flush_pairs > 0 && s_flush_discard > 0) {
             s_flush_discard--;
-            ioctl(s_fd, VIDIOC_QBUF, &first);
-            ioctl(s_fd, VIDIOC_QBUF, &buf);
+            requeue(&first);
+            requeue(&buf);
             have_first = false;
             pair_wait_us = 0;       // a discarded pair times nothing
             s_last_pair_us = 0;
@@ -932,8 +945,8 @@ static void camera_task(void *arg)
         s_bs_busy = false;
         __sync_synchronize();   // publish the clear before the HTTP core polls it
 
-        ioctl(s_fd, VIDIOC_QBUF, &first);
-        ioctl(s_fd, VIDIOC_QBUF, &buf);
+        requeue(&first);
+        requeue(&buf);
         have_first = false;         // next pair starts fresh -- non-overlapping
 
         /* Book the pair. Committed together and only from the second pair on,
@@ -1432,6 +1445,8 @@ void camera_get_stats(camera_stats_t *out)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     *out = s_stats;
     xSemaphoreGive(s_mutex);
+    /* Live: publish_stats() no longer runs once the capture task hangs. */
+    out->qbuf_fails = s_qbuf_fails;
 }
 
 /* ── What the other files of this component may ask of the capture task ────

@@ -107,6 +107,8 @@ typedef struct {
                                   // backpressure -- the GCP task outruns the sensor)
     uint32_t stalls;              // reads that gave up: the node is faulted and
                                   // rebooted
+    uint32_t qbuf_fails;          // frame buffers the driver refused to take back; each
+                                  // is lost, and with none left DQBUF blocks for good
     /* Wall-time accounting for ONE frame pair, in milliseconds, averaged over
      * the current window. ms_pair is measured boundary to boundary and is the
      * ground truth; the other three are its parts, and what they do not add up

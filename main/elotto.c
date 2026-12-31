@@ -112,16 +112,11 @@ static void ethernet_init(void)
 /* ── Webserver Task ───────────────────────────────────────────────── */
 static void webserver_task(void *arg)
 {
-    EventBits_t bits = xEventGroupWaitBits(eth_event_group, ETH_GOT_IP_BIT,
-                                           pdFALSE, pdTRUE, pdMS_TO_TICKS(30000));
-    if (bits & ETH_GOT_IP_BIT) {
-        start_webserver();
-        /* The probe needs an IP, so it follows the webserver rather than
-         * preceding it: mark-valid must not wait on a peer that may be offline. */
-        slave_probe();
-    } else {
-        ESP_LOGE(TAG, "No Ethernet after 30s");
-    }
+    elotto_ota_wait_net(eth_event_group, ETH_GOT_IP_BIT);
+    start_webserver();
+    /* The probe needs an IP, so it follows the webserver rather than
+     * preceding it: mark-valid must not wait on a peer that may be offline. */
+    slave_probe();
     vTaskDelete(NULL);
 }
 

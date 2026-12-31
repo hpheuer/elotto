@@ -45,9 +45,6 @@ _Static_assert(sizeof(s_cal_ladder_imx) == sizeof(s_cal_ladder),
 #define CAL_MIN_BITS        2000000ULL
 #define CAL_TARGET_BITS     8000000ULL
 #define CAL_MIN_MINIRUNS    200
-/* Mean-pixel ceiling — PUBLISH ONLY. The constant stays as a reading
- * aid on /calibrate; cal_gate() no longer ORs it. */
-#define CAL_MAX_MEAN_PX     100.0
 /* ── The DARK end of the ladder ────────────────────────────────────────────
  * The bottom rungs read too few distinct levels: pixel differences come back
  * exactly ZERO, and a zero difference has a deterministic LSB, so those rungs
@@ -165,8 +162,8 @@ static uint32_t cal_gate(const camera_cal_step_t *s)
     uint32_t f = 0;
     if (s->bits < CAL_MIN_BITS || s->minirun_n < CAL_MIN_MINIRUNS) f |= CAM_CAL_FAIL_BITS;
     /* ⛔ The bias gates nothing and selects nothing. σ selects;
-     * autocorr / dark / zero_diff / stuck / bits reject. cal_bias_bar() and
-     * CAL_MAX_MEAN_PX are computed for /calibrate readability only. */
+     * autocorr / dark / zero_diff / stuck / bits reject. cal_bias_bar() is
+     * computed for /calibrate readability only. */
     if (s->autocorr_max >= CAL_AUTOC_TOL)       f |= CAM_CAL_FAIL_AUTOC;
     /* LSB σ is not ~1; RSIG is the dispersion gate, relative to this
      * ladder's own best. */

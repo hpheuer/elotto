@@ -201,18 +201,11 @@ void app_main(void)
     s_eth_events = xEventGroupCreate();
     ethernet_init();
 
-    EventBits_t bits = xEventGroupWaitBits(s_eth_events, ETH_GOT_IP_BIT,
-                                           pdFALSE, pdTRUE, pdMS_TO_TICKS(30000));
-    if (!(bits & ETH_GOT_IP_BIT)) {
-        /* Deliberately do NOT mark valid: an image that cannot be reached over
-         * the network is exactly the image that must roll back. */
-        ESP_LOGE(TAG, "no IP after 30 s — not validating this image");
-    } else {
-        httpd_handle_t srv = start_webserver();
-        elotto_ota_register(srv, NULL);   /* an updater is never "busy" */
-        elotto_ota_mark_valid();
-        ESP_LOGI(TAG, "updater ready");
-    }
+    elotto_ota_wait_net(s_eth_events, ETH_GOT_IP_BIT);
+    httpd_handle_t srv = start_webserver();
+    elotto_ota_register(srv, NULL);   /* an updater is never "busy" */
+    elotto_ota_mark_valid();
+    ESP_LOGI(TAG, "updater ready");
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(30000));

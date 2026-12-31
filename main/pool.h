@@ -10,8 +10,8 @@
  * number. `r.block` is unused. `sum` is the running ΣR the pool is picked on.
  * ⛔ Display only, and never in results[]: a scoring run is not an item and
  * must not reach pass statistics, blocks, the pairwise matrix or compaction.
- * The pool is picked from ScoreAcc. Written by the sensor task, read unlocked
- * by the HTTP task: a torn row shows mixed values for one poll, nothing else. */
+ * The pool is picked from ScoreAcc. Written by the sensor task (score_row_put()),
+ * read by the HTTP task (score_row_copy()): always a whole row. */
 typedef struct {
     RunResult r;
     float     sum;       // ΣR; the pool is picked on sum/√sum_n
@@ -102,8 +102,10 @@ void pool_sort(uint8_t *pool, int n);
 void      pool_session_begin(void);
 void      pool_withdraw(void);              /* /status shows no pool */
 void      pool_set_draw(int main_n, int euro_n);  /* numbers a draw needs */
-void      pool_publish(int round, const uint8_t *pm, int nm,
-                       const uint8_t *pe, int ne);  /* the pool about to be measured */
+void      pool_publish(int round, const uint8_t *pm, const float *pmz, int nm,
+                       const uint8_t *pe, const float *pez, int ne);  /* the pool about to be measured */
+/* The published state in one piece, for the HTTP task. */
+void      pool_copy(PoolStatus *out);
 void      score_health_reset(void);         /* score_sig_z / score_span_n */
 ScoreAcc *score_acc(int ix);
 void      score_acc_begin(int ix, int max_val, int pool_size);
@@ -116,7 +118,9 @@ void      pool_log(const uint8_t *pm, int nm, const uint8_t *pe, int ne,
 
 /* The scoring table. */
 void       score_rows_begin(int main_max, bool euro);
-ScoreItem *score_row(bool euro_pool, int k);
+ScoreItem *score_row(bool euro_pool, int k);              /* sensor task; NULL = none */
+void       score_row_put(ScoreItem *row, const ScoreItem *v);
+bool       score_row_copy(int i, ScoreItem *out);         /* HTTP; false = no such row */
 
 /* Files the sums, `passes` of them closed (nothing measured = nothing filed); accumulate = one growing snap per pool. */
 void score_snap_put(const ScoreAcc *A, bool euro, int passes, bool accumulate);

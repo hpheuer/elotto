@@ -21,6 +21,8 @@
 #include "pool.h"
 #include "archive.h"
 #include "scorelog.h"
+#include "diag.h"
+#include "softdown.h"
 
 SessionCfg g_cfg = { .k_z = RANK_W_DEFAULT, .lam = RANK_LAM_DEFAULT };
 SessionCtl g_ctl;
@@ -32,8 +34,9 @@ BlockStats g_blocks;
  * themselves — results[] IS the whole record, raw, in measurement order.
  *
  * Running sums instead, two scopes:
- *  - the BLOCK (between two camera sweeps) feeds the per-block σ,
- *    the /loops row and the drift regression;
+ *  - the BLOCK (one round's pass) feeds the per-block σ and the /loops row;
+ *  - the SESSION (diag_add_window()) feeds the pairwise matrix, the per-node σ
+ *    and the drift regression.
  * No cross-item accumulator changes a measured value. */
 static double s_blk_sum, s_blk_sumsq;
 static int    s_blk_n;
@@ -144,12 +147,17 @@ static bool gcp_zscore_ok(int nseg, double *out)
 static void score_one_run(RunResult *r, WindowMeas *w);
 static void   session_limit_check(void);
 
-/* Which nodes entered a combine of the open block. record_loop() reads it at
- * the close to decide whether a trip could have contaminated anything. */
-static node_mask_t s_blk_contrib;
-
-/* Consecutive clean blocks while a node is soft_down (sticky clear). */
-static uint8_t s_soft_clean[MAX_NODES];
+/* A sweep candidate. After a sweep that ran the offsets may step, so it ends the
+ * span and drops the scoring windows still waiting for a soft-down check: pooled
+ * around one mean, the step would read as σ. */
+static bool sweep(const char *why)
+{
+    if (!calibrate_all(why)) return false;
+    diag_close_span();
+    softdown_drop_score();
+    g_run.cal_did_sweep = true;
+    return true;
+}
 
 /* Every measurement window starts on fresh bits: the flush drops the ring and
  * leaves the accumulators alone.
@@ -245,7 +253,8 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             if (g_ctl.abort_requested) goto snap;
             int k = order[idx];
             focus_show_number(k, euro_pool);
-            ScoreItem *row = score_row(euro_pool, k);
+            ScoreItem *row = score_row(euro_pool, k), item = {0};
+            if (row) item = *row;
             WindowMeas w;
             RunResult  r;
             memset(&r, 0, sizeof(r));
@@ -274,13 +283,13 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
                 scorelog_add(&M);
                 zs += w.z; zss += w.z * w.z; zn++;
                 if (row) {
-                    row->sum = (float)A->sum[k];
+                    item.sum = (float)A->sum[k];
                     /* Saturate: continuous scoring runs far past 255 passes. */
-                    if (ranked && row->sum_n < UINT16_MAX) row->sum_n++;
-                    if (row->passes < UINT16_MAX) row->passes++;
+                    if (ranked && item.sum_n < UINT16_MAX) item.sum_n++;
+                    if (item.passes < UINT16_MAX) item.passes++;
                 }
             }
-            if (row) row->r = r;
+            if (row) { item.r = r; score_row_put(row, &item); }
             g_run.scoring_done++;
             g_run.elapsed_ms = elapsed_ms_now();
             run_gap_ms(gap_for(true));
@@ -289,6 +298,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
         score_health_pass(zn, zs, zss);
         closed++;
         score_publish_live(ix);
+        softdown_check_score(); /* before the sweep candidate: a trip shortens the interval */
 
         /* ── Sweep candidate after every scoring pass   ────────
          * So the pool is not chosen on a single operating point held for the
@@ -302,8 +312,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
         /*: every closed scoring pass is a candidate; calibrate_all()
          * sweeps only once the dynamic interval has run out. */
         if (pass + 1 < passes) {
-            if (calibrate_all(euro_pool ? "scoring pass, euro numbers" : "scoring pass"))
-                g_run.cal_did_sweep = true;
+            sweep(euro_pool ? "scoring pass, euro numbers" : "scoring pass");
             if (g_ctl.abort_requested) goto snap;
             g_ctl.phase = PHASE_SCORING;
         }
@@ -370,8 +379,8 @@ static int gather_and_combine(double z_master, bool master_ok,
  *
  * What deliberately stays OUT: the focus panel (only the caller knows whether a
  * number or a draw belongs on screen) and everything archival — results[],
- * blocks, the pairwise matrix. A scoring run is not an item and must
- * never reach the pass statistics.
+ * blocks. A scoring run is not an item and must never reach the pass
+ * statistics. The session diagnostics (diag_add_window()) take every window.
  *
  * Returns k, and k == 0 means VOID: no usable combine, the caller must not
  * publish it as a result. */
@@ -384,43 +393,6 @@ static bool           s_master_win;
 static void master_winlog(uint32_t tag)
 {
     if (s_master_win) camera_winlog_push(tag, s_master_mau, &s_master_cs);
-}
-
-/* ── The cameras against the reference of R ─────────────────────────────
- * R takes a node's value as N(0,1) under chance. Session moments per node and
- * channel, scoring and pass alike; a node off that reference (REF_*, sensor.h)
- * would rank windows by its camera, so it is named in the Log, once per
- * channel, and flagged in /status. Excludes nothing. */
-static struct { double s, ss; uint32_t n; } s_ref[MAX_NODES][AGREE_COLS];
-static uint8_t s_ref_logged[MAX_NODES];
-
-static void ref_check(const WindowMeas *w)
-{
-    static const char *const NAME[AGREE_COLS] = { "Z", "Mau", "Ser", "Disp", "Byt" };
-    for (int i = 0; i < MAX_NODES && i < g_net.node_count; i++) {
-        NodeStatus *N = &g_net.nodes[i];
-        if (!w->have[i]) continue;
-        N->ref_n++;
-        for (int c = 0; c < AGREE_COLS; c++) {
-            double v = (double)w->u[c][i];
-            if (!isfinite(v)) continue;
-            s_ref[i][c].s += v; s_ref[i][c].ss += v * v;
-            double n = (double)++s_ref[i][c].n, m = s_ref[i][c].s / n;
-            double sd = sample_sigma((int)n, s_ref[i][c].s, s_ref[i][c].ss);
-            N->ref_mean[c] = (float)m;
-            N->ref_sd[c]   = (float)sd;
-            if (n < REF_MIN_N) continue;
-            const uint8_t bit = (uint8_t)(1u << c);
-            bool bad = fabs(m) > fmax(REF_MEAN_MAX, REF_SE * sd / sqrt(n)) ||
-                       fabs(sd - 1.0) > fmax(REF_SD_MAX, REF_SE / sqrt(2.0 * n));
-            if (bad) N->ref_bad |= bit; else N->ref_bad &= (uint8_t)~bit;
-            if (bad && !(s_ref_logged[i] & bit)) {
-                s_ref_logged[i] |= bit;
-                evlog("%s: %s off the reference of R - mean %+.2f sigma %.2f over %d windows",
-                      i == 0 ? "master" : N->ip, NAME[c], m, sd, (int)n);
-            }
-        }
-    }
 }
 
 static int measure_window(WindowMeas *w, bool scoring)
@@ -483,7 +455,7 @@ static int measure_window(WindowMeas *w, bool scoring)
         w->u[3][i] = h ? disp_u(w->wsig[i], mn > 1 ? (float)mn : nominal) : NAN;
         w->u[4][i] = h ? byt : NAN;
     }
-    ref_check(w);
+    diag_add_window(w, nseg, segments_for(g_cfg.runs_cap == 0));
     return w->k;
 }
 
@@ -503,52 +475,13 @@ static void score_one_run(RunResult *r, WindowMeas *w)
 {
     measure_window(w, true);
     row_fill(r, w);
-    /* The node table's Z column is the session mean of every raw per-run z,
-     * scoring included. Only that display mean: the pairwise matrix and the
-     * block accumulators stay pass-only (a scoring run is not an item). */
-    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
-        if (!w->have[i]) continue;
-        NodeStatus *N = &g_net.nodes[i];
-        N->z_n++;
-        N->z_mean += (w->znode[i] - N->z_mean) / (double)N->z_n;
-    }
+    softdown_add_score(w);
     /* This node's own window log, tag 0 = a scoring run: it has no item
      * to be filed under, and leaving scoring out would put an unexplained gap
      * of ~60 windows at every round boundary in the one time series that is
      * supposed to make gaps impossible to misread. The slaves log their
      * scoring windows too, tagged with the 'M' sequence. */
     master_winlog(0);
-}
-
-/* Effective variance of the Stouffer combine under the measured per-node σ
- * and pairwise r: Var(Σz_i/√k) = (Σσ_i² + 2 Σ_{i<j} r_ij σ_i σ_j) / k.
- * Equals 1 when every node is unit-variance and independent. */
-static double compute_v_eff(void)
-{
-    int n = g_net.node_count;
-    if (n < 1) return 1.0;
-    /* Active (ok and not soft-down) nodes only. */
-    int idx[MAX_NODES], k = 0;
-    double sig[MAX_NODES];
-    for (int i = 0; i < n && i < MAX_NODES; i++) {
-        if (!g_net.nodes[i].ok || g_net.nodes[i].soft_down) continue;
-        idx[k] = i;
-        sig[k] = g_net.nodes[i].sigma > 0.0 ? g_net.nodes[i].sigma : 1.0;
-        k++;
-    }
-    if (k < 1) return 1.0;
-    if (k == 1) return sig[0] * sig[0];
-    double num = 0.0;
-    for (int a = 0; a < k; a++) {
-        num += sig[a] * sig[a];
-        for (int b = a + 1; b < k; b++) {
-            int i = idx[a], j = idx[b];
-            double r = (i < j) ? g_blocks.pair_r[i][j] : g_blocks.pair_r[j][i];
-            num += 2.0 * r * sig[a] * sig[b];
-        }
-    }
-    double v = num / (double)k;
-    return (v > 1e-12) ? v : 1.0;
 }
 
 /* ── The session ends by itself ───────────────────────────────────────────
@@ -586,200 +519,16 @@ static void compact_rows(void)
     if (pass_compact()) session_end_limit("full table of measurements is full");
 }
 
-/* Independence diagnostics over every pair of nodes — free bookkeeping that
- * verifies the √n combine assumption. Ten nodes are 45 pairs, i.e. 45 ways for
- * the assumption to be false, and ONE correlated pair invalidates the combine.
- * So the worst pair is what gets published; an average would let one bad pair
- * hide behind 44 good ones.
- *
- * Moments are centered PER LOOP before merging into the session totals: pooling
- * raw values across loops would let each loop's random offset
- * (SE = 1/√n per node) masquerade as correlation.
- *
- * A pair only accumulates on runs where BOTH nodes contributed, so a node that
- * was dropped part-way through does not silently shift the other's mean. */
-typedef struct {
-    double sx, sy, sxx, syy, sxy;   // this loop
-    int    n;
-    double cxx, cyy, cxy;           // session, per-loop centered
-    int    cn, cloops;
-} PairAcc;
-
-static PairAcc s_pair[MAX_NODES][MAX_NODES];   // upper triangle, i < j
-static NodeAcc s_nacc[MAX_NODES];
-static void pairs_reset(void)
-{
-    memset(s_pair, 0, sizeof(s_pair));
-    memset(s_nacc, 0, sizeof(s_nacc));
-}
-
-/* Merge one run's per-node values in. `z[]` holds each node's own z and `have[]`
- * says which of them are real this run. */
-static void pairs_add_run(const double *z, const bool *have)
-{
-    for (int i = 0; i < g_net.node_count; i++) {
-        if (!have[i]) continue;
-        s_nacc[i].s  += z[i];
-        s_nacc[i].ss += z[i] * z[i];
-        s_nacc[i].n++;
-        /* Live session mean for the node table (Z / p columns). Online update
-         * so /status always has a number during a long block, not only after
-         * pairs_commit_block closes it. */
-        {
-            NodeStatus *N = &g_net.nodes[i];
-            N->z_n++;
-            N->z_mean += (z[i] - N->z_mean) / (double)N->z_n;
-        }
-        for (int j = i + 1; j < g_net.node_count; j++) {
-            if (!have[j]) continue;
-            PairAcc *p = &s_pair[i][j];
-            p->sx  += z[i];       p->sy  += z[j];
-            p->sxx += z[i] * z[i]; p->syy += z[j] * z[j];
-            p->sxy += z[i] * z[j];
-            p->n++;
-        }
-    }
-}
-
-static void pairs_commit_block(void)
-{
-    for (int i = 0; i < MAX_NODES; i++) {
-        NodeAcc *a = &s_nacc[i];
-        if (a->n >= 2) {
-            double n = (double)a->n, m = a->s / n;
-            a->css += a->ss - n * m * m;
-            a->cn  += a->n;
-            a->cloops++;
-        }
-        a->s = a->ss = 0.0; a->n = 0;
-
-        for (int j = i + 1; j < MAX_NODES; j++) {
-            PairAcc *p = &s_pair[i][j];
-            if (p->n >= 2) {
-                double n = (double)p->n, mx = p->sx / n, my = p->sy / n;
-                p->cxx += p->sxx - n * mx * mx;
-                p->cyy += p->syy - n * my * my;
-                p->cxy += p->sxy - n * mx * my;
-                p->cn  += p->n;
-                p->cloops++;
-            }
-            p->sx = p->sy = p->sxx = p->syy = p->sxy = 0.0; p->n = 0;
-        }
-    }
-}
-
-static void publish_pair_stats(void)
-{
-    for (int i = 0; i < g_net.node_count; i++) {
-        const NodeAcc *a = &s_nacc[i];
-        int df = a->cn - a->cloops;          // one mean estimated per loop
-        double v = (df >= 1) ? a->css / df : 0.0;
-        g_net.nodes[i].sigma = v > 0.0 ? sqrt(v) : 0.0;
-    }
-
-    memset(g_blocks.pair_r, 0, sizeof(g_blocks.pair_r));
-    double best = 0.0;
-    int    bi = 0, bj = 0, bn = 0, count = 0;
-    for (int i = 0; i < g_net.node_count; i++)
-        for (int j = i + 1; j < g_net.node_count; j++) {
-            const PairAcc *p = &s_pair[i][j];
-            if (p->cn - p->cloops < 1 || p->cxx <= 0.0 || p->cyy <= 0.0) continue;
-            count++;
-            double r = p->cxy / sqrt(p->cxx * p->cyy);
-            g_blocks.pair_r[i][j] = r;
-            // |r| decides, but the signed value is what gets published — the
-            // sign says whether nodes move together or against each other, and
-            // that is the first clue to a mechanism if one ever shows up.
-            if (fabs(r) >= fabs(best)) { best = r; bi = i; bj = j; bn = p->cn; }
-        }
-    g_blocks.pair_r_max = best;
-    g_blocks.pair_r_i   = bi;
-    g_blocks.pair_r_j   = bj;
-    g_blocks.pair_n     = bn;
-    g_blocks.pair_count = count;
-    g_blocks.v_eff      = compute_v_eff();
-}
-
-/* ── Cross-block drift instrumentation ─────────────────────────────────
- * v3 publishes RAW z, so an offset drifting across the ~10 h pass lands
- * directly in the numbers — random measurement order stops it attaching to
- * particular combinations, but it still widens the extremes. This regression
- * is therefore the first diagnostic to read on a v3 session, not a footnote:
- * the master's raw per-run offset per BLOCK against the block index, slope +
- * t published. Running sums, so it stays exact past LOOP_HIST stored blocks. */
-static struct { double n, sx, sxx, sy, sxy, syy; } s_drift;
-
-/* Blocks needed before the slope is published at all.
- *
- * The regression has n−2 degrees of freedom, so at three points t has ONE —
- * where the 5 % critical value is 12.7, not 2. A flag that fires on noise is
- * worse than no flag. At the 15-min default a full Eurojackpot pass closes
- * ~38 blocks, so this floor clears in ~1.5 h. */
-#define DRIFT_MIN_LOOPS 6
-
-static void drift_add(double x, double y)
-{
-    s_drift.n++;
-    s_drift.sx += x; s_drift.sxx += x * x;
-    s_drift.sy += y; s_drift.sxy += x * y; s_drift.syy += y * y;
-    if (s_drift.n < DRIFT_MIN_LOOPS) return;
-    double n   = s_drift.n;
-    double sxx = s_drift.sxx - s_drift.sx * s_drift.sx / n;
-    double sxy = s_drift.sxy - s_drift.sx * s_drift.sy / n;
-    double syy = s_drift.syy - s_drift.sy * s_drift.sy / n;
-    if (sxx <= 0.0) return;
-    double b     = sxy / sxx;
-    double resid = syy - b * sxy;              // Σ of squared residuals
-    if (resid < 0.0) resid = 0.0;
-    double var_b = resid / (n - 2.0) / sxx;    // SE(slope)²
-    g_blocks.drift_slope = b;
-    g_blocks.drift_t     = (var_b > 0.0) ? b / sqrt(var_b) : 0.0;
-}
-
-/* The floor of the soft-down: at least floor_n nodes stay active (ok, not soft,
- * not tripping). Takes the least-bad tripping node(s) back out of want[].
- * ⚠ Only a node that is still ACTIVE can be spared: un-wanting one that is
- * already soft leaves it soft, and with no active node left the combine falls
- * back to ALL of them (gather_and_combine()), the loud ones included. */
-static void soft_floor_keep(bool *want, const double *score, const bool *ok,
-                            const bool *soft, int n, int floor_n)
-{
-    int active = 0;
-    for (int i = 0; i < n; i++)
-        if (ok[i] && !soft[i] && !want[i]) active++;
-    while (active < floor_n) {
-        int best = -1;
-        for (int i = 0; i < n; i++) {
-            if (!want[i] || !ok[i] || soft[i]) continue;
-            if (best < 0 || score[i] < score[best]) best = i;
-        }
-        if (best < 0) return;
-        want[best] = false;
-        active++;
-    }
-}
-
-/* Append one closed block to the health table. Must run BEFORE
- * pairs_commit_block(), which clears the per-block sums this reads. */
+/* Append one closed block to the health table and judge it for soft-down. */
 static void record_loop(double loop_mean, int loop_idx)
 {
-    // Per-node mean and σ for this block, straight from the raw sums.
+    // Per-node mean and σ of this block's pass items.
     double mean_n[MAX_NODES] = {0}, sig_n[MAX_NODES] = {0};
-    for (int i = 0; i < g_net.node_count; i++) {
-        const NodeAcc *a = &s_nacc[i];
-        if (a->n < 2) continue;
-        double n = (double)a->n;
-        mean_n[i] = a->s / n;
-        double v = (a->ss - n * mean_n[i] * mean_n[i]) / (n - 1.0);
-        sig_n[i] = v > 0.0 ? sqrt(v) : 0.0;
-    }
-    // Solo master: no per-node accumulation happened, so fall back to the
-    // combined mean, which is the master's own mean in that case.
-    if (s_nacc[0].n < 2) mean_n[0] = loop_mean;
+    softdown_block_stats(mean_n, sig_n);
 
-    /* The row this block will occupy, or NULL past LOOP_HIST. The soft-down
-     * section at the end of this function stamps its verdict onto it; past the
-     * cap there is no row and the verdict is printed only. */
+    /* The row this block will occupy, or NULL past LOOP_HIST (then the verdict
+     * is printed only). Counted into loop_hist_n once it is complete, at the end
+     * of this function: /loops reads it from the HTTP task. */
     LoopStat *row = NULL;
 
     camera_stats_t cs;
@@ -791,7 +540,7 @@ static void record_loop(double loop_mean, int loop_idx)
     focus_timing_take(&win_ms, &gap_ms);
 
     if (g_blocks.loop_hist && g_blocks.loop_hist_n < LOOP_HIST) {
-        LoopStat *L = &g_blocks.loop_hist[g_blocks.loop_hist_n++];
+        LoopStat *L = &g_blocks.loop_hist[g_blocks.loop_hist_n];
         row = L;                      /* completed once the soft-down verdict is in */
         memset(L, 0, sizeof(*L));
         L->mean  = (float)loop_mean;
@@ -839,200 +588,26 @@ static void record_loop(double loop_mean, int loop_idx)
         if (!(g_blocks.sigma_lo > 0.0) || s < g_blocks.sigma_lo) g_blocks.sigma_lo = s;
         if (s > g_blocks.sigma_hi) g_blocks.sigma_hi = s;
     }
-    // The master's RAW per-run offset this block. v3 subtracts nothing from
-    // the master's z (znode[0] IS zraw), so mean_n[0] already carries the
-    // whole offset. This IS the drift reference.
-    double raw_off = mean_n[0];
-    if (g_blocks.loops_done == 0) g_blocks.off_first = raw_off;
-    g_blocks.off_last = raw_off;
     g_blocks.loops_done++;
 
-    drift_add((double)loop_idx, raw_off);
+    const SoftVerdict v = softdown_close_block(loop_idx);
 
-    /* Soft downweight — sticky, min-k protected, trigger-block quarantine.
-     *
-     * Trip: σ > NODE_SOFT_TRIP_K × the peer median. σ ONLY — |mean| over NODE_MEAN_REPORT is
-     * flagged into the block row and printed, and excludes nothing. See
-     * NODE_MEAN_REPORT in sensor.h.
-     * Clear: NODE_SOFT_CLEAR_BLOCKS consecutive clean blocks, where "clean" is
-     * measured against the PEERS in that same block.
-     * Floor: never soft-exclude so many that fewer than NODE_SOFT_MIN_COMBINE
-     * ok nodes remain eligible; keep the least-bad among candidates.
-     * Quarantine: the block that *triggered* a new soft-down is excluded from
-     * pass mean/σ/Top-Bottom (results[] still holds every row). Never reboots. */
-    bool   want[MAX_NODES] = {false};
-    double score[MAX_NODES] = {0};   /* higher = worse; for triage when floor binds */
-    bool   have_stats[MAX_NODES] = {false};
-    double mean_i[MAX_NODES] = {0}, sig_i[MAX_NODES] = {0};
-    double trip_bar = 0.0;
-    bool   any_trip = false;
-    node_mask_t mean_mask = 0, trip_mask = 0, soft_mask = 0;
-
-    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
-        const NodeAcc *a = &s_nacc[i];
-        if (a->n < NODE_SOFT_MIN_N) continue;
-        double n = (double)a->n, m_i = a->s / n;
-        double v = (a->ss - n * m_i * m_i) / (n - 1.0);
-        double sig = v > 0.0 ? sqrt(v) : 0.0;
-        mean_i[i] = m_i;
-        sig_i[i]  = sig;
-        have_stats[i] = true;
-        if (fabs(m_i) > NODE_MEAN_REPORT) {
-            mean_mask |= (node_mask_t)(1u << i);
-            printf("node %d: block |mean| %.3f over the %.2f report bar "
-                   "(σ %.3f, not an exclusion)\n",
-                   i, m_i, NODE_MEAN_REPORT, sig);
-        }
-    }
-
-    /* Trip against THIS block's own median σ. LSB σ is not ~1, so
-     * an absolute 1,25 bar would fire every block. Two or more arms needed
-     * or there is no peer to be loud against. */
-    {
-        double all_sig[MAX_NODES];
-        int nall = 0;
-        for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
-            if (have_stats[i]) all_sig[nall++] = sig_i[i];
-        if (nall >= 2) {
-            for (int a = 1; a < nall; a++) {
-                double vs = all_sig[a];
-                int b = a - 1;
-                while (b >= 0 && all_sig[b] > vs) { all_sig[b + 1] = all_sig[b]; b--; }
-                all_sig[b + 1] = vs;
-            }
-            double med = (nall & 1) ? all_sig[nall / 2]
-                                    : 0.5 * (all_sig[nall / 2 - 1] + all_sig[nall / 2]);
-            trip_bar = NODE_SOFT_TRIP_K * med;
-            if (trip_bar > 0.0) {
-                for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
-                    if (!have_stats[i]) continue;
-                    if (sig_i[i] > trip_bar) {
-                        want[i]  = true;
-                        score[i] = sig_i[i] / trip_bar;
-                    }
-                }
-            }
-        }
-    }
-
-    {
-        bool ok[MAX_NODES] = {false}, soft[MAX_NODES] = {false};
-        int  nn = g_net.node_count < MAX_NODES ? g_net.node_count : MAX_NODES;
-        for (int i = 0; i < nn; i++) {
-            ok[i]   = g_net.nodes[i].ok;
-            soft[i] = g_net.nodes[i].soft_down != 0;
-        }
-        soft_floor_keep(want, score, ok, soft, nn, NODE_SOFT_MIN_COMBINE);
-    }
-
-    /* The clear bars for THIS block, taken from the peers measured in it. A node
-     * that is down is judged against the arms that are up, in the same window. */
-    double peer_sig[MAX_NODES];
-    int    npeer = 0;
-    for (int j = 0; j < g_net.node_count && j < MAX_NODES; j++) {
-        if (!g_net.nodes[j].ok || !have_stats[j]) continue;
-        if (want[j] || g_net.nodes[j].soft_down) continue;   /* suspect: no reference */
-        peer_sig[npeer++] = sig_i[j];
-    }
-    double clear_sig = NODE_SOFT_CLEAR_SIG;
-    if (npeer > 0) {
-        for (int a = 1; a < npeer; a++) {          /* insertion sort, n < MAX_NODES */
-            double vs = peer_sig[a];
-            int b = a - 1;
-            while (b >= 0 && peer_sig[b] > vs)  { peer_sig[b + 1]  = peer_sig[b];  b--; }
-            peer_sig[b + 1] = vs;
-        }
-        double med_sig  = (npeer & 1) ? peer_sig[npeer / 2]
-                                      : 0.5 * (peer_sig[npeer / 2 - 1] + peer_sig[npeer / 2]);
-        double cs = med_sig * NODE_SOFT_CLEAR_SIG_K;
-        if (cs > clear_sig)  clear_sig  = cs;      /* floor: never tighter than before */
-        /* ...and never as loose as the TRIP bar, or a block that trips the node
-         * could also be counted as a clean one. */
-        if (trip_bar > 0.0 && clear_sig > trip_bar * NODE_SOFT_CLEAR_MARGIN)
-            clear_sig  = trip_bar * NODE_SOFT_CLEAR_MARGIN;
-    }
-    /* Printed every block because the bar MOVES: without it in the log a
-     * clean / not-clean call cannot be checked after the fact. It also travels
-     * in the block's /loops row now, so the check survives the console. */
-    printf("soft-down clear bar this block: sigma<=%.3f (from %d peer(s))\n",
-           clear_sig, npeer);
-
-    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
-        if (!have_stats[i] && !g_net.nodes[i].soft_down) continue;
-
-        if (want[i]) {
-            /* Quarantine on every trip that could actually have contaminated
-             * this block — i.e. the node was IN the combine while it misbehaved.
-             * A soft-excluded node's excursion never entered the numbers, so
-             * there is nothing to quarantine; one that was still combining did
-             * contaminate them. s_blk_contrib is the mask of nodes that really
-             * entered this block's combines. */
-            bool contaminated = (s_blk_contrib & (1u << i)) != 0;
-            printf("node %d: soft-down %s (block mean=%.3f σ=%.3f)%s\n", i,
-                   g_net.nodes[i].soft_down ? "still tripped" : "tripped (sticky)",
-                   mean_i[i], sig_i[i],
-                   contaminated ? " — block quarantined" : " — was already out, block kept");
-            if (contaminated) any_trip = true;
-            /* Before anything else touches results[]: this is the only moment
-             * the block's own rows still exist. */
-            trip_record(loop_idx, i, mean_i[i], sig_i[i]);
-            calibrate_shorten("soft-down");
-            trip_mask |= (node_mask_t)(1u << i);
-            evlog("Block %d: %s %s (sigma %.2f, bar %.2f)%s", loop_idx + 1,
-                  i == 0 ? "master" : g_net.nodes[i].ip,
-                  g_net.nodes[i].soft_down ? "still soft-down" : "SOFT-DOWN",
-                  sig_i[i], trip_bar,
-                  contaminated ? ", block quarantined" : "");
-            g_net.nodes[i].soft_down = 1;
-            s_soft_clean[i] = 0;
-        } else if (g_net.nodes[i].soft_down && have_stats[i]) {
-            /* σ only, matching the trip: a criterion that cannot put a node
-             * down must not be able to keep it down either. */
-            bool clean = (sig_i[i] > 0.0 && sig_i[i] <= clear_sig);
-            if (clean) {
-                if (s_soft_clean[i] < 255) s_soft_clean[i]++;
-                if (s_soft_clean[i] >= NODE_SOFT_CLEAR_BLOCKS) {
-                    printf("node %d: soft-down cleared after %d clean blocks "
-                           "(mean=%.3f σ=%.3f)\n",
-                           i, (int)s_soft_clean[i], mean_i[i], sig_i[i]);
-                    g_net.nodes[i].soft_down = 0;
-                    s_soft_clean[i] = 0;
-                    evlog("Block %d: %s back in the combine after %d clean blocks",
-                          loop_idx + 1, i == 0 ? "master" : g_net.nodes[i].ip,
-                          NODE_SOFT_CLEAR_BLOCKS);
-                } else {
-                    printf("node %d: soft-down clean %d/%d (mean=%.3f σ=%.3f)\n",
-                           i, (int)s_soft_clean[i], NODE_SOFT_CLEAR_BLOCKS,
-                           mean_i[i], sig_i[i]);
-                }
-            } else {
-                printf("node %d: soft-down streak broken at %d/%d "
-                       "(mean=%.3f sigma=%.3f)\n",
-                       i, (int)s_soft_clean[i], NODE_SOFT_CLEAR_BLOCKS,
-                       mean_i[i], sig_i[i]);
-                s_soft_clean[i] = 0;   /* streak broken */
-            }
-        }
-    }
-
-    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
-        if (g_net.nodes[i].soft_down) soft_mask |= (node_mask_t)(1u << i);
-
-    if (any_trip) {
+    if (v.quarantine) {
         quarantine_block(loop_idx);
         recompute_pass_ranks();
     }
 
-    /* Stamp the verdict onto the row this block already wrote. The LoopStat is
+    /* Stamp the verdict onto the row this block already wrote, then publish it. The LoopStat is
      * filled at the top of record_loop() because it needs the accumulators
      * before they are merged, but the exclusion decision is only reached here —
      * so the row is completed rather than written twice. */
     if (row) {
-        row->soft_mask   = soft_mask;
-        row->trip_mask   = trip_mask;
-        row->mean_mask   = mean_mask;
-        row->quarantined = any_trip ? 1 : 0;
-        row->clear_sig   = (float)clear_sig;
+        row->soft_mask   = v.soft_mask;
+        row->trip_mask   = v.trip_mask;
+        row->mean_mask   = v.mean_mask;
+        row->quarantined = v.quarantine ? 1 : 0;
+        row->clear_sig   = v.clear_sig;
+        g_blocks.loop_hist_n++;
     }
 }
 
@@ -1047,24 +622,21 @@ static void publish_valid(void)
 }
 /* ── Block close (v3) ──────────────────────────────────────────────────
  * A block is one round. Closing one freezes the per-block σ, appends the /loops
- * row, feeds the drift regression and merges the pairwise moments. Trigger
- * is the round boundary, not a wall clock. */
+ * row and checks for soft-down. Trigger is the round boundary, not a wall
+ * clock. */
 static void close_block(int block_idx)
 {
     double m = 0.0, s = 0.0;
+    if (s_blk_n >= 1) m = s_blk_sum / s_blk_n;
     if (s_blk_n >= 4) {
-        m = s_blk_sum / s_blk_n;
         double v = (s_blk_sumsq - s_blk_n * m * m) / (s_blk_n - 1);
         s = v > 0.0 ? sqrt(v) : 0.0;
     }
     g_blocks.loop_sigma = s;             // "last closed block" in /status
     record_loop(m, block_idx);           // before the clear of the sums
     recompute_pass_ranks();
-    pairs_commit_block();
-    publish_pair_stats();
     s_blk_sum = s_blk_sumsq = 0.0;
     s_blk_n   = 0;
-    s_blk_contrib = 0;
 }
 
 /* What one session fixes at its start, and where it stands. */
@@ -1074,6 +646,7 @@ typedef struct {
     int     pool_nm, pool_ne;                 /* pool sizes, main and bonus */
     uint8_t pool_main[POOL_SLOTS];            /* fixed mode may hold every number */
     uint8_t pool_euro[POOL_EURO_12];
+    float   pool_main_z[POOL_SLOTS], pool_euro_z[POOL_EURO_12];   /* their ΣR */
     int     round;                            /* 1.. */
     int     block;                            /* index of the open block of the pass */
     bool    space_full;                       /* results[] has no room for another round */
@@ -1100,6 +673,8 @@ static void session_reset(void)
     archive_session_begin();
     scorelog_session_begin();
     nodes_session_begin();
+    diag_session_begin();
+    softdown_session_begin();
     s_limit_end = false;
     // unlimited / runs_cap / scoring_passes are session parameters from /start and are NOT reset
     // here — they tag the session.
@@ -1113,15 +688,9 @@ static void session_reset(void)
     /* abort_requested and paused: cleared by /start, not here (see there). */
     g_run.elapsed_ms      = 0;
 
-    g_blocks.v_eff           = 1.0;
-    memset(s_soft_clean, 0, sizeof(s_soft_clean));
     g_blocks.loop_sigma      = 0.0;
     g_blocks.loops_done      = 0;
     g_blocks.loop_hist_n     = 0;
-    g_blocks.drift_slope     = 0.0;
-    g_blocks.drift_t         = 0.0;
-    g_blocks.off_first       = 0.0;
-    g_blocks.off_last        = 0.0;
     g_blocks.sigma_lo        = 0.0;
     g_blocks.sigma_hi        = 0.0;
     g_run.cal_did_sweep   = false;
@@ -1129,21 +698,13 @@ static void session_reset(void)
     // rig may have been idle for hours, and the opening insertion is where the
     // operating point has to be established rather than assumed.
     calibrate_forget();
-    memset(&s_drift, 0, sizeof(s_drift));
-    s_blk_sum = s_blk_sumsq = 0.0;  s_blk_n = 0;  s_blk_contrib = 0;
-    memset(s_ref, 0, sizeof(s_ref));
-    memset(s_ref_logged, 0, sizeof(s_ref_logged));
+    s_blk_sum = s_blk_sumsq = 0.0;  s_blk_n = 0;
     pool_session_begin();
     focus_reset();
     // Block history in PSRAM, for the life of the app (allocated once), so a
     // finished session's table stays readable.
     if (!g_blocks.loop_hist)
         g_blocks.loop_hist = heap_caps_calloc(LOOP_HIST, sizeof(LoopStat), MALLOC_CAP_SPIRAM);
-    g_blocks.pair_r_max      = 0.0;
-    g_blocks.pair_n          = 0;
-    memset(g_blocks.pair_r, 0, sizeof(g_blocks.pair_r));
-    g_blocks.pair_count      = 0;
-    g_blocks.pair_r_i        = g_blocks.pair_r_j = 0;
     /* Open a new section in this node's own window log. The slaves do
      * the same off their latch transition, which the discovery below is about
      * to trigger — so all boundaries land within one command of each
@@ -1213,8 +774,6 @@ static void session_plan(Session *s)
 /* Start line of the Log, buffers, opening sweep. false = the session ends. */
 static bool session_open(const Session *s)
 {
-    // Pairwise independence check across all nodes (per-block centered)
-    pairs_reset();
     session_clock_start();
     evlog("Session started - %s, scoring %.1f s, run %.1f s, %d runs/round, sweep %s, fixed %d",
           s->euro ? "Eurojackpot" : "6 of 49", g_cfg.score_target_ms / 1000.0,
@@ -1227,7 +786,7 @@ static bool session_open(const Session *s)
     /* ── Opening insertion: the camera sweep ───────────────────────────
      * Before anything is displayed, so every node has its operating point
      * before the first bit that counts. */
-    g_run.cal_did_sweep = calibrate_all("session start");
+    sweep("session start");
     if (g_ctl.abort_requested) { slave_abort(); return false; }
     return true;
 }
@@ -1254,7 +813,7 @@ static bool round_begin(Session *s)
          * (its /loops row): the round has several candidate points and
          * most of them skip. */
         g_run.cal_did_sweep = false;
-        if (calibrate_all("round boundary")) g_run.cal_did_sweep = true;
+        sweep("round boundary");
         if (g_ctl.abort_requested) { slave_abort(); return false; }
     }
     return true;
@@ -1305,8 +864,8 @@ static bool round_score(Session *s)
     int  pass_base   = accumulate ? (round - 1) : 0;
     if (g_cfg.fake_pool && !scoring_only) {
         /* TEST ?fakepool=1: no scoring, a random pool — straight to the pass. */
-        fake_pick_pool(mx, s->pool_nm, s->pool_main, g_pool.pool_main_z);
-        if (euro) fake_pick_pool(12, s->pool_ne, s->pool_euro, g_pool.pool_euro_z);
+        fake_pick_pool(mx, s->pool_nm, s->pool_main, s->pool_main_z);
+        if (euro) fake_pick_pool(12, s->pool_ne, s->pool_euro, s->pool_euro_z);
         evlog("Pool FAKE (random, test)");
     } else {
         /* The snap's passes are the CLOSED ones: pass_base + this call's.
@@ -1323,8 +882,8 @@ static bool round_score(Session *s)
         /* The pick, once the scoring is over — main and bonus pool alike.
          * No pool without a pass. */
         if (!scoring_only) {
-            if (!score_pick_pool(0, s->pool_main, g_pool.pool_main_z, fix)) return false;
-            if (euro && !score_pick_pool(1, s->pool_euro, g_pool.pool_euro_z, 0)) return false;
+            if (!score_pick_pool(0, s->pool_main, s->pool_main_z, fix)) return false;
+            if (euro && !score_pick_pool(1, s->pool_euro, s->pool_euro_z, 0)) return false;
         }
     }
     return true;
@@ -1384,7 +943,7 @@ static void item_measure(const Session *s, int j, int main_combos)
      * combination id so /camlog lines up against results[] — which
      * compaction will have eaten by the next round boundary. */
     master_winlog((uint32_t)(i + 1));
-    pairs_add_run(w.znode, w.have);
+    softdown_add_item(&w);
 
     r->index     = i + 1;
     r->block     = (uint16_t)s->block;
@@ -1396,7 +955,6 @@ static void item_measure(const Session *s, int j, int main_combos)
     wsig_note(r, w.wsig, r->have_mask, 0, 0);
     if (k > 0) {
         s_blk_sum += w.z;  s_blk_sumsq += w.z * w.z;  s_blk_n++;
-        s_blk_contrib |= w.mask;
     }
 
     g_arch.runs_completed = slot + 1;  // AFTER the row is complete: readers
@@ -1434,7 +992,8 @@ static RoundEnd round_run(Session *s)
     /* Publish the pool that is actually about to be measured — EVERY path.
      * The UI shows it under the scoring bar for the whole run, and in
      * unlimited mode it is the one thing that changes from round to round. */
-    pool_publish(s->round, s->pool_main, s->pool_nm, s->pool_euro, s->pool_ne);
+    pool_publish(s->round, s->pool_main, s->pool_main_z, s->pool_nm,
+                 s->pool_euro, s->pool_euro_z, s->pool_ne);
 
     /* Everything derived from the pool sizes — the operator may have removed
      * numbers, and in unlimited mode the sizes are the cap's answer. At the
@@ -1475,7 +1034,7 @@ static RoundEnd round_run(Session *s)
      * Placed after the combination-space check so an aborting round does
      * not pay for a sweep, and before round_start_ms is stamped so the
      * sweep stays out of the measuring clock. */
-    if (calibrate_all("before the pass")) g_run.cal_did_sweep = true;
+    sweep("before the pass");
     if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
 
     /* Where this round lands in results[], and how much room is left. The
@@ -1570,12 +1129,8 @@ static RoundEnd round_run(Session *s)
 static void session_close_open_block(const Session *s)
 {
     /* Aborted. results[0..runs_completed) is already compact and already
-     * published item by item — nothing to recompute except merging the
-     * partial block's pairwise moments so the matrix stays complete. The
-     * partial block is deliberately NOT given a /loops row: every stored row
-     * describes a full between-insertions span. */
-    pairs_commit_block();
-    publish_pair_stats();
+     * published item by item. The partial block is deliberately NOT given a
+     * /loops row: every stored row describes a full block. */
     recompute_pass_ranks();   /* ranks from the valid prefix */
 }
 
@@ -1585,7 +1140,7 @@ static void session_close_open_block(const Session *s)
  * EXACTLY ONCE, in one Fisher–Yates random order → score again. No gate
  * between scoring and the pass  and no end condition but Abort. The ROUND
  * boundary is the only block boundary: the pass parks there, the block
- * closes — it is the unit the drift and pairwise diagnostics run on — and the
+ * closes — the unit of the /loops row and the pass's soft-down check — and the
  * camera sweep runs before the next round scores.
  *
  * results[] fills in MEASUREMENT order (results[j] = j-th item measured, its
@@ -1614,6 +1169,7 @@ void elotto_task(void *pvParam)
     RoundEnd end = session_open(s) ? ROUND_NEXT : ROUND_ABORTED;
     while (end == ROUND_NEXT) end = round_run(s);
     if (end == ROUND_ABORTED) session_close_open_block(s);
+    diag_close_span();
 
     /* Tell the nodes the session is over. slave_abort() is a broadcast
      * 'A'. Sending it here covers both exits; on the abort path it is the

@@ -70,8 +70,9 @@ stateDiagram-v2
 - **Scoring** measures every number `passes` times in random order. The numbers with the largest
   sums form the pool.
 - **The pass** measures every combination of the pool once, in random order.
-- **Closing the block** (one round is one block) updates drift and the pairwise matrix, and takes a node that is
-  too loud out of the combine (*soft-down*).
+- **Closing the block** (one round is one block) takes a node that is too loud out of the combine
+  (*soft-down*); the end of a scoring pass checks the same.
+- **Drift and the pairwise matrix** run on every window of the session, scoring and pass alike.
 - **Compaction** keeps the 1000 best rows in internal RAM and moves the rest to PSRAM.
 - Results live in RAM only. *Save* on the page downloads them as one ZIP; the next start or a reboot
   drops them.
@@ -86,6 +87,11 @@ flowchart TD
   sensor --> focus["focus.c<br/>display, pause, log"]
   archive --> pool["pool.c<br/>scoring sums, pool"]
   pool --> stats["stats.c<br/>pure statistics"]
+  sensor --> diag["diag.c<br/>independence, drift"]
+  sensor --> softdown["softdown.c<br/>loud cameras out"]
+  softdown --> archive
+  softdown --> nodes
+  diag --> stats
   sensor --> scorelog["scorelog.c<br/>scoring measurements"]
   sensor --> camera["elotto_camera"]
   sensor --> gcp["elotto_gcp"]
@@ -103,7 +109,7 @@ Calls go downwards only; this is a convention, and lower modules read the publis
 | `elotto_ota` | update over HTTP, boot slots, recovery |
 
 **State.** Each module publishes one global block and is the only one to write it: `g_cfg`, `g_run`,
-`g_blocks` (session), `g_arch` (rows), `g_pool`, `g_net` (nodes), `g_focus`, `g_eth`. Only `g_ctl`
+`g_blocks` (session), `g_diag` (diagnostics), `g_arch` (rows), `g_pool`, `g_net` (nodes), `g_focus`, `g_eth`. Only `g_ctl`
 (state, phase, abort, pause, fault) has several writers. The HTTP task reads them all.
 
 **Cores.** Bit extraction runs on one core, the session and the web server on the other. Both tasks
@@ -156,8 +162,8 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `GET /linearity` | brightness over exposure: rising values mean a light leak |
 | `POST /expose?exp=<lines>` | set the exposure until the next sweep |
 | `GET /otainfo` | version, checksum and slot of the firmware |
-| `POST /update` | write a new image to the other slot and reboot |
-| `POST /boot?slot=0\|1\|factory`, `POST /reboot` | choose the next slot; reboot |
+| `POST /update` | write a new image to the other slot and reboot; `?slot=next\|0\|1`, never factory |
+| `POST /boot?slot=0\|1\|factory`, `POST /reboot` | choose the next slot (`slot` required); reboot |
 
 `/camtest`, `/linearity`, `/expose`, `/update`, `/boot` and `/reboot` answer `409` for the whole session, on
 the slaves too. `/boot` and `/reboot` take `force=1` for a session that hangs.
@@ -172,7 +178,7 @@ An unknown key or a value out of range answers `400` and changes nothing.
 | `run` | 0.2 to 22 s | 5 | window per combination |
 | `srun` | 0.2 to 22 s | `run` | window per number |
 | `gap` or `gappct` | 0 to 10 s, 0 to 100 % | 40 % | pause between windows; not both |
-| `maxruns` | 0, 10 to 1000 | 100 | combinations per round; 0 = scoring only |
+| `maxruns` | 0, 1 to 1000 | 100 | combinations per round; 0 = scoring only |
 | `passes` | 1 to 255 | 20 | scoring passes; 0 = endless, only with `maxruns=0` |
 | `fix` | 0, 2 to 5 (6 of 49: 3 to 6) | 0 | best numbers that are in every combination |
 | `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` | 0 to 1 | 1 | weights of the channels, not all 0 |

@@ -77,7 +77,7 @@ static double sync_rstar(double c, const int *m, int nt)
  * less, the one of the slot with the fewest nodes. Exact for equal, disjoint,
  * full slots; the split of a pair over two slots leaves a small rest.
  * ⚠ The null assumes unit-variance slot z: the array check of the nodes
- * (ref_check(), sensor.c) does not see a slot scale off 1. */
+ * (ref_check(), diag.c) does not see a slot scale off 1. */
 double window_sync(float sl[][EL_SLOTS], node_mask_t mask)
 {
     double c = 0.0;

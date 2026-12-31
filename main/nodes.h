@@ -192,7 +192,8 @@ void nodes_session_begin(void);   /* clears the per-session counters */
 // missed the last session rejoins simply by answering this one.
 void nodes_discover(void);
 
-// Discovery, for the UI's probe button. Same thing under the name web.c uses.
+// Discovery outside a session: at boot and for the UI's probe button. Does
+// nothing while one runs.
 void slave_probe(void);
 
 // True once at least one slave is participating. sensor.c checks this before

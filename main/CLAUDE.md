@@ -96,10 +96,14 @@ of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRA
 ⛔ Never repeat a target in place, in any form.
 
 **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
-`PairAcc[i][j]` accumulates per-block-centred moments → full Pearson matrix + per-node σ in
-`/status` (flagged if |r|·√n > 3). `close_block()` → `record_loop()` stores per-block offsets/σ and
-camera health; `drift_add()` regresses the per-block mean on the block index → `drift_slope`,
-`drift_t`; |t| > 3 flags real drift.
+`close_block()` → `record_loop()` stores per-block offsets/σ and camera health.
+
+**Session diagnostics** (`diag.c`, `g_diag`; `diag_add_window()`, called by `measure_window()`): every window, scoring and pass alike, in
+spans of `DIAG_SPAN_N` 50 windows; a sweep or a change of the window length (`?srun=` ≠ `?run=`) ends a span early. `PairAcc[i][j]` accumulates per-span-centred
+moments → full Pearson matrix + per-node σ (its diagonal) + `v_eff` in `/status` (flagged if |r|·√n > 3).
+`drift_add()` regresses the master's span mean on the session time, scaled to the pass window's length and weighted by the span's bits →
+`drift_slope` (z per hour), `drift_t` from 6 `drift_spans` on; |t| > 3 flags real drift.
+⛔ Nothing decides on them. `v_eff` 0 = first span still open, the page shows –.
 
 ⛔ No observer gate. ⛔ No single-pass, no pool-confirmation gate — the machinery is deleted, not
 disabled. `?unlimited=0` and `POST /pool` answer **400**.
