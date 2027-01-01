@@ -263,7 +263,7 @@ static bool link_arm_timeout(int64_t deadline)
     int64_t left = deadline - esp_timer_get_time();
     if (left < 1000) return false;
     /* Cap each recvfrom() slice to 200 ms so /abort is observed promptly even
-     * during long ?run=22 or ?cal=120000 waits. */
+     * during long ?run=90 or ?cal=120000 waits. */
     if (left > 200000) left = 200000;
     struct timeval tv = { .tv_sec  = (time_t)(left / 1000000),
                           .tv_usec = (suseconds_t)(left % 1000000) };

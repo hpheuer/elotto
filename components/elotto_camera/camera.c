@@ -405,8 +405,8 @@ static uint64_t s_win_z_sum, s_win_z_sumsq;
  * millisecond of the others — the array's common zero, no clock sync needed.
  * dev = 2·ones − bits of the pair (variance = bits for fair bits).
  * Written by the capture task (entry first, count second); emptied with the
- * window sigma. 448 pairs cover the longest window at the fastest pair cycle. */
-#define WIN_PAIR_MAX 448
+ * window sigma. 2048 pairs cover a 90 s window with margin at ~56.7 ms/pair. */
+#define WIN_PAIR_MAX 2048
 typedef struct { uint32_t t_us; int32_t dev; uint32_t bits; } win_pair_t;
 static win_pair_t        s_wp[WIN_PAIR_MAX];
 static volatile uint32_t s_wp_n;

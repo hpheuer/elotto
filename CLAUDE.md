@@ -61,7 +61,7 @@ across rounds a combination can recur — identity is **(round, index)**.
 
 - **No loops, no Runs cap, no ranking modes.** `/start` is a **whitelist** (unknown key → **400**,
   out-of-range value → **400**, no fallback), and ⚠ a refused /start changes nothing. Every key, range
-  and default — `?run=`/`?srun=` 0,2–22 s, `?gap=`, `?maxruns=` 0 or 1..1000 (`?maxruns=0` =
+  and default — `?run=`/`?srun=` 0,2–90 s, `?gap=`, `?maxruns=` 0 or 1..1000 (`?maxruns=0` =
   scoring-only), `?passes=0` (continuous, only with `?maxruns=0`), `?cal=`: skill `start-params`.
   `NUM_RUNS` 2000 caps `results[]`; a round is sized to `?maxruns=` and never truncated.
 - **`results[]` is in MEASUREMENT order** (`.index` = combination id, `.block` stamped), so the
@@ -189,8 +189,8 @@ timestamps. Fields, ring and `rec` record: skill `camlog` — read it before int
 ## ⚠ A session LOCKS every node's sensor 
 `/expose`, `/linearity` and `/camtest` answer **409 for the whole session**, on slaves as well as
 the master. The slave has no session state of its own and derives one from the master's traffic:
-`M`/`K` latch it (and the end of a sweep re-stamps it), `A` releases it, 120 s of silence
-releases it — ⚠ `SESSION_IDLE_MS` must stay above the 60 s settle pause, which sends nothing.
+`M`/`K` latch it (and the end of a window or sweep re-stamps it), `A` releases it, 180 s of silence
+releases it — ⚠ `SESSION_IDLE_MS` must stay above the longest window (90 s + gap) and the 60 s settle pause, which send nothing.
 - ⚠ **OTA uses the same session predicate**: `/update`, `/boot` and `/reboot` (these two not with `?force=1`) answer 409 for the whole session on every
   node (slave: `slave_busy()`, master: `session_running()`). "Abort, then flash" works because `A`
   releases the slave latch.

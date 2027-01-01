@@ -22,14 +22,14 @@ description: Every /start key, its range and default, the 400 refusals, the meas
   truncated.
 
 ## Measuring time — one per phase
-`?run=<s>` is the pass (per item), `?srun=<s>` the number scoring (per number; omitted = `?run=`); each **0,2–22 s**, `run` default
+`?run=<s>` is the pass (per item), `?srun=<s>` the number scoring (per number; omitted = `?run=`); each **0,2–90 s**, `run` default
 5; out of range answers **400**, no fallback. Each phase triggers its own segment count
-(`run_segs` / `srun_segs` in `/status`). The 22 s ceiling is `RUN_S_MAX`; the wire allows `EL_SEG_MAX` 3000000 divided by the measured
-rate (`EL_SEG_MAX / (RUN_SEGS_REF/RUN_MS_REF)` ≈ 22,5 s), not a camera limit; the rate is measured to 14,7 s.
-`?gap=<s>` if present must be 0–10 s, else **400**, and applies to both phases. `?gappct=<p>` (whole
-percent 0–100, else **400**) sets each phase's gap to p % of its own window, capped at 10 s; both
+(`run_segs` / `srun_segs` in `/status`). The 90 s ceiling is `RUN_S_MAX`; the wire allows `EL_SEG_MAX` 15000000 divided by the measured
+rate (`EL_SEG_MAX / (RUN_SEGS_REF/RUN_MS_REF)` ≈ 96 s), not a camera limit; the rate is measured to 14,7 s.
+`?gap=<s>` if present must be 0–2 s, else **400**, and applies to both phases. `?gappct=<p>` (whole
+percent 0–100, else **400**) sets each phase's gap to p % of its own window, capped at 2 s; both
 keys at once answer **400**. Neither → `GAP_AUTO_PCT` 40 % of each phase's own window
-(`gap_s` / `sgap_s`), no floor. The live re-ranking (every `LIVE_RANK_MS` 5 s in a pass) runs inside the gap;
+(`gap_s` / `sgap_s`, capped at 2 s), no floor. The live re-ranking (every `LIVE_RANK_MS` 5 s in a pass) runs inside the gap;
 one longer than the gap lengthens it. A gap of 0 is legal — the flush on `M`, not the gap, separates items.
 The start form sends `?gappct=` (field **Gap (%)**, starts at `GAP_PCT_FORM_DEFAULT` 5).
 The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring window.

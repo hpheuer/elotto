@@ -21,8 +21,8 @@
  * before a session. A node on an older bound answers V: to every window above
  * it, and the array then measures without that node and raises no fault.
  */
-#define EL_SEG_MIN      100
-#define EL_SEG_MAX  3600000
+#define EL_SEG_MIN       100
+#define EL_SEG_MAX  15000000
 
 /* WINDOW CALIBRATION — the one segs↔ms rate of the array: RUN_SEGS_REF
  * segments took RUN_MS_REF ms of real reading (slowest node, master, 5×12 s

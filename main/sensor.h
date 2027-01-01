@@ -109,9 +109,9 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * cycle; measured focus_gap_ms is larger because it also includes slave collect.
  * Segment count is derived from run_s via the segs↔ms cal — wall time can stretch
  * if the camera rate collapses at long windows. That cal (elotto_link.h) is a 14,7 s
- * window; 14,7..22 s is unmeasured. The upper bound is the wire's EL_SEG_MAX
+ * window; 14,7..90 s is unmeasured. The upper bound is the wire's EL_SEG_MAX
  * (real seconds = EL_SEG_MAX / the measured segs-per-s), not the camera. */
-/* 0,2..22 s: 0,2 s is ~26641 segs / ~6,0 Mbit, about three frame pairs of an
+/* 0,2..90 s: 0,2 s is ~26641 segs / ~6,0 Mbit, about three frame pairs of an
  * IMX219 (1640×1232 = ~2,0 Mbit a pair).
  * Auto-gap is 40 % of the window with no floor above GAP_S_MIN 0, and an
  * explicit ?gap= may be 0: the item boundary is the flush on M, not the gap
@@ -130,9 +130,9 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define SYNC_MIN_MS            500
 
 #define RUN_S_MIN              0.2
-#define RUN_S_MAX               22
+#define RUN_S_MAX               90
 #define GAP_S_MIN                0
-#define GAP_S_MAX               10
+#define GAP_S_MAX                2
 /* ?gappct=: the gap of each phase as a whole percent of that phase's own
  * window, clamped to GAP_S_MAX. Neither ?gap= nor ?gappct= → GAP_AUTO_PCT.
  * The start form sends ?gappct= and starts at GAP_PCT_FORM_DEFAULT; that
@@ -145,7 +145,7 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 /* The wire caps the segment count at EL_SEG_MAX, and a receiver REFUSES an
  * out-of-range value (seg_from_cmd() in the slave: the run is void on that node).
  * The master must therefore never ASK for more than the wire allows. With
- * RUN_S_MAX at 22 s that holds (3437005 of EL_SEG_MAX 3600000), and the assertion below
+ * RUN_S_MAX at 90 s that holds (14060312 of EL_SEG_MAX 15000000), and the assertion below
  * makes the compiler re-check it after any future recalibration instead of
  * leaving it to whoever edits RUN_MS_REF next. */
 _Static_assert(((long long)RUN_S_MAX * 1000 * RUN_SEGS_REF) / RUN_MS_REF <= EL_SEG_MAX,
