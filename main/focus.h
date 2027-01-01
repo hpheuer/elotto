@@ -29,6 +29,7 @@ typedef struct {
     uint8_t  n, ne;             // numbers in nums[] / euro[]
     uint8_t  nums[6];
     uint8_t  euro[2];
+    int64_t  on_us;             // esp_timer_get_time() when active turned 1 (0 when dark)
 } FocusState;
 
 /* Written by focus.c. */

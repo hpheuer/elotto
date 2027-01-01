@@ -310,6 +310,11 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <div class='card' id='focusCard' style='display:none;text-align:center'>
 <div style='color:#f0c040;font-size:.88em;margin-bottom:8px;text-align:left'>Now:</div>
 <div id='focusBox'></div>
+<div id='focusProg' style='display:none;max-width:420px;margin:12px auto 0'>
+<div class='prog-wrap' style='height:14px'>
+<div id='pfFocus' style='background:linear-gradient(90deg,#2d7a2d,#90ee90);height:100%;border-radius:20px;width:0%;transition:width .4s'></div></div>
+<div id='focusLeft' style='color:#90ee90;font-size:.86em;margin-top:4px'></div>
+</div>
 <div id='focusInfo' style='color:#a0c0a0;font-size:.78em;margin-top:10px'></div>
 </div>
 <!-- The event log: what the array is doing and when -- sweeps, exposure
@@ -1096,10 +1101,36 @@ pausePendUntil=Date.now()+6000;
 fetch('/pause?on='+want,{method:'POST'});
 setPauseBtn(want);
 }
+var focusProgKey='';
+function focusProgHide(){
+focusProgKey='';
+var fp=document.getElementById('focusProg');if(fp)fp.style.display='none';
+var pf=document.getElementById('pfFocus');if(pf)pf.style.width='0%';
+}
+/* Per-window progress bar + remaining-seconds countdown for windows >= 5 s.
+   Updates once per whole second from /focus `el` (master elapsed ms) so a page
+   reload mid-window picks up immediately and short windows stay uncluttered. */
+function focusProgUpdate(f){
+var ms=f.ms||0;
+if(!f.on||f.p||ms<5000){focusProgHide();return;}
+var el=f.el||0,sec=Math.floor(el/1000),key=f.seq+':'+sec;
+if(key===focusProgKey)return;
+var est=(LD&&LD.focus_win_ms>=ms*0.5&&LD.focus_win_ms<=ms*2.0)?LD.focus_win_ms:ms;
+var fp=document.getElementById('focusProg'),pf=document.getElementById('pfFocus'),fl=document.getElementById('focusLeft');
+if(!fp||!pf||!fl)return;
+fp.style.display='block';
+if(focusProgKey.split(':')[0]!==String(f.seq)){
+pf.style.transition='none';pf.style.width='0%';void pf.offsetWidth;pf.style.transition='width .4s';}
+focusProgKey=key;
+var pct=Math.max(0,Math.min(100,Math.round(el*100/est)));
+pf.style.width=pct+'%';
+var left=Math.ceil((est-el)/1000);
+fl.textContent=left>0?(left+' s left'):'finishing\u2026';
+}
 /* Current-item polling at 10 Hz. `seq` is monotonic, so a jump of more than 1
    is a window the page missed — the card would then name the wrong numbers. */
 function startFocus(){
-lastSeq=-1;winSeen=0;winMissed=0;
+lastSeq=-1;winSeen=0;winMissed=0;focusProgHide();
 document.getElementById('focusCard').style.display='block';
 if(ftimer)clearInterval(ftimer);
 ftimer=setInterval(pollFocus,100);
@@ -1110,6 +1141,7 @@ ftimer=setInterval(pollFocus,100);
    is being measured RIGHT NOW. Nothing is being measured, so nothing is shown. */
 function stopFocus(){
 if(ftimer)clearInterval(ftimer);ftimer=null;
+focusProgHide();
 document.getElementById('focusBox').innerHTML='';
 document.getElementById('focusCard').style.display='none';
 }
@@ -1120,16 +1152,18 @@ focusBusy=true;
 fetch('/focus').then(function(r){return r.json();}).then(function(f){
 var box=document.getElementById('focusBox');
 if(f.p){
+focusProgHide();
 box.innerHTML="<span style='color:#f0c040;font-size:1.6em;font-weight:700'>\u23f8 PAUSED</span>";
 if(f.seq>lastSeq)lastSeq=f.seq;
 applyPaused(true);return;}
 applyPaused(false);
-if(!f.on){box.innerHTML=(preparing&&settleLeft>0)
+if(!f.on){focusProgHide();box.innerHTML=(preparing&&settleLeft>0)
 ?"<span style='color:#f0c040;font-size:1.15em'>Cameras settling after exposure change<br><span style='color:#8fae8f;font-size:.85em'>"+Math.ceil(settleLeft/1000)
 +" s \u2014 nothing is measured</span></span>"
 :preparing
 ?"<span style='color:#90ee90;font-size:1.15em'>Preparing the system<br><span style='color:#8fae8f;font-size:.85em'>please wait\u2026</span></span>"
 :'';return;}
+focusProgUpdate(f);
 if(f.seq<=lastSeq)return;
 if(lastSeq>=0&&f.seq>lastSeq+1)winMissed+=f.seq-lastSeq-1;
 lastSeq=f.seq;winSeen++;

@@ -243,8 +243,8 @@ Commands, replies and UDP loss handling: **[components/elotto_link/CLAUDE.md](co
 ## ⚠ Nodes
 Ten boards, all IMX219: master 192.168.178.100 and slave0…slave8. IP/MAC/COM table: skill `flash`.
 **Say master/slave0…slave8, never the IP ending.**
-**Two silicon revisions**: slave4 … slave8 are ESP32-P4 rev v3.2, every other node rev v1.3. Support for <3.0 and
-≥3.0 is mutually exclusive, so the rev v3.2 boards run their own updater and slave images (`build_rev3`).
+**Two silicon revisions**: master and slave5 … slave8 are ESP32-P4 rev v3.2, slave0 … slave4 are rev v1.3. Support for <3.0 and
+≥3.0 is mutually exclusive, so the master builds for rev v3.2 directly (`sdkconfig.defaults`) while rev v3.2 slaves run their own updater and slave images (`build_rev3`).
 Discovery stops at `MAX_SLAVES` (`MAX_NODES` − 1 = 9); a further answering slave is silently ignored.
 The master's UDP receive mailbox (`CONFIG_LWIP_UDP_RECVMBOX_SIZE`, `sdkconfig.defaults`) holds
 2 × `MAX_SLAVES` replies; a build-time assert in `nodes.c` fails when it does not. Raise both together.

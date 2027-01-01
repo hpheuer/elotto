@@ -514,7 +514,8 @@ static void discover_locked(void)
             inet_ntoa_r(from.sin_addr, g_net.nodes[idx].ip,
                         sizeof(g_net.nodes[idx].ip));
             g_net.nodes[idx].ok = true;
-            /* "OK,cam=IMX219|OV5647": which chip the node bound. */
+            /* "OK,cam=IMX219|OV5647[,t=<degC>]": which chip the node bound
+             * and its initial P4 die temperature. */
             const char *cm = strstr(payload, ",cam=");
             if (cm) {
                 char raw[sizeof(g_net.nodes[idx].cam_sensor)];
@@ -524,6 +525,12 @@ static void discover_locked(void)
                 raw[L] = '\0';
                 sanitize_text(g_net.nodes[idx].cam_sensor,
                               sizeof(g_net.nodes[idx].cam_sensor), raw);
+            }
+            const char *tp = strstr(payload, ",t=");
+            if (tp) {
+                float t;
+                if (sscanf(tp + 3, "%f", &t) == 1 && isfinite(t))
+                    g_net.nodes[idx].die_temp_c = t;
             }
             g_net.node_count++;
             g_net.node_ok++;
@@ -602,6 +609,11 @@ static void node_take_cal(int k)
     if (sscanf(resp + 3, "%lu,%lu,%f,%f,%c", &e, &g, &bias, &mb, &tag) < 4) return;
     const char *e0s = strstr(resp, ",e0=");
     if (e0s) s_cal_e0[k + 1] = (uint32_t)strtoul(e0s + 4, NULL, 10);
+    const char *tp = strstr(resp, ",t=");
+    if (tp) {
+        float t;
+        if (sscanf(tp + 3, "%f", &t) == 1 && isfinite(t)) N->die_temp_c = t;
+    }
     N->cam_exp      = (uint32_t)e;
     N->cam_gain     = (uint16_t)g;
     N->cam_bias     = isfinite(bias) ? bias : 0.0f;

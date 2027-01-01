@@ -11,12 +11,12 @@ session without asking, poll `fw_sha` after every OTA.
 ## Nodes
 | node | IP | MAC | COM | flash contents |
 |------|----|-----|-----|----------------|
-| master | 192.168.178.100 | 80:f1:b2:d2:e3:1d | COM4 | factory = updater, ota_0/ota_1 = elotto app · IMX219 |
+| master | 192.168.178.100 | 80:f1:b2:d6:58:80 | COM11 | factory = updater, ota_0/ota_1 = elotto app · IMX219 · **chip rev v3.2** |
 | slave0 | 192.168.178.103 (static lease) | 80:f1:b2:d2:e3:e5 | — | factory = updater, ota_0 = slave app · IMX219 |
 | slave1 | 192.168.178.145 (static lease) | e8:f6:0a:e0:ce:a8 | — | factory = updater, ota_0/ota_1 = slave app · IMX219 |
 | slave2 | 192.168.178.155 | e8:f6:0a:e0:c7:a1 | — | factory = updater, ota_0 = slave app · IMX219 |
 | slave3 | 192.168.178.83 (static lease) | e8:f6:0a:e0:d9:53 | COM10 | factory = updater, ota_0 = slave app · IMX219 |
-| slave4 | 192.168.178.172 (static lease) | 80:f1:b2:d6:58:80 | COM11 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
+| slave4 | 192.168.178.172 (static lease) | 80:f1:b2:d2:e3:1d | COM4 | factory = updater, ota_0/ota_1 = slave app · IMX219 |
 | slave5 | 192.168.178.166 (static lease) | 80:f1:b2:d6:58:81 | COM3 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
 | slave6 | 192.168.178.173 (static lease) | 80:f1:b2:d6:5a:1a | COM4 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
 | slave7 | 192.168.178.32 (static lease) | e8:f6:0a:e7:fe:13 | COM6 | factory = updater, ota_0 = slave app · IMX219 · **chip rev v3.2** |
@@ -33,7 +33,7 @@ Addresses are informational: the master finds slaves by UDP broadcast.
 
 ## Build for rev v3.x boards
 ```powershell
-# rev v3.x boards (slave4): overlay sdkconfig.defaults.rev3, own build dir and sdkconfig
+# rev v3.x slave boards (slave5..slave8): overlay sdkconfig.defaults.rev3, own build dir and sdkconfig
 $s='D:\E-Lotto\elotto_slave'; .\build.ps1 -C $s -B "$s\build_rev3" -D "SDKCONFIG=$s\sdkconfig.rev3" -D "SDKCONFIG_DEFAULTS=$s\sdkconfig.defaults;$s\sdkconfig.defaults.rev3" build
 # same pattern with -C ota_firmware for the rev3 updater
 ```
@@ -41,9 +41,9 @@ $s='D:\E-Lotto\elotto_slave'; .\build.ps1 -C $s -B "$s\build_rev3" -D "SDKCONFIG
 **Flash over Ethernet, not USB:**
 
 ```powershell
-curl http://192.168.178.100/update --data-binary @build/elotto.bin                        # master
-curl http://192.168.178.103/update --data-binary @../elotto_slave/build/elotto_slave.bin  # slave
-curl http://192.168.178.172/update --data-binary @../elotto_slave/build_rev3/elotto_slave.bin  # slave4 (rev v3)
+curl http://192.168.178.100/update --data-binary @build/elotto.bin                        # master (rev v3)
+curl http://192.168.178.103/update --data-binary @../elotto_slave/build/elotto_slave.bin  # slave0..slave4 (rev v1.3)
+curl http://192.168.178.166/update --data-binary @../elotto_slave/build_rev3/elotto_slave.bin  # slave5..slave8 (rev v3)
 ```
 
 ~750 KB in ~3 s. The node writes the *inactive* slot, reboots, and marks itself valid only once its

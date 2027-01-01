@@ -135,13 +135,14 @@ static int gap_for(bool scoring)
  * same object code the slaves run, so no node can compute z differently from
  * another. One LSB stream.
  *
- * NULL yield callback: the master aborts between runs, never inside one, so
- * there is nothing to poll mid-run. A false return means the run produced no
- * usable z and the caller must not score it — a short run is not a small run,
- * its z would be normalised by a √segments it never reached. */
-static bool gcp_zscore_ok(int nseg, double *out)
+ * Polls g_ctl.abort_requested mid-run so long windows (up to 90 s) abort within
+ * ~0.13 s instead of running to completion. GCP_ABORTED is distinguished from
+ * GCP_CAM_FAULT so an abort is never mistaken for a stalled camera. */
+static bool master_gcp_yield(void) { return !g_ctl.abort_requested; }
+
+static gcp_result_t gcp_zscore_run(int nseg, double *out)
 {
-    return gcp_zscore_raw(nseg, NULL, out) == GCP_OK;
+    return gcp_zscore_raw(nseg, master_gcp_yield, out);
 }
 
 static void score_one_run(RunResult *r, WindowMeas *w);
@@ -187,8 +188,9 @@ static bool onset_settle(void)
 {
     camera_ring_flush(1);
     int64_t limit = esp_timer_get_time() + ONSET_SETTLE_MS * 1000LL;
-    while (!camera_ring_flushed() && esp_timer_get_time() < limit)
+    while (!camera_ring_flushed() && !g_ctl.abort_requested && esp_timer_get_time() < limit)
         vTaskDelay(1);
+    if (g_ctl.abort_requested) return false;
     if (camera_ring_flushed()) return true;
     g_net.flush_timeouts++;
     printf("onset flush TIMED OUT after %d ms -- run voided (ring not dropped, "
@@ -263,6 +265,7 @@ static int score_run(int max_val, int pool_size, bool euro_pool,
             if (euro_pool) r.euro[0] = (uint8_t)k;
             else           r.nums[0] = (uint8_t)k;
             score_one_run(&r, &w);
+            if (g_ctl.abort_requested) goto snap;
             /* The jump board sees every window, scoring included: a camera
              * that moves during the hour of scoring is the same camera that
              * then measures the pass. Named by its place in the pass's order,
@@ -434,7 +437,6 @@ static void mau_check(WindowMeas *w)
 static int measure_window(WindowMeas *w, bool scoring)
 {
     int nseg = segments_for(scoring);
-    if (scoring) g_run.win_n_score++; else g_run.win_n_pass++;
     /* Least free stack so far (bytes on this port), sampled between windows:
      * the high-water mark keeps the peak of the sweep in between. */
     g_run.stack_free_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
@@ -443,9 +445,11 @@ static int measure_window(WindowMeas *w, bool scoring)
     const bool master_ok = g_net.nodes[0].ok;
     bool   fresh = master_ok ? onset_settle() : false;
     double zm = 0.0;
-    bool   zok = master_ok && fresh && gcp_zscore_ok(nseg, &zm);
+    gcp_result_t gres = GCP_ABORTED;
+    if (master_ok && fresh) gres = gcp_zscore_run(nseg, &zm);
+    bool   zok = (gres == GCP_OK);
     /* The master's own window statistics from the exact nseg * 224 bits just
-     * consumed by gcp_zscore_ok(). */
+     * consumed by gcp_zscore_run(). */
     double maum  = zok ? gcp_last_maurer() : NAN;
     double serm  = zok ? gcp_last_serial() : NAN;
     double bytm  = zok ? gcp_last_bytechi() : NAN;
@@ -467,12 +471,15 @@ static int measure_window(WindowMeas *w, bool scoring)
     if (zok) camera_win_slots(el_slot_us(nseg), sl[0], EL_SLOTS);
     if (master_ok) {
         focus_off();
-        if (fresh && !zok) node_camera_failed(0, "stalled mid-run");
-        else               node_flush_result(0, fresh);
+        if (fresh && gres == GCP_CAM_FAULT) node_camera_failed(0, "stalled mid-run");
+        else if (!g_ctl.abort_requested)    node_flush_result(0, fresh);
     }
+    if (g_ctl.abort_requested) goto aborted;
     if (nodes_have_slaves()) nodes_collect(LINK_MEAS_MS_FOR(nseg), true);
     if (!master_ok) focus_off();
+    if (g_ctl.abort_requested) goto aborted;
 
+    if (scoring) g_run.win_n_score++; else g_run.win_n_pass++;
     w->z = 0.0; w->mask = 0;
     w->k = gather_and_combine(zm, zok, w->znode, w->have, &w->z, &w->mask);
     /* have[] stays: what the nodes did measure is good for the diagnostics. */
@@ -508,6 +515,19 @@ static int measure_window(WindowMeas *w, bool scoring)
     if (g_ctl.abort_requested) { w->sync = NAN; s_master_win = false; }
     diag_add_window(w, nseg, segments_for(g_cfg.runs_cap == 0));
     return w->k;
+
+aborted:
+    slave_abort();
+    if (!master_ok) focus_off();
+    w->k = 0; w->mask = 0; w->z = 0.0;
+    memset(w->have, 0, sizeof(w->have));
+    for (int i = 0; i < MAX_NODES; i++) {
+        w->wsig[i] = NAN;
+        for (int c = 0; c < 5; c++) w->u[c][i] = NAN;
+    }
+    w->sync = NAN;
+    s_master_win = false;
+    return 0;
 }
 
 /* A window's values into its row, k = 0 = VOID: no z, no column, no R. */
@@ -525,6 +545,7 @@ static void row_fill(RunResult *r, const WindowMeas *w)
 static void score_one_run(RunResult *r, WindowMeas *w)
 {
     measure_window(w, true);
+    if (g_ctl.abort_requested) return;
     row_fill(r, w);
     softdown_add_score(w);
     archive_store_score(r, w, (uint16_t)g_run.scoring_pass);
@@ -993,6 +1014,10 @@ static void item_measure(const Session *s, int j, int main_combos)
     // through measure_window(), which is the point of it.
     WindowMeas w;
     int k = measure_window(&w, false);
+    if (g_ctl.abort_requested) {
+        g_run.elapsed_ms = elapsed_ms_now();
+        return;
+    }
 
     archive_store(slot, &w);
     /* The same window into this node's own ring, tagged with the
@@ -1165,6 +1190,7 @@ static RoundEnd round_run(Session *s)
         pause_gate();
         if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
         item_measure(s, j, main_combos);
+        if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
     }
     /* The round's final block. Always closed here, so a
      * round never shares a block with the one after it — the pool changed in

@@ -113,6 +113,7 @@ void focus_publish(FocusKind kind, const uint8_t *nums, int n,
     for (int i = 0; i < n  && i < 6; i++) F->nums[i] = nums[i];
     for (int i = 0; i < ne && i < 2; i++) F->euro[i] = euro[i];
     F->seq++;
+    F->on_us  = now;
     F->active = 1;
     taskEXIT_CRITICAL(&s_focus_mux);
 }
@@ -143,6 +144,7 @@ void focus_off(void)
     }
     taskENTER_CRITICAL(&s_focus_mux);
     g_focus.focus.active = 0;
+    g_focus.focus.on_us  = 0;
     taskEXIT_CRITICAL(&s_focus_mux);
 }
 

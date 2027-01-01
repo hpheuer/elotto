@@ -1047,11 +1047,19 @@ esp_err_t focus_handler(httpd_req_t *req)
     FocusState f;
     focus_copy(&f);
 
-    char buf[160];
+    int64_t el_ms = 0;
+    if (f.active && f.on_us > 0) {
+        el_ms = (esp_timer_get_time() - f.on_us) / 1000;
+        if (el_ms < 0) el_ms = 0;
+    }
+    int tgt_ms = (f.kind == FOCUS_NUMBER) ? g_cfg.score_target_ms : g_cfg.run_target_ms;
+
+    char buf[192];
     int  pos = 0;
     buf_append(buf, sizeof(buf), &pos,
-        "{\"seq\":%lu,\"on\":%d,\"p\":%d,\"k\":%d,\"n\":[",
-        (unsigned long)f.seq, f.active ? 1 : 0, g_ctl.paused ? 1 : 0, f.kind);
+        "{\"seq\":%lu,\"on\":%d,\"p\":%d,\"k\":%d,\"el\":%lld,\"ms\":%d,\"n\":[",
+        (unsigned long)f.seq, f.active ? 1 : 0, g_ctl.paused ? 1 : 0, f.kind,
+        (long long)el_ms, tgt_ms);
     for (int i = 0; i < f.n && i < 6; i++)
         buf_append(buf, sizeof(buf), &pos, "%s%d", i ? "," : "", f.nums[i]);
     buf_append(buf, sizeof(buf), &pos, "],\"e\":[");

@@ -34,7 +34,11 @@ static double z_from_counts(uint64_t ones, uint64_t words)
 /* Segments per ring read: 112 words, 448 B of the caller's stack (the
  * slave's link task has 6 KB). Read word by word, the reader's own overhead —
  * a mutex take/give and four fences per 32 bits — was the session's clock. */
-#define GCP_READ_SEGS 16
+#define GCP_READ_SEGS       16
+/* Maximum segments between on_yield() abort polls (~128 ms at 35 Mbit/s).
+ * Keeps long windows (up to 90 s) abortable promptly on both master and slaves
+ * without adding extra vTaskDelay(1) sleeps that could overflow the camera ring. */
+#define GCP_ABORT_POLL_SEGS 20000
 
 /* ── Maurer's universal statistical test (NIST SP 800-22 §2.9), L = 8 ──
  * Over the same bits z counts, in the order they were read: bytes of each
@@ -235,7 +239,9 @@ gcp_result_t gcp_zscore_raw(int nseg, bool (*on_yield)(void), double *out)
     uint64_t ones = 0;
     uint32_t mr_ones = 0, mr_words = 0, mr_n = 0;
     uint64_t mr_sum = 0, mr_sumsq = 0;
-    const int poll = nseg / 4 + 1;
+    const int poll  = nseg / 4 + 1;
+    const int apoll = poll < GCP_ABORT_POLL_SEGS ? poll : GCP_ABORT_POLL_SEGS;
+    int next_abort  = apoll;
     const int64_t t_read0 = esp_timer_get_time();
     uint32_t buf[GCP_READ_SEGS * 7];
 
@@ -248,8 +254,8 @@ gcp_result_t gcp_zscore_raw(int nseg, bool (*on_yield)(void), double *out)
     ser_begin();
 
     for (int seg = 0; seg < nseg; ) {
-        /* A block ends after every segment with seg % poll == 0, so the abort
-         * polls fall on the same segments as when the words came one at a
+        /* A block ends after every segment with seg % poll == 0, so the yield
+         * pauses fall on the same segments as when the words came one at a
          * time. */
         int end = seg + GCP_READ_SEGS;
         if (end > nseg) end = nseg;
@@ -280,6 +286,10 @@ gcp_result_t gcp_zscore_raw(int nseg, bool (*on_yield)(void), double *out)
         if (last % poll == 0) {
             vTaskDelay(1);
             if (on_yield && !on_yield()) return GCP_ABORTED;
+            next_abort = end + apoll;
+        } else if (on_yield && end >= next_abort) {
+            if (!on_yield()) return GCP_ABORTED;
+            next_abort = end + apoll;
         }
         seg = end;
     }
