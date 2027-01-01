@@ -194,9 +194,14 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
                    mean_i[i], sig_i[i],
                    contaminated ? " — block quarantined" : "");
             if (contaminated) out.quarantine = true;
-            /* Before anything else touches results[]: this is the only moment
-             * the block's own rows still exist. Scoring has no rows there. */
-            if (block_idx >= 0) trip_record(block_idx, i, mean_i[i], sig_i[i]);
+            /* Before anything else touches results[] or resets s_score_nsum[]:
+             * record the measurements that carried the spread. In scoring, only
+             * on the initial trip (matching evlog), so a persistently loud node
+             * cannot fill all TRIPX_SCORE_MAX slots. */
+            if (block_idx >= 0)
+                trip_record(block_idx, i, mean_i[i], sig_i[i]);
+            else if (!g_net.nodes[i].soft_down)
+                trip_record_score(i, acc[i].n, mean_i[i], sig_i[i]);
             calibrate_shorten("soft-down");
             out.trip_mask |= (node_mask_t)(1u << i);
             /* The scoring checks every pass and the event ring holds 48 lines:
@@ -278,6 +283,7 @@ void softdown_add_score(const WindowMeas *w)
 void softdown_drop_score(void)
 {
     memset(s_score_nsum, 0, sizeof(s_score_nsum));
+    archive_drop_score();
 }
 
 void softdown_block_stats(double *mean, double *sigma)

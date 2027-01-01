@@ -464,19 +464,23 @@ esp_err_t status_handler(httpd_req_t *req)
     }
     buf_append(buf, sizeof(buf), &pos, "],");
     buf_append(buf, sizeof(buf), &pos, "\"trips\":[");
-    for (int i = 0; i < g_arch.trip_n && i < TRIPX_MAX; i++) {
+    /* Snapshot under archive_lock() via trip_hist_copy(), matching wsig_board_copy(). */
+    static TripRec thist[TRIPX_MAX];   /* httpd serialises handlers */
+    int tn = trip_hist_copy(thist, TRIPX_MAX);
+    for (int i = 0; i < tn; i++) {
         status_spill(req, buf, sizeof(buf), &pos, &err);
-        const TripRec *t = &g_arch.trip_hist[i];
+        const TripRec *t = &thist[i];
         buf_append(buf, sizeof(buf), &pos,
-            "%s{\"block\":%d,\"node\":%d,\"sigma\":%.3f,\"mean\":%.3f,"
+            "%s{\"block\":%d,\"round\":%d,\"spass\":%d,\"euro\":%d,\"node\":%d,\"sigma\":%.3f,\"mean\":%.3f,"
             "\"t_ms\":%lld,\"items\":[",
-            i ? "," : "", (int)t->block, (int)t->node, fin0(t->sigma), fin0(t->mean),
+            i ? "," : "", (int)t->block, (int)t->round, (int)t->spass, (int)t->euro,
+            (int)t->node, fin0(t->sigma), fin0(t->mean),
             (long long)t->t_ms);
         for (int k = 0; k < t->n && k < TRIPX_TOP_N; k++) {
             const TripItem *e = &t->it[k];
             buf_append(buf, sizeof(buf), &pos,
-                "%s{\"round\":%d,\"index\":%d,\"z\":%.3f,\"dev\":%.2f,\"nums\":[",
-                k ? "," : "", (int)e->round, (int)e->index, fin0(e->z), fin0(e->dev));
+                "%s{\"round\":%d,\"index\":%d,\"spass\":%d,\"z\":%.3f,\"dev\":%.2f,\"nums\":[",
+                k ? "," : "", (int)e->round, (int)e->index, (int)e->spass, fin0(e->z), fin0(e->dev));
             bool g1 = true;
             for (int m = 0; m < 6; m++) {
                 if (!e->nums[m]) continue;

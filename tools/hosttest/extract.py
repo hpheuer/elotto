@@ -2,12 +2,16 @@
 that builds on the PC. A function that is renamed or removed there fails here."""
 import os, re
 MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'main')
-S='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.c','diag.c','softdown.c','stats.c','pool.c','archive.c','nodes.c')); H='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.h','diag.h','softdown.h'))
+S='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.c','diag.c','softdown.c','stats.c','pool.c','archive.c','nodes.c')); H='\n'.join(open(os.path.join(MAIN, f), encoding='utf-8').read() for f in ('sensor.h','diag.h','softdown.h','archive.h'))
 def fn(name):
     m=re.search(r'^(static )?[\w ]+[ \*]'+name+r'\([^;{]*\)\s*\{',S,re.M); e=S.index('\n}\n',m.start())+3 if '\n' in S[m.start():S.index('}',m.start())] else S.index('}\n',m.start())+2
     return S[m.start():e].replace('static ','EX ',1) if m.group(1) else 'EX '+S[m.start():e]
 a=H.index('typedef struct {\n    int16_t    index;'); b=H.index('_Static_assert(sizeof(RunResult)',a)
 rr=H[a:H.index('\n',b)+1]
+ta=H.index('typedef struct {\n    uint16_t round, index;'); tb=H.index('} TripRec;',ta)
+tr=H[ta:H.index('\n',tb)+1]
+sa=S.index('#define SCORE_TRIP_CAP'); sb=S.index('static int           s_score_n;',sa)
+sw_decl=S[sa:S.index('\n',sb)+1]
 out='''#include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -21,9 +25,9 @@ typedef uint16_t node_mask_t;
 #define MAX_NODES 10
 #define EL_SLOTS 10
 #define AGREE_COLS 5
-'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS|MAU_MAX|NODE_MISS_LIMIT) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+'''
+'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS|MAU_MAX|NODE_MISS_LIMIT) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+tr+sw_decl+'''
 static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; 
-static struct { int runs_completed, compacted; RunResult results[NUM_RUNS]; } g_arch;
+static struct { int runs_completed, compacted, trip_n; RunResult results[NUM_RUNS]; TripRec trip_hist[TRIPX_MAX]; } g_arch;
 #define printf(...) ((void)0)
 /* compaction: one chunk of full table, the heap and the lock of the PC */
 #define PASS_KEEP_EXTREME 1000
@@ -42,7 +46,8 @@ static RunResult full_row[FULL_CAP]; static int s_full_cap,s_full_n;
 /* soft-down: the nodes, and what a check calls besides */
 typedef struct { bool ok; uint8_t soft_down; uint32_t lost; char ip[16]; double sigma,z_mean; uint32_t z_n; } NodeStatusT;
 static struct { NodeStatusT nodes[MAX_NODES]; int node_count,node_ok; uint32_t net_lost,net_missed; } g_net;
-static struct { int scoring_pass; bool cal_did_sweep; } g_run;
+static struct { int round, round_base, scoring_pass, scoring_euro; bool cal_did_sweep; } g_run;
+static float *s_node_z;
 static node_mask_t s_blk_contrib; static uint8_t s_soft_clean[MAX_NODES]; static int n_trip_rec;
 typedef struct { double s,ss; int n; } NodeSum;
 static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES];
@@ -62,19 +67,22 @@ static int64_t esp_timer_get_time(void){return s_us;}
 #define note_first_drop(k) ((void)(k))
 #define ref_check(w) ((void)(w))
 #define calibrate_shorten(w) ((void)0)
-#define trip_record(b,i,m,s) (n_trip_rec++)
 static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_excl;
 '''
 m=re.search(r'^typedef struct \{[^}]*\} SoftVerdict;\n',H,re.M); verdict=m.group(0)
 for x in (r'typedef struct \{[^}]*\} PairAcc;', r'static PairAcc s_pair.*', r'static int +s_span_n.*', r'static int64_t s_span_ms.*', r'static int +s_span_nseg.*', r'static int +s_ref_nseg.*', r'static struct \{[^}]*\} s_drift;'): verdict+=re.search('^'+x+r'\n',S,re.M).group(0)
 out+=verdict
-for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_sigma','soft_judge','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','q_two_rstar','q_one_wh','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+for n in ['archive_store_score','archive_drop_score','trip_offer','trip_count_kind','trip_commit','trip_hist_copy','trip_record','trip_record_score']: out+=fn(n)+'\n'
+out+='#define trip_record(b,i,m,s) (n_trip_rec++, (trip_record)(b,i,m,s))\n#define trip_record_score(i,c,m,s) (n_trip_rec++, (trip_record_score)(i,c,m,s))\n'
+for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_add','node_sum_sigma','soft_judge','softdown_add_score','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','q_two_rstar','q_one_wh','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+out+='#undef trip_record\n#undef trip_record_score\n'
 out+='''
 #undef printf
 /* soft-down: sd[i] over n windows (exact mean 0 and σ sd), then one check. pass = 1: as block 0. Returns the soft mask;
  * info: quarantine, trip origins, windows of node 0 left over */
 EX void soft_reset(int nodes){memset(&g_net,0,sizeof g_net);g_net.node_count=nodes;for(int i=0;i<nodes;i++)g_net.nodes[i].ok=true;
-  memset(s_soft_clean,0,sizeof s_soft_clean);memset(s_score_nsum,0,sizeof s_score_nsum);memset(s_blk_nsum,0,sizeof s_blk_nsum);n_trip_rec=n_evlog=0;}
+  memset(s_soft_clean,0,sizeof s_soft_clean);memset(s_score_nsum,0,sizeof s_score_nsum);memset(s_blk_nsum,0,sizeof s_blk_nsum);
+  s_score_win=NULL;s_node_z=NULL;archive_drop_score();g_arch.trip_n=0;n_trip_rec=n_evlog=0;}
 /* one window of 10 nodes with Mau v on `node`; returns abort, k and the fault */
 EX int mau_step(int node,float v,int have,char *fault){WindowMeas w;memset(&w,0,sizeof w);memset(&g_ctl,0,sizeof g_ctl);soft_reset(10);strcpy(g_net.nodes[4].ip,"192.168.178.145");w.k=10;w.mask=1023;
   for(int i=0;i<10;i++)w.have[i]=i!=node||have;w.u[1][node]=v;w.u[1][9]=NAN;mau_check(&w);strcpy(fault,g_ctl.fault);int h=0;for(int i=0;i<10;i++)h+=w.have[i];return g_ctl.abort_requested*1000+w.k*20+h;}
@@ -85,6 +93,48 @@ EX void link_run(int slaves,const char *w,const double *us,int n,int *o){soft_re
   for(int j=0;j<n;j++){s_us=(int64_t)us[j];for(int k=0;k<slaves;k++){char c=w[j*slaves+k];s_link[k].replied=c!='-';strcpy(s_link[k].reply,c=='m'?EL_VOID_MISSED:c=='f'?"V:ring flush timeout":"Z:0.1");}link_account();}
   *o++=g_net.node_ok;*o++=g_net.net_lost;*o++=g_net.net_missed;*o++=g_ctl.abort_requested;*o++=n_evlog;for(int k=0;k<slaves;k++)*o++=g_net.nodes[k+1].lost;}
 EX void soft_sweep(void){s_swept=true;sweep("x");}
+/* scoring trip origins: feed scoring windows (round, pass, num, euro, z[node]) then record a trip;
+ * returns trip_n and writes out[3*5] = (round, spass, index, is_euro, z*1000) for the top 3 items of trip 0. */
+static ScoreTripWin s_sc_buf[SCORE_TRIP_CAP];
+static float s_nz_buf[NUM_RUNS * MAX_NODES];
+EX void sc_trip_reset(void){soft_reset(10);s_score_win=s_sc_buf;s_node_z=s_nz_buf;archive_drop_score();g_arch.trip_n=0;g_arch.runs_completed=0;g_run.round_base=0;memset(g_arch.trip_hist,0,sizeof g_arch.trip_hist);}
+EX void sc_trip_add(int round,int pass,int num,int euro,int node,double z,int have){
+  RunResult r; WindowMeas w; memset(&r,0,sizeof r); memset(&w,0,sizeof w);
+  r.round=(uint16_t)round; r.index=(int16_t)num; if(euro) r.euro[0]=(uint8_t)num; else r.nums[0]=(uint8_t)num;
+  w.have[node]=have!=0; w.znode[node]=z; archive_store_score(&r,&w,(uint16_t)pass);}
+/* End-to-end scoring window: feeds BOTH softdown_add_score and archive_store_score (all 10 nodes). */
+EX void sc_e2e_win(int round,int pass,int num,int euro,const double *z,const uint8_t *have){
+  RunResult r; WindowMeas w; memset(&r,0,sizeof r); memset(&w,0,sizeof w);
+  r.round=(uint16_t)round; r.index=(int16_t)num; if(euro) r.euro[0]=(uint8_t)num; else r.nums[0]=(uint8_t)num;
+  for(int i=0;i<10;i++){w.have[i]=have[i]!=0; w.znode[i]=z[i];}
+  softdown_add_score(&w); archive_store_score(&r,&w,(uint16_t)pass);}
+EX int sc_e2e_check(int round,int spass,int euro,int *out){
+  g_run.round=round; g_run.scoring_pass=spass; g_run.scoring_euro=euro;
+  softdown_check_score();
+  if(g_arch.trip_n>0){TripRec *t=&g_arch.trip_hist[g_arch.trip_n-1];
+    for(int k=0;k<TRIPX_TOP_N;k++){int *p=out+5*k;
+      if(k<t->n){p[0]=t->it[k].round;p[1]=t->it[k].spass;p[2]=t->it[k].index;p[3]=t->it[k].euro[0]?1:0;p[4]=(int)lround(t->it[k].z*1000.0);}
+      else p[0]=p[1]=p[2]=p[3]=p[4]=0;}}
+  return g_arch.trip_n;}
+EX int sc_ring_len(void){return s_score_n;}
+EX int sc_trip_pass(int block_idx,int round,int node,double z,double mean,double sigma){
+  int prev=g_arch.trip_n, slot=g_arch.runs_completed++;
+  memset(&g_arch.results[slot],0,sizeof(RunResult));
+  g_arch.results[slot].block=(uint16_t)block_idx; g_arch.results[slot].round=(uint16_t)round; g_arch.results[slot].index=1;
+  for(int i=0;i<MAX_NODES;i++) s_node_z[(size_t)slot*MAX_NODES+i]=NAN;
+  s_node_z[(size_t)slot*MAX_NODES+node]=(float)z;
+  trip_record(block_idx,node,mean,sigma);
+  return g_arch.trip_n>prev?g_arch.trip_n:0;}
+EX int sc_trip_rec(int round,int spass,int euro,int node,int count,double mean,double sigma,int *out){
+  int prev=g_arch.trip_n;
+  g_run.round=round; g_run.scoring_pass=spass; g_run.scoring_euro=euro;
+  trip_record_score(node,count,mean,sigma);
+  if(g_arch.trip_n<=prev) return 0;
+  TripRec *t=&g_arch.trip_hist[g_arch.trip_n-1];
+  for(int k=0;k<TRIPX_TOP_N;k++){int *p=out+5*k;
+    if(k<t->n){p[0]=t->it[k].round;p[1]=t->it[k].spass;p[2]=t->it[k].index;p[3]=t->it[k].euro[0]?1:0;p[4]=(int)lround(t->it[k].z*1000.0);}
+    else p[0]=p[1]=p[2]=p[3]=p[4]=0;}
+  return t->n + (t->block==0?100:0) + (t->euro?10:0);}
 EX int soft_step(const double *sd,int n,int pass,int *info,int short3,double mean3){info[0]=0;
   for(int i=0;i<g_net.node_count;i++){NodeSum*q=pass?&s_blk_nsum[i]:&s_score_nsum[i];int c=i==3?n-short3:n;double m=i==3?mean3:0;q->n+=c;q->s+=m*c;q->ss+=(sd[i]*sd[i]+m*m)*c;}
   s_blk_contrib=(node_mask_t)((1u<<g_net.node_count)-1);

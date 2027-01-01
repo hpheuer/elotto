@@ -60,15 +60,14 @@ API default) are in the root `CLAUDE.md` under **UI**.
   measured jump noise. There is deliberately **no minimum jump** — a quiet session shows ten rows
   at 2..3 σ.
   ⚠ Scoring windows enter it too, named `scoring <X>/<round> pass <pass>` — X is the window's place in that pass's Fisher–Yates order (1 = the first window after the sweep or pass before it); not an item identity. Continuous scoring (`?maxruns=0&passes=0`) is one pass per round, so it reads `scoring <X> pass <round>`. Save's jumps CSV has `Round` as its own column and the item without it (`5`, `scoring 7 pass 2`): German Excel turns `5/3` into a date.
-- **Soft-down origins** (pass blocks only, a trip in the scoring is a Log line): when a block trips a node, the three measurements of that block whose z
-  sat furthest from the block mean, captured at block close because compaction takes the rows one
-  round later. Time is `now − (uptime_ms − t_ms)` — no RTC.
-  ⚠ A trip belongs to a BLOCK, not to a measurement — σ is the spread over that round's
-  `?maxruns=` items. This names what carried the spread, not what "caused" it.
-  ⚠ The ×σ column is measured against that block's own spread, not the null: near 3 is
+- **Soft-down origins** (pass blocks and initial scoring trips): when a pass block or scoring check trips a node, the three measurements of that check whose z
+  sat furthest from the check mean, captured at the trip because compaction or later passes overwrite the rows. Time is `now − (uptime_ms − t_ms)` — no RTC.
+  ⚠ A trip belongs to a BLOCK or SCORING CHECK, not to a measurement — σ is the spread over that round's
+  `?maxruns=` items or those `≥ 40` scoring windows. This names what carried the spread, not what "caused" it.
+  ⚠ The ×σ column is measured against that check's own spread, not the null: near 3 is
   ordinary. Read the SHAPE — one item far out is an excursion, three close together mean the
-  block was simply wide.
-  ⚠ The block number shown is 1-based like `/loops`; `results[].block` is 0-based.
+  check was simply wide.
+  ⚠ For pass blocks, `block` is 1-based like `/loops` (`results[].block` is 0-based); for scoring trips, `block` is `0` and `round`/`spass`/`euro` name the scoring check (`euro` is scalar `0|1` on the trip object vs an array on `items[]`, and `items[].round` is the measurement's own round — which can differ from the trip's `round` when bonus-pass windows carry over across a round boundary). Pass blocks and scoring trips keep separate 6-slot quotas (`TRIPX_PASS_MAX`, `TRIPX_SCORE_MAX`).
 - The **Runs per round** field previews pool size and round length from the rate model in
   `sensor.h`: `cycle_ms ≈ 224·segments/rate + CYCLE_FIXED_MS + gap_ms`; the page takes
   `CYCLE_FIXED_MS` and the rate from the header at build time;

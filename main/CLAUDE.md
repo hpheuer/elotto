@@ -26,6 +26,8 @@
 - **PSRAM is mandatory**: capture buffers, the LSB-ones side ring (`s_ring_raw`), `loop_hist`,
   the scoring-sum log (`SCORE_SNAP_MAX` 128 snaps, ~40 KB), the scoring-measurement log
   (`SCORELOG_MAX` 150000 rows, ~4,2 MB), the camera-jump board (`WSIG_KEEP_N` 100 rows, ~7 KB),
+  the per-node z archive for the soft-down origins (`s_node_z`, `NUM_RUNS` × `MAX_NODES` floats, ~80 KB),
+  the scoring-window ring for the soft-down origins (`SCORE_TRIP_CAP` 128 windows, ~6 KB),
   and the full table (`FULL_MAX` 250000 rows, ~11 MB of the ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 2000.

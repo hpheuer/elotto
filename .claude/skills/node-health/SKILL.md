@@ -18,8 +18,7 @@ the close of a pass block, and the end of a scoring pass (`softdown_check_score(
 ⚠ A node is judged only with at least two nodes and `NODE_SOFT_MIN_N` 20 items in a pass block, or
 `NODE_SOFT_SCORE_N` 40 scoring windows: every pass over the main numbers, while the 12 bonus numbers
 carry over until 40 are together. It runs once most live nodes have 40; a node short of it keeps its windows for the next check, a sweep drops them all. A scoring trip acts from the next window on; what is already in ΣR
-stays, nothing is quarantined, and it has no `/loops` row and no soft-down origin, only the Log line
-(`Scoring pass <n>: …`, once at the trip, not at every check that finds it still loud). The block σ in `/loops` needs 4 items, a node's 2. The session's pairwise matrix, σ and drift do not depend on the round (`main/CLAUDE.md` **Session diagnostics**). Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) consecutive clean checks of either kind, under the
+stays, nothing is quarantined, and it has no `/loops` row; the Log line (`Scoring pass <n>: …`) and soft-down origin (`trip_record_score()`) are recorded once at the trip, not at every check that finds it still loud. The block σ in `/loops` needs 4 items, a node's 2. The session's pairwise matrix, σ and drift do not depend on the round (`main/CLAUDE.md` **Session diagnostics**). Sticky; clears after `NODE_SOFT_CLEAR_BLOCKS` (4) consecutive clean checks of either kind, under the
 peer-referenced bar (`clear_sig`, published per block in `/loops`). It never reboots
 anything. The sweeps that follow the block close (the round boundary, then the one before that
 round's pass) are what recalibrate it — soft-down itself does not call the ladder.

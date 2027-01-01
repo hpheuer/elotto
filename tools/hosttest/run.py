@@ -54,14 +54,77 @@ def soft(steps):
         if q[2]: L.soft_sweep()
         m=L.soft_step((d*10)(*[1.]*3,loud,*[1.]*6),n,p,i,q[0],d(q[1])); o.append((m,*i))
     return o
-g=soft([(2,49,0)]+[(1,49,0)]*4); ck('soft-down in the scoring: trip, back after 4 clean passes',[x[0] for x in g]==[8,8,8,8,0] and all(x[1:4]==(0,0,0) for x in g),g)
+g=soft([(2,49,0)]+[(1,49,0)]*4); ck('soft-down in the scoring: trip, back after 4 clean passes',[x[0] for x in g]==[8,8,8,8,0] and all(x[1]==0 and x[2]==1 and x[3]==0 for x in g),g)
 g=soft([(2,12,0)]*4); ck('soft-down: bonus passes carry over to 40 windows',[(x[0],x[3]) for x in g]==[(0,12),(0,24),(0,36),(8,0)],g)
 g=soft([(1.4,49,0),(2,19,1),(2,20,1),(1,20,1),(1,49,0),(2,49,0),(1,49,0),(1,49,0),(1,20,1),(1,49,0)])
 ck('soft-down: pass block and scoring share the streak',[x[0] for x in g]==[0,0,8,8,8,8,8,8,8,0] and [x[1] for x in g]==[0,0,1]+[0]*7 and g[-1][2]==1,g)
 g=soft([(2,49,0,10)]*2); ck('soft-down: a node short of windows is judged one pass later',[x[0] for x in g]==[0,8],g)
 g=soft([(2,49,0,10),(2,12,0)]+[(2,12,0)]*3); ck('soft-down: never judged without its peers',[x[0] for x in g]==[0,0,0,0,8],g)
-g=soft([(2,49,0)]*20); ck('soft-down: a camera that stays loud in the scoring is logged once',g[-1][4]==1,g[-1])
+g=soft([(2,49,0)]*20); ck('soft-down: a camera that stays loud in the scoring is logged and origin-recorded once',g[-1][4]==1 and g[-1][2]==1,g[-1])
 a=soft([(1,24,0),(1,24,0,0,4)]); g=soft([(1,24,0),(1,24,0,0,4,1),(1,24,0,0,4)]); ck('soft-down: an offset step at a sweep is no trip',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
+# 0a1 scoring trip_record_score: top 3 within exact count, missing nodes (NAN), wraparound > 128, separate 6+6 quotas, e2e via soft_judge & sweep
+L.sc_trip_reset()
+for j in range(12): L.sc_trip_add(47,4,j+1,1,2,d(9.5 if j==0 else 0.1),1)     # older pass 4 (outside count=48)
+for p in (5,6,7,8):
+    for j in range(12):
+        z=0.1
+        if (p,j+1)==(7,9): z=-4.2
+        elif (p,j+1)==(6,3): z=3.7
+        elif (p,j+1)==(8,11): z=-3.1
+        L.sc_trip_add(47,p,j+1,1,2,d(z),1)
+out15=(C.c_int*15)()
+rc=L.sc_trip_rec(47,8,1,2,48,d(0.0),d(1.56),out15)
+got=[tuple(out15[5*k:5*k+5]) for k in range(3)]
+# Fill the rest of the scoring quota (6 total): 7th scoring trip is refused, pass-block trips still get all 6 slots
+sc_rcs=[rc]+[L.sc_trip_rec(47,8,1,2,48,d(0.0),d(1.56),out15) for _ in range(6)]
+pass_rcs=[L.sc_trip_pass(b,b+1,2,d(4.0),d(0.0),d(1.6)) for b in range(7)]
+ck('trip_record_score: top 3 within exact count, ignores older pass, separate 6+6 quotas',
+   got==[(47,7,9,1,-4200),(47,6,3,1,3700),(47,8,11,1,-3100)] and sc_rcs==[113]*6+[0] and pass_rcs==[7,8,9,10,11,12,0],
+   (got,sc_rcs,pass_rcs))
+# Missing node (have=0 -> NAN): skipped so count=10 reaches back over 4 gaps to catch pass 1 num 5, while ignoring pass 1 num 1 (11th valid back)
+L.sc_trip_reset()
+L.sc_trip_add(10,1,1,0,2,d(9.9),1)          # 11th valid back -> must be excluded when count=10
+L.sc_trip_add(10,1,5,0,2,d(-4.5),1)         # 10th valid back -> must be INCLUDED across 4 gaps
+for j in range(4): L.sc_trip_add(10,2,j+1,0,2,d(8.8),0)   # have=0 -> NAN, must be skipped
+for j in range(9): L.sc_trip_add(10,2,10+j,0,2,d(3.2 if j==2 else -2.7 if j==7 else 0.1),1)
+rc_gap=L.sc_trip_rec(10,2,0,2,10,d(0.0),d(1.6),out15)
+got_gap=[tuple(out15[5*k:5*k+5]) for k in range(3)]
+ck('trip_record_score: missing node (NAN) skipped so count hits exact valid windows',
+   rc_gap==103 and got_gap==[(10,1,5,0,-4500),(10,2,12,0,3200),(10,2,17,0,-2700)],(rc_gap,got_gap))
+# Ring wraparound (> 128 windows) and count > SCORE_TRIP_CAP: overwritten early spike is gone, top 3 from surviving 128 returned
+L.sc_trip_reset()
+for i in range(170):
+    z=9.9 if i==10 else (-5.1 if i==50 else (4.4 if i==129 else (-3.8 if i==169 else 0.1)))
+    L.sc_trip_add(3,1+i//50,1+i%50,0,2,d(z),1)
+rc_wrap=L.sc_trip_rec(6,4,0,2,200,d(0.0),d(1.6),out15)
+got_wrap=[tuple(out15[5*k:5*k+5]) for k in range(3)]
+ck('trip_record_score: ring wraparound (>128) and count > cap',
+   rc_wrap==103 and got_wrap==[(3,2,1,0,-5100),(3,3,30,0,4400),(3,4,20,0,-3800)],(rc_wrap,got_wrap))
+# End-to-end: softdown_add_score + archive_store_score -> softdown_check_score -> soft_judge -> real trip_record_score,
+# !soft_down guard prevents a 2nd trip_hist entry while staying loud, and sweep() -> softdown_drop_score -> real archive_drop_score clears the ring
+L.sc_trip_reset()
+h_all=(C.c_uint8*10)(*([1]*10))
+for p in (1,2):
+    for j in range(50):
+        zs=[1.0 if j%2 else -1.0 for _ in range(10)]
+        zs[2]=(1.0 if j%2 else -1.0)*1.4
+        if j==16: zs[2]=-5.5
+        elif j==41: zs[2]=4.8
+        elif j==4: zs[2]=-4.1
+        L.sc_e2e_win(5,p,j+1,0,(d*10)(*zs),h_all)
+    if p==1:
+        tn1=L.sc_e2e_check(5,1,0,out15)
+        got_e2e=[tuple(out15[5*k:5*k+5]) for k in range(3)]
+    else:
+        tn2=L.sc_e2e_check(5,2,0,out15)
+L.sc_e2e_win(5,3,1,0,(d*10)(*([0.0]*10)),h_all)
+len_before=L.sc_ring_len()
+L.soft_sweep()
+len_after=L.sc_ring_len()
+rc_after=L.sc_trip_rec(5,3,0,2,10,d(0.0),d(1.6),out15)
+ck('trip_record_score e2e: soft_judge records once (!soft_down guard) and sweep clears ring via softdown_drop_score',
+   tn1==1 and tn2==1 and got_e2e==[(5,1,17,0,-5500),(5,1,42,0,4800),(5,1,5,0,-4100)] and len_before>0 and len_after==0 and rc_after==0,
+   (tn1,tn2,got_e2e,len_before,len_after,rc_after))
 # 0a2 session diagnostics against the definitions: spans of 50, cut by sweeps; matrix, sigma, v_eff, weighted drift
 def diag(z,t,sw,seg): n=len(z); o=(d*61)(); L.diag((d*(10*n))(*[x for r in z for x in r]),(d*n)(*t),(C.c_uint8*n)(*sw),(C.c_int*n)(*seg),n,o); return list(o)
 def diag_ref(z,t,sw,seg):

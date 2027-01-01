@@ -35,6 +35,21 @@ static bool       s_sel_valid;   /* results_extremes() keeps its selection */
  * for the rows of the block being closed only. */
 static float *s_node_z;   // [NUM_RUNS * MAX_NODES], NaN = did not contribute
 
+/* Recent scoring windows with per-node raw z (PSRAM ring), for scoring
+ * soft-down origins (trip_record_score()). Holds well over one check plus any
+ * carry-over (50 main or 48 bonus, plus up to 39 from a node short on windows). */
+#define SCORE_TRIP_CAP 128
+typedef struct {
+    uint16_t round;
+    uint16_t pass;
+    uint8_t  num;
+    uint8_t  euro;
+    float    z[MAX_NODES];   /* NAN = node did not contribute */
+} ScoreTripWin;
+static ScoreTripWin *s_score_win;
+static int           s_score_head;
+static int           s_score_n;
+
 /* The previous window sigma each node reported, for the jump. NaN
  * until a node has reported once. Reset with the session, not per round:
  * a round boundary is not a discontinuity in the camera. */
@@ -397,9 +412,72 @@ int wsig_board_copy(WsigEvent *out, int max)
     return n;
 }
 
+static void trip_offer(TripRec *t, uint16_t round, uint16_t index, uint16_t spass,
+                       const uint8_t nums[6], const uint8_t euro[2],
+                       float z, double mean, double sigma)
+{
+    if (!isfinite(z)) return;
+    double dev = ((double)z - mean) / sigma;
+    double mag = dev < 0.0 ? -dev : dev;
+
+    int at = t->n;
+    for (int q = 0; q < t->n; q++) {
+        double e = t->it[q].dev;
+        if (e < 0.0) e = -e;
+        if (mag > e) { at = q; break; }
+    }
+    if (at >= TRIPX_TOP_N) return;
+    for (int q = (t->n < TRIPX_TOP_N ? t->n : TRIPX_TOP_N - 1); q > at; q--)
+        t->it[q] = t->it[q - 1];
+    if (t->n < TRIPX_TOP_N) t->n++;
+
+    TripItem *e = &t->it[at];
+    e->round = round;
+    e->index = index;
+    e->spass = spass;
+    memcpy(e->nums, nums, sizeof(e->nums));
+    memcpy(e->euro, euro, sizeof(e->euro));
+    e->z   = z;
+    e->dev = (float)dev;
+}
+
+static int trip_count_kind(bool scoring)
+{
+    int n = 0;
+    for (int i = 0; i < g_arch.trip_n && i < TRIPX_MAX; i++)
+        if ((g_arch.trip_hist[i].block == 0) == scoring) n++;
+    return n;
+}
+
+static bool trip_commit(const TripRec *rec, bool scoring)
+{
+    if (!rec || rec->n == 0) return false;
+    const int cap = scoring ? TRIPX_SCORE_MAX : TRIPX_PASS_MAX;
+    bool ok = false;
+    archive_lock();
+    if (g_arch.trip_n < TRIPX_MAX && trip_count_kind(scoring) < cap) {
+        g_arch.trip_hist[g_arch.trip_n++] = *rec;
+        ok = true;
+    }
+    archive_unlock();
+    return ok;
+}
+
+int trip_hist_copy(TripRec *out, int max)
+{
+    if (!out || max <= 0) return 0;
+    archive_lock();
+    int n = g_arch.trip_n;
+    if (n > TRIPX_MAX) n = TRIPX_MAX;
+    if (n > max) n = max;
+    if (n > 0) memcpy(out, g_arch.trip_hist, (size_t)n * sizeof(TripRec));
+    archive_unlock();
+    return n;
+}
+
 /* Record WHICH measurements carried a tripping block's spread.
  *
- * Called from record_loop() at the moment the trip fires, which is the only
+ * Called from soft_judge() at the moment the trip fires, which is the only
  * moment the answer exists: the block's rows are still in results[] and their
  * per-node z is still in the archive, and one round later compaction has taken
  * both. `block_idx` is 0-based here and stored 1-based, matching what /loops
@@ -410,17 +488,17 @@ int wsig_board_copy(WsigEvent *out, int max)
  * computed from. */
 void trip_record(int block_idx, int node, double mean, double sigma)
 {
-    if (g_arch.trip_n >= TRIPX_MAX) return;   /* first trips are the ones worth having */
+    if (g_arch.trip_n >= TRIPX_MAX || trip_count_kind(false) >= TRIPX_PASS_MAX) return;
     if (!s_node_z || node < 0 || node >= MAX_NODES) return;
     if (!(sigma > 0.0)) return;
 
-    TripRec *t = &g_arch.trip_hist[g_arch.trip_n];
-    memset(t, 0, sizeof(*t));
-    t->block = (uint16_t)(block_idx + 1);
-    t->node  = (uint8_t)node;
-    t->sigma = (float)sigma;
-    t->mean  = (float)mean;
-    t->t_ms  = esp_timer_get_time() / 1000;
+    TripRec rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.block = (uint16_t)(block_idx + 1);
+    rec.node  = (uint8_t)node;
+    rec.sigma = (float)sigma;
+    rec.mean  = (float)mean;
+    rec.t_ms  = esp_timer_get_time() / 1000;
 
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
@@ -431,34 +509,55 @@ void trip_record(int block_idx, int node, double mean, double sigma)
         const RunResult *r = &g_arch.results[j];
         if (r->block != blk16) continue;
         float z = s_node_z[(size_t)j * MAX_NODES + node];
-        if (!isfinite(z)) continue;                 /* node did not contribute */
-        double dev = ((double)z - mean) / sigma;
-        double mag = dev < 0.0 ? -dev : dev;
-
-        int at = t->n;
-        for (int q = 0; q < t->n; q++) {
-            double e = t->it[q].dev;
-            if (e < 0.0) e = -e;
-            if (mag > e) { at = q; break; }
-        }
-        if (at >= TRIPX_TOP_N) continue;
-        for (int q = (t->n < TRIPX_TOP_N ? t->n : TRIPX_TOP_N - 1); q > at; q--)
-            t->it[q] = t->it[q - 1];
-        if (t->n < TRIPX_TOP_N) t->n++;
-
-        TripItem *e = &t->it[at];
-        e->round = r->round;
-        e->index = r->index;
-        memcpy(e->nums, r->nums, sizeof(e->nums));
-        memcpy(e->euro, r->euro, sizeof(e->euro));
-        e->z   = z;
-        e->dev = (float)dev;
+        trip_offer(&rec, r->round, r->index, 0, r->nums, r->euro, z, mean, sigma);
     }
-    if (t->n > 0) {
-        g_arch.trip_n++;
+    if (trip_commit(&rec, false)) {
         printf("trip origin: block %d node %d sigma %.3f — worst item %d/%d at %.2f sigma\n",
-               (int)t->block, node, t->sigma, (int)t->it[0].index,
-               (int)t->it[0].round, (double)t->it[0].dev);
+               (int)rec.block, node, rec.sigma, (int)rec.it[0].index,
+               (int)rec.it[0].round, (double)rec.it[0].dev);
+    }
+}
+
+/* Record WHICH scoring numbers carried a scoring soft-down trip.
+ * Walks the scoring ring backwards from newest to oldest, taking at most
+ * `count` finite entries for `node` — the exact windows that entered
+ * s_score_nsum[node]. Stored with block = 0 so /status and the UI tell it
+ * apart from a pass-block trip. */
+void trip_record_score(int node, int count, double mean, double sigma)
+{
+    if (g_arch.trip_n >= TRIPX_MAX || trip_count_kind(true) >= TRIPX_SCORE_MAX) return;
+    if (!s_score_win || node < 0 || node >= MAX_NODES || count <= 0) return;
+    if (!(sigma > 0.0)) return;
+
+    TripRec rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.block = 0;
+    rec.round = (uint16_t)g_run.round;
+    rec.spass = (uint16_t)g_run.scoring_pass;
+    rec.euro  = (uint8_t)(g_run.scoring_euro ? 1 : 0);
+    rec.node  = (uint8_t)node;
+    rec.sigma = (float)sigma;
+    rec.mean  = (float)mean;
+    rec.t_ms  = esp_timer_get_time() / 1000;
+
+    int seen = 0;
+    for (int step = 0; step < s_score_n && seen < count; step++) {
+        int idx = (s_score_head - 1 - step + SCORE_TRIP_CAP) % SCORE_TRIP_CAP;
+        const ScoreTripWin *sw = &s_score_win[idx];
+        float z = sw->z[node];
+        if (!isfinite(z)) continue;
+        seen++;
+        uint8_t nums[6] = {0}, euro[2] = {0};
+        if (sw->euro) euro[0] = sw->num;
+        else          nums[0] = sw->num;
+        trip_offer(&rec, sw->round, sw->num, sw->pass, nums, euro, z, mean, sigma);
+    }
+    if (trip_commit(&rec, true)) {
+        printf("trip origin: scoring pass %d (round %d%s) node %d sigma %.3f — "
+               "worst %s %d (pass %d/%d) at %.2f sigma\n",
+               (int)rec.spass, (int)rec.round, rec.euro ? ", euro" : "", node, rec.sigma,
+               rec.it[0].euro[0] ? "euro" : "num", (int)rec.it[0].index,
+               (int)rec.it[0].spass, (int)rec.it[0].round, (double)rec.it[0].dev);
     }
 }
 
@@ -689,6 +788,28 @@ void archive_store(int slot, const WindowMeas *w)
     for (int i = 0; i < MAX_NODES; i++) row[i] = w->u[0][i];
 }
 
+/* One scoring window's per-node raw z into the ring for trip_record_score(). */
+void archive_store_score(const RunResult *r, const WindowMeas *w, uint16_t pass)
+{
+    if (!s_score_win || !r || !w) return;
+    ScoreTripWin *sw = &s_score_win[s_score_head];
+    sw->round = r->round;
+    sw->pass  = pass;
+    sw->num   = (uint8_t)r->index;
+    sw->euro  = r->euro[0] ? 1 : 0;
+    for (int i = 0; i < MAX_NODES; i++)
+        sw->z[i] = w->have[i] ? (float)w->znode[i] : NAN;
+    s_score_head = (s_score_head + 1) % SCORE_TRIP_CAP;
+    if (s_score_n < SCORE_TRIP_CAP) s_score_n++;
+}
+
+/* A sweep dropped the open scoring sums: drop the matching ring entries too. */
+void archive_drop_score(void)
+{
+    s_score_head = 0;
+    s_score_n    = 0;
+}
+
 /* Session start: everything the previous session left is dropped. Called with
  * runs_completed already 0. */
 void archive_session_begin(void)
@@ -712,6 +833,10 @@ void archive_session_begin(void)
     if (!s_node_z)
         s_node_z = heap_caps_malloc((size_t)NUM_RUNS * MAX_NODES * sizeof(float),
                                     MALLOC_CAP_SPIRAM);
+    if (!s_score_win)
+        s_score_win = heap_caps_malloc((size_t)SCORE_TRIP_CAP * sizeof(ScoreTripWin),
+                                       MALLOC_CAP_SPIRAM);
+    archive_drop_score();
     if (!g_arch.wsig_top)
         g_arch.wsig_top = heap_caps_calloc(WSIG_KEEP_N, sizeof(WsigEvent),
                                              MALLOC_CAP_SPIRAM);

@@ -527,6 +527,7 @@ static void score_one_run(RunResult *r, WindowMeas *w)
     measure_window(w, true);
     row_fill(r, w);
     softdown_add_score(w);
+    archive_store_score(r, w, (uint16_t)g_run.scoring_pass);
     /* This node's own window log, tag 0 = a scoring run: it has no item
      * to be filed under, and leaving scoring out would put an unexplained gap
      * of ~60 windows at every round boundary in the one time series that is

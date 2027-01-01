@@ -24,34 +24,45 @@
  * has to survive that — it exists precisely because the rows do not. */
 /* What a soft-down trip was MADE OF.
  *
- * A trip is a property of a whole block: sigma is the spread of one node's z
- * over that round's ?maxruns= items, and it does not exist until the block
- * closes. The answer is taken at the only moment it exists: inside
- * record_loop(), where the block's items are still in results[] and their
- * per-node z is still in the archive. Same trick as the jump board — copy what
- * names the measurement, do not hope the row survives.
+ * A trip is a property of a whole check: sigma is the spread of one node's raw
+ * z over the measurements the check covers, and it does not exist until the
+ * check is made. Both kinds keep the TRIPX_TOP_N measurements furthest from
+ * the mean, copied at the trip because their source does not last:
+ *   pass block   trip_record(), at the block close: the round's ?maxruns=
+ *                items, from results[] and the per-node z archive, which
+ *                compaction clears.
+ *   scoring      trip_record_score(), at the check after a scoring pass: the
+ *                node's windows since its last check, from the scoring ring in
+ *                archive.c, which overwrites its oldest and is emptied by a
+ *                sweep.
  *
- * ⚠ `dev` is (z - block mean) / block sigma: how far that item sat from the
- * middle of the very spread it helped create. It is NOT a z-score against the
- * null and must not be read as one. At n=`?maxruns=` (default 100) a value near 3 is ordinary;
- * the point is the SHAPE — ONE item far out is a single excursion, three of
- * them close together mean the block was simply wide. */
+ * ⚠ `dev` is (z - mean) / sigma of that check: how far the measurement sat from
+ * the middle of the very spread it helped create. It is NOT a z-score against
+ * the null and must not be read as one. A value near 3 is ordinary; the point
+ * is the SHAPE — ONE measurement far out is a single excursion, three of them
+ * close together mean the check was simply wide. */
 typedef struct {
     uint16_t round, index;
+    uint16_t spass;      // 0 = pass item; 1..scoring_passes = scoring pass
     uint8_t  nums[6], euro[2];
     float    z;          // that node's RAW z on this item
-    float    dev;        // (z - block mean) / block sigma
+    float    dev;        // (z - mean) / sigma
 } TripItem;
 
-#define TRIPX_TOP_N 3    // items per trip: enough to tell one spike from a wide block
-#define TRIPX_MAX   6    // trips remembered per session
+#define TRIPX_TOP_N     3  // items per trip: enough to tell one spike from a wide block
+#define TRIPX_PASS_MAX  6  // pass-block trips remembered per session (guaranteed quota)
+#define TRIPX_SCORE_MAX 6  // scoring trips remembered per session (separate quota)
+#define TRIPX_MAX       (TRIPX_PASS_MAX + TRIPX_SCORE_MAX)
 
 typedef struct {
-    uint16_t block;      // 1-based, the number /loops shows, NOT results[].block
+    uint16_t block;      // 1-based pass block (/loops); 0 = scoring trip
+    uint16_t round;      // scoring trip: round (1-based); 0 for pass block
+    uint16_t spass;      // scoring trip: scoring_pass at the check; 0 for pass block
+    uint8_t  euro;       // scoring trip: 1 = euro numbers, 0 = main numbers
     uint8_t  node;       // discovery order, 0 = master
     uint8_t  n;          // items filled, 0..TRIPX_TOP_N
-    float    sigma;      // the block sigma that tripped
-    float    mean;       // the block mean it was measured about
+    float    sigma;      // the sigma that tripped
+    float    mean;       // the mean it was measured about
     /* Board uptime at the trip (ms). No RTC: the UI does
      * wall = now − (uptime_ms − t_ms). 0 = not stamped (pre-this-field). */
     int64_t  t_ms;
@@ -209,14 +220,19 @@ int results_full_rows(int from, int to, RunResult *out, double *key, int max, in
 /* The camera-jump board, biggest |jump| first, up to `max` rows. Takes the
  * archive lock. */
 int wsig_board_copy(WsigEvent *out, int max);
+/* Soft-down origins, chronological, up to `max` entries. Takes the archive lock. */
+int trip_hist_copy(TripRec *out, int max);
 
 /* ── The measuring side (elotto_task) ── */
 void        archive_session_begin(void);
 void        archive_full_begin(void);
 void        archive_store(int slot, const WindowMeas *w);
+void        archive_store_score(const RunResult *r, const WindowMeas *w, uint16_t pass);
+void        archive_drop_score(void);
 void        recompute_pass_ranks(void);
 bool        pass_compact(void);
 void        quarantine_block(int block_idx);
 void        trip_record(int block_idx, int node, double mean, double sigma);
+void        trip_record_score(int node, int count, double mean, double sigma);
 void        wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
                       uint8_t spass, uint8_t spos);
