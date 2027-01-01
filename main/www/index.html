@@ -169,7 +169,7 @@ oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKdisp' title='Weight of Disp in R in percent, 0 to 100. Only its + side (ones-rate wandered more) counts. 0 leaves it out of R.'>Disp</label>
+<label for='numKdisp' title='Weight of Disp in R in percent, 0 to 100. Either side counts (bursts and overly regular under-dispersion both reduce entropy). 0 leaves it out of R.'>Disp</label>
 <span class='wpct'>
 <input id='numKdisp' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
@@ -183,7 +183,7 @@ oninput='onW(this)' onblur='onW(this,1)'>
 <span class='pu'>%</span></span>
 </div>
 <div class='frow'>
-<label for='numKser' title='Weight of Ser in R in percent, 0 to 100. Either side counts. 0 leaves it out of R.'>Ser</label>
+<label for='numKser' title='Weight of Ser in R in percent, 0 to 100. Only its + side (serial correlation at lags 1 to 4) counts. 0 leaves it out of R.'>Ser</label>
 <span class='wpct'>
 <input id='numKser' class='fin' type='number' min='0' max='100' step='1' value='100'
 oninput='onW(this)' onblur='onW(this,1)'>
