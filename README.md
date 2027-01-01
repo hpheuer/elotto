@@ -94,7 +94,7 @@ There is no login: anyone in the network can start sessions and flash firmware. 
 
 | | |
 |---|---|
-| `python tools/hosttest/run.py` | the statistics, pool sizes and `/start` parameters on the PC, against independent calculations. Needs Windows, clang and the MSVC build tools |
+| `python tools/hosttest/run.py` | the statistics, soft-down & origins, pool sizes and `/start` parameters on the PC, against independent calculations. Needs Windows, clang and the MSVC build tools |
 | `python tools/hwtest/run.py --master <ip>` | a running array over HTTP: API, cameras, whole sessions, web page. Discards the results in RAM |
 
 ## Repository

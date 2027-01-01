@@ -97,7 +97,7 @@ How each works in full — the pool pick, ΣR records, pool sizing, compaction, 
 ## The ranking channels
 One ranking key, `rank_window()` in `stats.c`, for an item of the pass and a scoring window alike:
 
-R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
+R = Σ_c w_c·q_c / √(Σ w_c²), q = N(0,1) transform of Q under chance (saddlepoint r* two-sided, Gamma WH one-sided), **Q = (1−λ)·Σa² + λ·(Σa)²**
 
 u = one node's value of that channel as N(0,1) under chance, sums over the combined nodes. w = `?kz=` `?kmau=` `?kser=` `?kdisp=` `?kbyt=` `?ksync=`, each 0..1, default 1, not all 0; λ = `?lam=`
 0..1, default 0,5. Sync enters as its own z. A missing channel leaves both sums. Definitions, worked examples,

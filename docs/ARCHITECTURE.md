@@ -34,25 +34,28 @@ flowchart LR
 
 ## The ranking key
 
-R = Σ_c w_c·q_c / √(Σ w_c²), q = (Q − mean)/σ of Q under chance, **Q = (1−λ)·Σu² + λ·(Σu)²**
+R = Σ_c w_c·q_c / √(Σ w_c²), with **Q = (1−λ)·Σa² + λ·(Σa)²** mapped to N(0,1) under chance (`q_c`)
 
 u is one camera's value in units of chance: mean 0 and σ 1 for pure noise. No other measurement enters, so R is final
-when the window ends. The master checks every camera's session mean and σ against 0 and 1 and reports one that is off. Σu² says how unusual the cameras
-are one by one; (Σu)² grows only when they deviate the same way, and λ (`lam`, default 0.5) weighs it.
-With ten cameras and λ = 0.5: all at +1 gives q = 5.58, one camera alone at 3.16 gives 0, five at +1 and five at −1
-give −0.62. R is signed: 0 is an ordinary measurement.
+when the window ends. The master checks every camera's session mean and σ against 0 and 1 (and combined Sync) and reports one that is off.
+For two-sided channels (`Z`, `Disp`) `a = u` and Q is mapped to N(0,1) via the exact Barndorff-Nielsen saddlepoint `r*`;
+for one-sided channels (`Ser`, `Mau`, `Byt`) `a = max(0, ±u)` per camera and Q is mapped via moment-matched Gamma Wilson–Hilferty,
+removing the right skew so channels and varying node counts `k` compare on one scale.
+Σa² says how unusual the cameras are one by one; (Σa)² grows only when they deviate the same way, and λ (`lam`, default 0.5) weighs it.
+With ten cameras and λ = 0.5 (two-sided): all at +1 gives q = +2.79, one camera alone at 3.16 gives +0.43, five at +1 and five at −1
+give −0.59. R is signed: 0 is an ordinary measurement.
 
 | column | what it measures | counts | weight |
 |---|---|---|---|
 | Z | ones against zeros | both signs | `kz` |
-| Disp | how much the rate of ones wandered inside the window | both signs | `kdisp` |
-| Ser | neighbouring bits repeating (lags 1 to 4) | only + | `kser` |
-| Mau | compressibility (Maurer's universal test) | only − | `kmau` |
-| Byt | uneven byte frequencies | only + | `kbyt` |
-| Sync | cameras moving together inside the window | with its sign | `ksync` |
+| Disp | window-exact mini-run σ (3200-bit pieces, Wilson–Hilferty z): bursts (`+`) or overly even (`−`) | both signs | `kdisp` |
+| Ser | lag-1..4 serial structure (non-cancelling χ²₄, Wilson–Hilferty z) | only + | `kser` |
+| Mau | compressibility (Maurer's universal test, bias-conditioned on the window's `p`) | only − | `kmau` |
+| Byt | uneven byte frequencies against `p^w·q^(8−w)` | only + | `kbyt` |
+| Sync | cameras moving together across 10 time slots inside the window (windows ≥ 0.5 s) | with its sign | `ksync` |
 
 Weights run from 0 to 1, default 1; 0 leaves the channel out. Sync is already one value for all cameras and enters as
-its z. Δn in the tables shows how far the cameras were apart; it is display only.
+its saddlepoint `r*` z. Δn in the tables shows how far the cameras were apart (pooled across the five channels); it is display only.
 
 ## A session
 
@@ -72,7 +75,10 @@ stateDiagram-v2
   sums form the pool.
 - **The pass** measures every combination of the pool once, in random order.
 - **Closing the block** (one round is one block) takes a node that is too loud out of the combine
-  (*soft-down*); the end of a scoring pass checks the same.
+  (*soft-down*) and records its three most extreme items (*Soft-down origins*); the end of a scoring
+  pass checks the same (from 40 windows on, carrying bonus passes over) and records the three most
+  extreme scoring numbers on the initial trip. Pass blocks and scoring trips keep separate 6-slot
+  origin quotas.
 - **Drift and the pairwise matrix** run on every window of the session, scoring and pass alike.
 - **Compaction** keeps the 1000 best rows in internal RAM and moves the rest to PSRAM.
 - Results live in RAM only. *Save* on the page downloads them as one ZIP; the next start or a reboot
@@ -126,7 +132,8 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | fewer than half of the active nodes in a window | the window is void: not ranked, in no sum |
 | camera stops | node reported, dropped and rebooted; it returns with the next session |
 | fewer than two nodes left | the session aborts with the reason in `fault` |
-| node too loud in a block | out of the combine until four clean blocks; affected rows are flagged |
+| node too loud in a block or scoring check | out of the combine until four consecutive clean checks of either kind; pass-block trips quarantine that block's rows; both record their 3 furthest measurements under *Soft-down origins* (separate 6-slot quotas) |
+| impossible Maurer value (`|Mau| ≥ 1000`) | session aborts, node named in `fault`, window void (indicates memory corruption on that node) |
 | firmware unreachable after an update | it never marks itself valid, so the next boot goes back |
 | three short boots in a row | the node boots the recovery updater |
 
@@ -142,7 +149,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `POST /start?…` | start a session, parameters below |
 | `POST /abort` | end it; the measured part stays readable |
 | `POST /pause?on=1`, `?on=0` | hold between two windows, continue |
-| `GET /status` | state, progress, pass statistics, nodes, parameters |
+| `GET /status` | state, progress, pass statistics, nodes, parameters, soft-down origins (`trips`), camera-jump top-10 (`wsig`) |
 | `GET /extremes` | Top-10; `?sort=key\|z\|disp\|nsd\|ser\|mau\|byt\|sync`, `&dir=high\|low`, `?n=1000` |
 | `GET /extremes?score=1`, `?sums=1` | the scoring table; the sums of every scoring |
 | `GET /extremes?meas=1`, `&n=100`, `&sort=`, `&dir=`, `&from=0` | single scoring measurements ranked on R or another column; all of them page by page after the session |
@@ -163,7 +170,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `GET /calibrate` | the last sweep |
 | `GET /camtest` | self-test of the bit extraction; `?bitscan=<s>` analyses the higher bits |
 | `GET /linearity` | brightness over exposure: rising values mean a light leak |
-| `POST /expose?exp=<lines>` | set the exposure until the next sweep |
+| `POST /expose?exp=<lines>&gain=<0..1023>` | set exposure and/or analog gain (clamped to chip max) until the next sweep |
 | `GET /otainfo` | version, checksum and slot of the firmware |
 | `POST /update` | write a new image to the other slot and reboot; `?slot=next\|0\|1`, never factory |
 | `POST /boot?slot=0\|1\|factory`, `POST /reboot` | choose the next slot (`slot` required); reboot |
