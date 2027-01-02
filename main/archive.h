@@ -20,7 +20,7 @@
  * the previous item overall: a node that voided or was unreachable in
  * between leaves a gap, and the jump then spans it.
  * ⚠ nums/euro are copied in rather than looked up later, because results[]
- * is compacted at every round boundary and the row would be gone. This board
+ * is compacted during the session and the row would be gone. This board
  * has to survive that — it exists precisely because the rows do not. */
 /* What a soft-down trip was MADE OF.
  *
@@ -28,8 +28,8 @@
  * z over the measurements the check covers, and it does not exist until the
  * check is made. Both kinds keep the TRIPX_TOP_N measurements furthest from
  * the mean, copied at the trip because their source does not last:
- *   pass block   trip_record(), at the block close: the round's ?maxruns=
- *                items, from results[] and the per-node z archive, which
+ *   pass block   trip_record_range(), at the block close: the checked pass
+ *                span's items, from results[] and the per-node z archive, which
  *                compaction clears.
  *   scoring      trip_record_score(), at the check after a scoring pass: the
  *                node's windows since its last check, from the scoring ring in
@@ -136,14 +136,14 @@ _Static_assert(sizeof(ComboSum) == 28, "ComboSum PSRAM row budget");
  * advances runs_completed once that row is complete. */
 typedef struct {
     /* ROWS CURRENTLY IN results[] — not the session's item count. The two were
-     * the same number until round-boundary compaction made results[] a subset
+     * the same number until compaction made results[] a subset
      * rather than a prefix. Everything that walks the array
      * bounds itself with this; everything that reports PROGRESS uses
      * items_done. ⚠ Using this one for progress makes the counter go backwards
      * the first time a compaction runs. */
     volatile int     runs_completed;
     /* Items dropped by compaction, i.e. measured and merged into the pass
-     * statistics but not individually in results[]. 0 until a round boundary
+     * statistics but not individually in results[]. 0 until a compaction
      * finds more than PASS_KEEP_EXTREME rows.
      * ⚠ Non-zero means results[] holds the extremes plus whatever else
      * survived, not a sample of the session. Never compute a distribution
@@ -265,9 +265,7 @@ void        combo_item_add(int combo_idx, const uint8_t nums[6], const uint8_t e
 void        combo_pass_rollback(void);
 void        recompute_pass_ranks(void);
 bool        pass_compact(void);
-void        quarantine_block(int block_idx);
 void        quarantine_blocks(int first_blk, int last_blk, int start_slot);
-void        trip_record(int block_idx, int node, double mean, double sigma);
 void        trip_record_range(int first_blk, int last_blk, int start_slot,
                               int node, double mean, double sigma);
 void        trip_record_score(int node, int count, double mean, double sigma);

@@ -22,7 +22,7 @@ and rank Eurojackpot and 6-of-49 numbers and combinations by how unusual that no
 - **Measurement:** the master triggers all nodes with one UDP broadcast, and each measures the same window.
   The master combines the answers into one value.
 - **Session:** score every number, pick the best as a pool, measure every combination of that pool
-  once, start again. It ends on Abort or after 72 hours.
+  once (or several times, *Measuring passes*), start again. It ends on Abort or after 72 hours.
 - **Result:** tables ranked on one key, R, live on the master's web page. *Save* downloads them as
   CSV files in one ZIP. Results live in RAM only.
 

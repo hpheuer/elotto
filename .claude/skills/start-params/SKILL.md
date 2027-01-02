@@ -48,7 +48,9 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
   how many times every combination of each round's pool is measured in fresh Fisher–Yates orders (never
   back-to-back across passes). Requires at least 2 combinations per round whenever `?mpasses=` ≠ 1 (else
   400: never repeat a single target in place). Each pass closes its own block (`/loops` ring of newest
-  1024 + soft-down carried over short `< 20` passes + compaction) with a sweep candidate between passes.
+  1024, soft-down check carried over until > half of live nodes reach 20 windows or judged at round end
+  with ≥ 2 ready nodes, compaction after the check or a sweep between passes) with a sweep candidate
+  between passes.
   When `?mpasses=` ≠ 1, `ΣR` is also accumulated per combination (`GET /extremes?combos=1`, quarantined
   passes rolled back, `dropped` counts rounds past the 50000 cap). With `?mpasses=0`, the first round's
   pool is measured pass after pass until Abort or session limit.
@@ -63,5 +65,5 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
   free part may grow to every remaining number). 6 of 49: x = 3..6, Eurojackpot: x = 2..5; the
   bonus pool is sized as always. Needs `?maxruns=` ≥ 10, else **400**; a value outside the mode's
   range **400**. `/status` `pool_fix`; `pool_main` lists the fixed numbers first.
-  ⚠ x = nm is ONE main combination: 6 of 49 x = 6 measures a single item per round, so its block
-  has no R and nothing is ranked.
+  ⚠ x = nm is ONE main combination: 6 of 49 x = 6 measures a single item per round. It has its R and is
+  ranked, but its block has no σ (needs 4 items) and no soft-down check, and `?mpasses=` must be 1.

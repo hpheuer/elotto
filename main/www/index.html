@@ -877,7 +877,7 @@ function showRunBtns(run){
 document.getElementById('runBtns').style.display='flex';
 document.getElementById('btnPause').style.display=run?'':'none';
 document.getElementById('btnAbort').style.display=run?'':'none';}
-/* One ZIP with up to five files in one folder, elotto_<date>_<time>. The
+/* One ZIP with up to six files in one folder, elotto_<date>_<time>. The
    CSVs are for a German Excel: ';' separator, decimal
    comma, UTF-8 BOM. First, the pass items: once the session is over
    elotto_all<n>_….csv, every ranked pass item (the full table,
@@ -896,6 +896,8 @@ document.getElementById('btnAbort').style.display=run?'':'none';}
    is named from its address. ×σ is empty when wsig_sd is not positive.
    elotto_scoremeas<n>_….csv: every single scoring measurement ranked on its R
    (while the session runs the best 100).
+   elotto_combos<n>_….csv, only when Measuring passes is not 1: the
+   combination sums (while the session runs the best 100).
    ⚠ A ZIP, because the browsers offer the folder dialog
    (showDirectoryPicker) only on a secure page, which the master's http
    address is not. */
@@ -1274,8 +1276,8 @@ updateFocusInfo(d);
 evPoll(d);
 preparing=(d.state==='running'&&d.phase==='calibrating');
 settleLeft=d.settle_left_ms||0;
-// Calibration is the first thing a loop does and nothing is on screen for it.
-// Say so, or a 30 s pause at the top of every loop looks like a stall.
+// Calibration runs at session start and dynamic candidate points (default 10 s
+// sweep, plus 60 s settle if exposure moved); say so, or it looks like a stall.
 // Only on the transition, so it cannot wipe 'Aborting...'.
 var calNow=(d.phase==='calibrating')?(settleLeft>0?'s':'c'):'';
 if(calNow!==calShown){calShown=calNow;

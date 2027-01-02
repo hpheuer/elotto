@@ -317,18 +317,27 @@ void softdown_block_stats(double *mean, double *sigma)
         sigma[i] = node_sum_sigma(&s_blk_nsum[i], &mean[i]);
 }
 
-SoftVerdict softdown_close_block(int block_idx)
+SoftVerdict softdown_close_block(int block_idx, bool final_pass)
 {
     memset(s_blk_nsum, 0, sizeof(s_blk_nsum));
-    int ready = 0, live = 0;
+    int ready = 0, live = 0, have = 0;
     for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
+        if (s_pass_nsum[i].n >= NODE_SOFT_MIN_N) have++;
         if (!g_net.nodes[i].ok) continue;
         live++;
         if (s_pass_nsum[i].n >= NODE_SOFT_MIN_N) ready++;
     }
     int fblk  = (s_pass_first_blk >= 0) ? s_pass_first_blk : block_idx;
     int bslot = (s_pass_first_blk >= 0) ? s_pass_base_slot : g_run.round_base;
-    if (2 * ready <= live) {
+    /* Normally wait until more than half of the live nodes have NODE_SOFT_MIN_N
+     * windows so short passes carry over as a span. On the final pass of a round
+     * (or before compaction drops the sums), judge whatever nodes already have
+     * enough windows (at least 2 peers, or the lone live node) instead of
+     * discarding them unjudged. */
+    bool run = final_pass ? (have >= 2 || (live == 1 && ready == 1))
+                          : (2 * ready > live);
+    if (!run) {
+        if (final_pass) softdown_drop_pass();
         SoftVerdict v = { .checked = false, .first_blk = fblk, .base_slot = bslot };
         for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
             if (g_net.nodes[i].soft_down) v.soft_mask |= (node_mask_t)(1u << i);
@@ -338,11 +347,11 @@ SoftVerdict softdown_close_block(int block_idx)
     v.checked   = true;
     v.first_blk = fblk;
     v.base_slot = bslot;
-    for (int i = 0; i < MAX_NODES; i++)
-        if (s_pass_nsum[i].n >= NODE_SOFT_MIN_N) s_pass_nsum[i] = (NodeSum){0};
-    s_blk_contrib    = 0;
-    s_pass_first_blk = -1;
-    s_pass_base_slot = 0;
+    /* Clear ALL nodes' pass sums (not only those >= NODE_SOFT_MIN_N): span
+     * bounds and contributor mask are reset here and the caller compacts
+     * results[], so carrying a short node's old windows forward would judge
+     * them as part of the next pass and quarantine/roll back the wrong span. */
+    softdown_drop_pass();
     return v;
 }
 

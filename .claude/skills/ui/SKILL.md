@@ -29,7 +29,7 @@ API default) are in the root `CLAUDE.md` under **UI**.
   quarantined passes excluded. `sort=` with `from=` answers **400**; `from=` answers **409** while running.
 - **Number scoring card** — `GET /extremes?meas=1&sort=&dir=`, same names as the Top-10: the best of
   every scoring measurement of the session, also while it runs. `sort=` with `from=` answers **400**.
-- **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to five files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
+- **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to six files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
   the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's ΣR for every
   scoring still in RAM), `elotto_params_….txt` (the parameters that ran, both windows, the formula
   with its weights) , `elotto_scoremeas<n>_….csv` (`/extremes?meas=1`, every single scoring measurement ranked on R; the best 100 while running),

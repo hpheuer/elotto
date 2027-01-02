@@ -64,6 +64,32 @@ g=soft([(2,49,0)]*20); ck('soft-down: a camera that stays loud in the scoring is
 g=soft([(2,10,1)]*2+[(1,10,1)]*8); ck('soft-down: short pass blocks carry over to 20 windows, trip and clear after 4 checks',[(x[0],x[1],x[3]) for x in g[:4]]==[(0,0,10),(8,1,0),(8,0,10),(8,0,0)] and g[-1][0]==0,g)
 g=soft([(2,25,1)]*20); ck('soft-down: a camera that stays loud in pass blocks is logged and origin-recorded once',g[-1][4]==1 and g[-1][2]==1,g[-1])
 a=soft([(1,10,1),(1,10,1,0,4)]); g=soft([(1,10,1),(1,10,1,0,4,1),(1,10,1,0,4)]); ck('soft-down: an offset step at a sweep resets carried pass sums',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
+# 0a0 review fixes: (1) completed pass check clears short nodes too (no stale carry into next pass); (2) final_pass judges ready nodes when <= half are ready
+L.soft_reset(10); inf=(C.c_int*4)()
+m1=L.soft_pass_counts((d*10)(1,1,1,4.0,1,1,1,1,1,1),(C.c_int*10)(21,21,21,19,21,21,21,21,21,21),0,inf)
+i1=list(inf)
+m2=L.soft_pass_counts((d*10)(1,1,1,1.0,1,1,1,1,1,1),(C.c_int*10)(21,21,21,21,21,21,21,21,21,21),1,inf)
+i2=list(inf)
+ck('soft-down: completed pass check clears short node so quiet next pass is not falsely quarantined',
+   m1==0 and i1[1]==1 and i1[2]==0 and m2==0 and i2[0]==0 and i2[1]==1,(m1,i1,m2,i2))
+L.soft_reset(4)
+m_mid=L.soft_pass_counts((d*4)(1.0,3.5,1.0,1.0),(C.c_int*4)(21,21,19,19),0,inf); i_mid=list(inf)
+L.soft_reset(4)
+m_fin=L.soft_pass_counts((d*4)(1.0,3.5,1.0,1.0),(C.c_int*4)(21,21,19,19),1,inf); i_fin=list(inf)
+ck('soft-down: <=half ready carries over mid-round, but final_pass judges ready peers instead of dropping',
+   m_mid==0 and i_mid[1]==0 and m_fin==2 and i_fin[0]==1 and i_fin[1]==1,(m_mid,i_mid,m_fin,i_fin))
+# loop_hist_copy: rejects overwritten ring slots on wraparound and cleared sessions
+L.lh_reset()
+for b in range(1500): L.lh_push(b+1, C.c_float(1.0 + b*0.001))
+ts, sg = C.c_uint32(), C.c_float()
+ok_old=L.lh_get(475,C.byref(ts),C.byref(sg))
+ok_476=L.lh_get(476,C.byref(ts),C.byref(sg)); t476=ts.value
+L.lh_push(1501, C.c_float(2.5))   # overwrites slot 1500%1024 == 476
+ok_476_after=L.lh_get(476,C.byref(ts),C.byref(sg))
+ok_1500=L.lh_get(1500,C.byref(ts),C.byref(sg)); t1500=ts.value
+ck('loop_hist_copy: returns valid slot and rejects overwritten slot on ring wraparound',
+   ok_old==0 and ok_476==1 and t476==477 and ok_476_after==0 and ok_1500==1 and t1500==1501,
+   (ok_old,ok_476,t476,ok_476_after,ok_1500,t1500))
 a=soft([(1,24,0),(1,24,0,0,4)]); g=soft([(1,24,0),(1,24,0,0,4,1),(1,24,0,0,4)]); ck('soft-down: an offset step at a sweep is no trip',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
 # 0a1 scoring trip_record_score: top 3 within exact count, missing nodes (NAN), wraparound > 128, separate 6+6 quotas, e2e via soft_judge & sweep
 L.sc_trip_reset()
@@ -211,8 +237,8 @@ def moments(k,lam,one):
     return m,math.sqrt(v-m*m)
 b=max(abs(L.q_null(k,C.c_float(l),o,q)-moments(k,l,o)[q]) for k in (1,2,3,6,10) for l in (0,.25,.5,1) for o in (0,1) for q in (0,1))
 ck('null moments of Q, exact',b<1e-5,f'max err {b:.1e}')
-g=[(.5*10+.5*x*x-10)/L.q_null(10,C.c_float(.5),0,1) for x in (10,math.sqrt(10),0)]
-ck('R doc examples',all(abs(a-b)<.005 for a,b in zip(g,(5.58,0,-.62))),str([round(x,2) for x in g]))
+g=[L.q_two_rstar(d(q),10,C.c_float(.5)) for q in (55,30,20,10,5,0)]
+ck('R doc examples',all(abs(a-b)<.005 for a,b in zip(g,(2.79,1.83,1.29,.43,-.59,-14.56))),str([round(x,2) for x in g]))
 def ref(u,sy,w):
     """dn mau ser disp byt sync key of one window u[5][10]"""
     have=[i for i in range(10) if fin(u[0][i])]; o=[nan]*7; lam=w[1]; cw=(w[0],w[2],w[3],w[4],w[5]); dev=df=r=w2=0

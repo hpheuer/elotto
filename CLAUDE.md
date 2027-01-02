@@ -72,9 +72,11 @@ same mechanism as scoring; quarantined passes roll back), while every single mea
   prefix is always complete: aborts need no compaction. ⚠ RAM only — a master reboot or the
   next session start ends it; Save (see UI) writes it out while it is still in RAM.
 - **ONE BLOCK IS ONE MEASURING PASS**. Each measuring pass boundary is a
-  block boundary: the pass parks there → `/loops` row, soft-down check, compaction,
-  then a sweep candidate before the next measuring pass or the next round's scoring (when a sweep runs: **Camera
-  calibration**). `?calint=` answers **400**.
+  block boundary: the pass parks there → `/loops` row, soft-down check (carrying over until > half of
+  live nodes reach 20 windows, or judging ≥ 2 ready nodes at round end), compaction (after a completed
+  check, after a sweep between passes — which also drops open pass sums — before an overflowing pass,
+  and at round end), then a sweep candidate before the next measuring pass or the next round's scoring
+  (when a sweep runs: **Camera calibration**). `?calint=` answers **400**.
   ⚠ **A sweep is not a block boundary** (`main/CLAUDE.md` **Rounds**).
 - **Pairwise matrix, per-node σ, `v_eff` and drift belong to the SESSION**, not to blocks: every window, scoring and
   pass alike (`diag_add_window()`). Published only; nothing reads them to decide.
@@ -91,8 +93,8 @@ How each works in full — the pool pick, ΣR records, pool sizing, compaction, 
   ⛔ No other pool criterion, no direction: R alone ranks the pool, the compaction and the pass.
   ⛔ Never repeat a target in place, in any form.
 - **Phase 2 — the pass.** `?mpasses=` (default 1, `0` = continuous) fresh Fisher–Yates orders over the whole space, each item measured once per pass (never back-to-back at the pass boundary); when `?mpasses=` ≠ 1, `ΣR` accumulates per combination (`ΣR/√n`, `GET /extremes?combos=1`, quarantined passes rolled back).
-- **Results accumulate** across rounds; every statistic runs on the union of all rounds. At each
-  round boundary the 1000 items with the largest R stay as rows, the rest merges into exact moments
+- **Results accumulate** across rounds; every statistic runs on the union of all rounds. After the
+  soft-down check of a measuring pass and at each round boundary the 1000 items with the largest R stay as rows, the rest merges into exact moments
   and the full table.
 - **Fixed numbers** `?fix=`: skill `start-params`. **Runs per round** preview: skill `ui`.
 
@@ -148,7 +150,8 @@ Thresholds, clearing, quarantine, reset reasons: skill `node-health` — read it
 code or explaining a tripped, dropped or rebooted node.
 - **Soft-down** takes a node whose σ is too loud against its peers out of the combine, checked at the
   block close and after every scoring pass; it returns after four clean checks. **σ is the only trip criterion**, never |mean|.
-- **Quarantined** blocks stay in `results[]` but out of every ranking and statistic.
+- **Quarantined** blocks stay in `results[]` until compaction, after which they move to the full
+  table (flagged for Save), and stay out of every ranking and statistic.
 - **A node whose camera stalls is REPORTED, DROPPED and REBOOTED**; it rejoins the *next* session.
   ⚠ **The master never reboots itself** — that would destroy `/loops` and the operator's results.
 - A run that dies part-way produces **no z at all** — archived VOID (`k=0`), never ranked, never

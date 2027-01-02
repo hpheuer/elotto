@@ -1,7 +1,7 @@
 /* ── The node array: UDP transport, discovery, and per-node health ──────
  *
  * Everything about talking to the other boards lives behind this header —
- * the broadcast link, discovery, the round-boundary calibration handshake, the
+ * the broadcast link, discovery, the calibration handshake, the
  * drop/reboot policy, and the diagnostics poll. sensor.c keeps the GCP
  * statistics and calls in here when it needs the array to do something.
  *
@@ -159,10 +159,12 @@ typedef struct {
     volatile int64_t cal_start_us;        // when the sweep in flight began, 0 when
                                           // none is. Published as cal_elapsed_ms so
                                           // the UI can show a live bar: a silent
-                                          // ~25 s gap at the head of every loop
-                                          // reads as a crash otherwise. cal_ms is
-                                          // only written when the sweep ENDS, so it
-                                          // cannot drive progress while one runs
+                                          // sweep pause at session start or a
+                                          // candidate point (plus 60 s settle if
+                                          // exposure moved) reads as a crash
+                                          // otherwise. cal_ms is only written when
+                                          // the sweep ENDS, so it cannot drive
+                                          // progress while one runs
     volatile int64_t settle_end_us;       // the post-sweep settle pause ends here,
                                           // 0 when none is running.
                                           // Published as settle_left_ms

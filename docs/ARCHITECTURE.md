@@ -66,6 +66,7 @@ stateDiagram-v2
   Sweep --> Scoring: cameras checked
   Scoring --> Pass: pool picked
   Pass --> Close: every combination measured once
+  Close --> Pass: next measuring pass (mpasses)
   Close --> Sweep: next round (sweeps at most every 15 min)
   Scoring --> [*]: Abort or 72 h
   Pass --> [*]: Abort or 72 h
@@ -78,7 +79,9 @@ stateDiagram-v2
   enters `results[]` and the full table; when `mpasses` ≠ 1, `ΣR` also accumulates per combination
   (ranked on `ΣR/√n`, quarantined passes rolled back).
 - **Closing the block** (one measuring pass is one block) takes a node that is too loud out of the combine
-  (*soft-down*) and records its three most extreme items (*Soft-down origins*); the end of a scoring
+  (*soft-down*) and records its three most extreme items (*Soft-down origins*). Pass sums carry over across
+  passes until more than half of the live nodes reach 20 windows (or are checked at the end of the round if
+  at least two nodes reached 20; a sweep between passes drops open sums). The end of a scoring
   pass checks the same (from 40 windows on, carrying bonus passes over) and records the three most
   extreme scoring numbers on the initial trip. Pass blocks and scoring trips keep separate 6-slot
   origin quotas.
@@ -135,7 +138,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | fewer than half of the active nodes in a window | the window is void: not ranked, in no sum |
 | camera stops | node reported, dropped and rebooted; it returns with the next session |
 | fewer than two nodes left | the session aborts with the reason in `fault` |
-| node too loud in a block or scoring check | out of the combine until four consecutive clean checks of either kind; pass-block trips quarantine that block's rows; both record their 3 furthest measurements under *Soft-down origins* (separate 6-slot quotas) |
+| node too loud in a block or scoring check | out of the combine until four consecutive clean checks of either kind; pass-block trips quarantine the rows of every block in that check; both record their 3 furthest measurements under *Soft-down origins* (separate 6-slot quotas) |
 | impossible Maurer value (`|Mau| ≥ 1000`) | session aborts, node named in `fault`, window void (indicates memory corruption on that node) |
 | firmware unreachable after an update | it never marks itself valid, so the next boot goes back |
 | three short boots in a row | the node boots the recovery updater |

@@ -98,7 +98,9 @@ of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRA
 **Phase 2 — the pass.** `?mpasses=` (1..255, default 1; 0 = continuous on the first round's pool)
 fresh Fisher–Yates orders over the pool's combinations, never repeating the last combination back-to-back
 across passes. Each pass closes as its own block (`close_block()` → `record_loop()`, soft-down check,
-compaction) followed by a sweep candidate before the next pass. Every single measurement enters `results[]`
+compaction once that check has run; pass sums carry over until more than half of live nodes reach 20
+windows, unless a sweep between passes drops open sums and compacts, or the round ends) followed by a
+sweep candidate before the next pass. Every single measurement enters `results[]`
 and the full table as before; when `?mpasses=` ≠ 1, `ComboSum` in `archive.c` also accumulates `ΣR` and `ΣZ`
 per combination (ranked by `ΣR/√n`, `GET /extremes?combos=1`, voids excluded and soft-down quarantined
 passes rolled back).
@@ -122,11 +124,12 @@ stop survives as backstop for a compaction that cannot allocate.
   tie-break.
 - **Results ACCUMULATE** — `results[]` is never cleared between rounds; every statistic runs on the
   union of all rounds.
-- **Every round compact at the boundary**: the 1000 items with the **largest R** stay as rows
+- **Compaction** runs after the soft-down check of a measuring pass, at the round boundary, and before a pass that
+  would not fit into `results[]`: the 1000 items with the **largest R** stay as rows
   (`rank_order()` in `archive.c`). A row with no R is never kept.
   Quarantined rows are not kept as rows — they go to the full table,
   flagged. The rest merges into moments — pass mean/σ/χ²
-  stay exact. `n ≤ 1000` is a no-op, so a short session keeps every row. The Top-10
+  stay exact. At 1000 rows or fewer it does nothing, so a short session keeps every row. The Top-10
   (`GET /extremes`) chooses from this archive plus the open round while the session runs.
   ⚠ `compacted` non-zero in `/status`: `results[]` holds extremes plus survivors, not a sample —
   never compute a distribution from its rows.
@@ -139,5 +142,5 @@ stop survives as backstop for a compaction that cannot allocate.
   at the ROUND BOUNDARY and before RUNNING, not at the scoring pass — deliberate (stale numbers
   would stand through the insertion and the opening sweep).
 - **Sweeps and blocks.** Sweeps happen only at candidate points, never inside the
-  pass block, so the sweep interval can be overrun by at most one pass. ⚠ **The block length is `?maxruns=`**, so every round holds the same item count.
+  pass block, so the sweep interval can be overrun by at most one pass. ⚠ **The block length is `?maxruns=`** (rounded down to a full pool), so every block holds the same item count.
   (With `?maxruns=0` there is no pass and therefore no block at all.)

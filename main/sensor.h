@@ -7,33 +7,39 @@
 
 typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 
-/* Rounds until Abort. Inside a round every combination is measured
- * exactly ONCE; results[] holds it in MEASUREMENT order and ACCUMULATES across
+/* Rounds until Abort. Inside a measuring pass every combination is measured
+ * exactly ONCE, and a round has ?mpasses= of them; results[] holds it in MEASUREMENT order and ACCUMULATES across
  * rounds, so NUM_RUNS is the hard cap on the buffer, not on the session.
  * 2000 rows of 44 B. Compaction keeps at most PASS_KEEP_EXTREME rows (1000) and the
- * next round is appended after them, so the resident peak is 1000 + ?maxruns=;
- * UNLIM_RUNS_MAX 1000 is what keeps every round whole. A combination space
+ * next pass is appended after them, so the resident peak is 1000 + ?maxruns=;
+ * UNLIM_RUNS_MAX 1000 is what keeps every pass whole. A combination space
  * larger than NUM_RUNS aborts — the shuffle buffer is this wide. */
 #define NUM_RUNS      2000
 #define TOP_N            5
-/* ── Round-boundary compaction  ──────────────────────────────────────
+/* ── Compaction  ──────────────────────────────────────
  * The rounds keep the 1000 RANKED items with the largest R (the key
- * the pool was picked on, rank_order() in archive.c). Quarantined rows are not kept: nothing reads them once their
- * block is closed. Everything else merges into pass moments; the ranked rows among it are
- * first copied to the full table (FULL_MAX). Every session is rounds, so every round
- * boundary calls pass_compact() (no-op while n ≤ 1000). */
+ * the pool was picked on, rank_order() in archive.c). Quarantined rows are not
+ * kept in results[]: they count in s_drop_excl (not in pass moments) and are
+ * copied to the full table (FULL_MAX), flagged for Save. Ranked losers merge
+ * into pass moments and go to the full table; void rows only increment
+ * s_drop_void. pass_compact() runs after a pass's soft-down check, after a
+ * sweep between passes, before an overflowing pass, and at every round
+ * boundary (no-op while n ≤ 1000). */
 #define PASS_KEEP_EXTREME 1000
-/* The full table: every ranked row compaction merges is first copied here
- * (PSRAM, 44 B a row, its R in it), so after the session the Top-10 and Save
- * choose from EVERY pass item measured, not from the 1000 survivors.
+/* The full table: every ranked or quarantined row compaction drops from
+ * results[] is copied here (PSRAM, 44 B a row, its R in it), so after the
+ * session the Top-10 and Save choose from EVERY pass item measured, not just
+ * the 1000 survivors.
  * 250000 rows is ~11 MB, allocated in ten pieces. At the fastest legal
- * parameters (~0,4 s an item) they are full after ~28 h, before the 72 h limit.
+ * parameters (0,2 s window + 0 s gap + ~0,18 s fixed overhead ≈ 0,4 s an item)
+ * they are full after ~28 h, before the 72 h limit.
  * Pieces that cannot be had shorten the table, and the Log says by how much.
  * ⚠ When fewer than one round's worth of rows is left the session ENDS (see
  * session_end_limit()) — the table is never incomplete. */
 #define FULL_MAX         250000
 /* A session ends by itself after this much session time (pauses excluded). */
 #define SESSION_MAX_MS   (72LL * 3600LL * 1000LL)
+#define MAU_MAX          1000.0f   // |Mau| of one node from here on ends the session (mau_check())
 #define POOL_MAIN_49    15   // C(15,6) = 5005 combinations
 #define POOL_MAIN_50    12   // C(12,5) =  792 combinations
 #define POOL_EURO_12     5   // C(5,2)  =   10 combinations
@@ -88,9 +94,8 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * length. */
 #define CAL_BUDGET_DEFAULT_MS 10000      // exposure-sweep CAP, split over 9 rungs
 #define CAL_BUDGET_MAX_MS   120000
-#define MAU_MAX             1000.0f   // |Mau| of one node from here on ends the session (mau_check())
 /* Dynamic sweep interval. A sweep runs at a CANDIDATE point — the end
- * of every scoring pass, before the pass, the round boundary — once the interval since the last sweep has run
+ * of every scoring pass, before the pass, between two measuring passes, the round boundary — once the interval since the last sweep has run
  * out. An ok sweep (every node certified, no exposure moved) doubles the
  * interval up to the max; anything else, and every soft-down trip, puts it
  * back to the min. The session-start sweep always runs. */
@@ -100,15 +105,18 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
  * whole array waits this long before the next window. calibrate_all() owns it;
  * here so the page's countdown bar reads the same number. */
 #define CAL_SETTLE_AFTER_MS  60000
-/* ⛔ ONE BLOCK IS ONE ROUND, and there is no time trigger. The round
- * boundary parks the pass, closes the block and runs the camera sweep; the block
- * is the unit that carries the /loops row and the pass's soft-down check. `?cal=0` turns the sweep off; nothing else changes the boundary.
+/* ⛔ ONE BLOCK IS ONE MEASURING PASS, and there is no time trigger. The end of
+ * the pass closes the block, and a camera sweep may follow; the block is the unit
+ * that carries the /loops row. Pass soft-down sums carry across passes until more
+ * than half of live nodes reach NODE_SOFT_MIN_N (or are checked at round end /
+ * before forced compaction if >= 2 nodes reached it; a sweep between passes drops
+ * open sums and compacts). `?cal=0` turns the sweep off; nothing else changes the boundary.
  *
  * ⚠ A sweep is not a block boundary. Its candidate points (CAL_DYN_MIN_MS above)
- * all lie outside the pass, so no operating point moves inside a block's
- * statistics. A candidate point inside the pass would break that.
+ * all lie outside a measuring pass, so no operating point moves inside a block's
+ * statistics. A candidate point inside a pass would break that.
  * ⛔ No ranking runs on a block: R and the columns come from their own window
- * alone (rank_window()). ⚠ The last round is cut short by Abort. */
+ * alone (rank_window()). ⚠ The last pass is cut short by Abort. */
 /* Per-run window (one continuous window per item) and the
  * intentional blank after it. Both are session parameters on /start (?run= &
  * ?gap=). Gap defaults to 40 % of the
@@ -339,22 +347,22 @@ _Static_assert(sizeof(RunResult) == 44, "results[] row is the internal-RAM budge
 #define MAX_SLAVES  (MAX_NODES - 1)
 _Static_assert(MAX_NODES <= 16, "per-node masks are node_mask_t (uint16_t)");
 
-// Health record of one block (= the pass of one round), one row of /loops: raw
+// Health record of one block (= one measuring pass), one row of /loops: raw
 // offset and σ per node, camera health at the close, the soft-down verdict.
 /* Ring buffer of the newest LOOP_HIST closed blocks. 1024 x 472 B = 472 KB of PSRAM. */
 #define LOOP_HIST 1024
 typedef struct {
-    float    mean;         // combined per-run raw z mean over the loop
+    float    mean;         // combined per-run raw z mean over this block
     float    sigma;        // combined per-run σ (== loop_sigma), ideal 1.0
     uint8_t  nodes;        // nodes discovered this session (master included) = the
                            // entries used below, NOT how many took part
     // Per node, index 0 = master. A node that answered no window of the block has
     // mean_n AND sig_n 0; sig_n alone is also 0 after a single window.
     float    mean_n[MAX_NODES];   // per-node mean raw z over this block
-    float    sig_n[MAX_NODES];    // per-node per-run σ over this loop, ideal 1.0
-    float    cam_mbit[MAX_NODES]; // camera rate at loop end, 0 = not answered
+    float    sig_n[MAX_NODES];    // per-node per-run σ over this block, ideal 1.0
+    float    cam_mbit[MAX_NODES]; // camera rate at block close, 0 = not answered
     uint32_t cam_stalls[MAX_NODES];
-    uint32_t t_s;          // elapsed seconds at loop end
+    uint32_t t_s;          // elapsed seconds at block close
     /* Per-node die temperature at this block's close: the covariate any moved
      * offset has to be read against. Without it "something moved" is all a
      * block-to-block change can ever say.
@@ -380,10 +388,10 @@ typedef struct {
     float    cam_sig[MAX_NODES];    // per-mini-run σ during the block
     float    cam_rsig[MAX_NODES];   // LSB per-mini-run σ during the block
     float    cam_px[MAX_NODES];     // mean raw pixel level; 0 = not measured
-    uint32_t cal_ms;       // wall time of the last sweep of this round. 0 = none ran
+    uint32_t cal_ms;       // wall time of the last sweep since the previous block. 0 = none ran
                            // (interval not elapsed, or ?cal=0): cam_exp,
                            // cam_gain, cam_cal_ok and cam_bias are then carried
-                           // over from an earlier round
+                           // over from an earlier block
     // Mean run window and inter-run gap of this block: the duration of a fixed
     // segment count follows the camera's rate, which drifts.
     float    win_ms, gap_ms;
@@ -471,10 +479,10 @@ typedef struct {
     volatile bool    paused;              // hold BETWEEN runs (never inside one)
     volatile bool    noise_stalled;      // the array lost too many cameras to carry
                                           // on. There is no substitute source to fall
-                                          // back to by design, so at n >= 3 a failed
-                                          // node is dropped and rebooted and the rest
-                                          // continue over √(n−1); below the floor the
-                                          // session ABORTS.
+                                          // back to by design: a failed node is dropped
+                                          // and rebooted while at least 2 nodes remain
+                                          // (1 if the master runs alone); dropping below
+                                          // that floor ABORTS the session.
     char             fault[112];          // human-readable reason, "" when healthy.
                                           // A camera failure has to reach the operator
                                           // as words — a node silently missing from
@@ -497,19 +505,20 @@ typedef struct {
      * difference between the two. 0 until the first pass of the session begins;
      * during a later round's scoring still the previous pass's value. */
     uint32_t         round_start_ms;
-    int              round_item_base;  // items_done when this round started. The
+    int              round_item_base;  // items_done when this round's measuring
+                                       // started (?mpasses=0: this pass). The
                                        // ITEM-space twin of round_base, and the
                                        // only one a progress figure may use:
                                        // round_base is an index and compaction
                                        // moves the two apart
-    int              round_base;       // results[] index this round started at.
+    int              round_base;       // results[] index this measuring pass started at.
                                        // ⚠ An INDEX, so it comes from
                                        // runs_completed. items_done counts
                                        // ITEMS and compaction makes the two
                                        // diverge; see the note at the
                                        // assignment in sensor.c
-    int              round_total;      // == runs_total, published separately so a
-                                       // reader never has to know which one moved
+    int              round_total;      // measurements in the CURRENT round: runs_total ×
+                                       // passes (?mpasses=0: those of one pass)
     int64_t          elapsed_ms;
     volatile int     scoring_done;
     int              scoring_total;
@@ -521,7 +530,7 @@ typedef struct {
                                           // for the scoring's own Time / ETA card
     uint32_t         win_n_score, win_n_pass;  // windows triggered per phase, per session
     uint32_t         stack_free_min;   // elotto_task's least free stack this session, bytes; 0 = not yet sampled
-    bool             cal_did_sweep;       // did a sweep run anywhere in this round? The
+    bool             cal_did_sweep;       // did a sweep run since the previous block? The
                                           // opening sweep counts to round 1.
                                           // LoopStat.cal_ms = 0 when not
 } RunStatus;
@@ -540,6 +549,11 @@ typedef struct {
 } BlockStats;
 
 extern BlockStats g_blocks;
+
+/* Thread-safe copy of block `seq` (0-based) from g_blocks.loop_hist[]. Returns
+ * false if the slot has already been overwritten by ring wraparound or cleared
+ * by a new session start. */
+bool loop_hist_copy(int seq, LoopStat *out);
 
 void elotto_task(void *pvParam);
 

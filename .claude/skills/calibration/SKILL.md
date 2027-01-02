@@ -14,14 +14,14 @@ calibration**); IMX219 specifics, gate thresholds, `raw_runs_z` and the per-rung
   ⚠ **The σ key is coarse**: at the 10 s default budget 3 SE is ~5 %, so a smaller gain will not
   move a rung. SE goes as 1/√budget, so `?cal=40000` halves the bar to ~2,4 %. The incumbent is
   what runs when the sweep STARTS, so a manual `/expose` gets one sweep of protection — deliberate.
-- `cal_did_sweep` / the `/loops` `cal_ms` mean "a sweep ran in this round". The page's **Log** card
+- `cal_did_sweep` / the `/loops` `cal_ms` mean "a sweep ran since the previous block". The page's **Log** card
   shows every sweep, change, pause and soft-down with wall time (`GET /loops?ev=1`).
 - `GET /calibrate` serves the whole last sweep per rung with the gate each failed plus the raw
   stats, **on every node** — a per-node optical fault is diagnosable. The chosen setting is
   recorded per block in `/loops`.
 - **`/loops` `cam_sig` / `cam_rsig` (stream σ) and `cam_px`**: `camera_stats_reset()` runs only in
-  the sweep and on `/expose`. The sweep before the pass resets them, so a block's row spans **that
-  block's own pass** — a short span and therefore a noisy σ. ⚠ A `?cal=0` session has no reset at
+  the sweep and on `/expose`. A block's row spans everything since the last sweep that ran: **that
+  block's own pass** only if a sweep ran right before it — a short span and therefore a noisy σ. ⚠ A `?cal=0` session has no reset at
   all; `camera_get_stats()` then returns lifetime averages. `/camlog` is the record that does not
   depend on the master keeping the row.
   ⚠ `cam_px` 0 = the node did not report it, **not** a dark frame.
@@ -35,7 +35,7 @@ calibration**); IMX219 specifics, gate thresholds, `raw_runs_z` and the per-rung
 
 ## When sweeps run, and the readout traps
 **When sweeps run** (`calibrate_all()`): the session-start sweep always; after it, at the next
-candidate point — the end of every scoring pass, before the pass, the round boundary — once the
+candidate point — after a scoring pass, before the pass, between two measuring passes, the round boundary — once the
 interval has run out: `CAL_DYN_MIN_MS` 15 min, doubled by every ok sweep (all nodes certified, no
 exposure moved) up to `CAL_DYN_MAX_MS` 2 h, back to 15 min after any other sweep or a soft-down
 trip (`calibrate_shorten()`). `/status` `cal_interval_ms` / `cal_due_ms`.

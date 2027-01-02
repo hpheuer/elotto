@@ -544,7 +544,7 @@ esp_err_t status_handler(httpd_req_t *req)
 }
 
 /* ── /loops GET – per-block health table ─
- * One row per closed block (the pass of one round) with the raw per-run offsets and σ per node, plus camera
+ * One row per closed block (one measuring pass) with the raw per-run offsets and σ per node, plus camera
  * health at that moment. Chunked — the table outgrows any sane single buffer.
  * `raw_m` is the master's own per-run mean of the block, i.e. its raw offset. drift_* are the session's (diag_close_span()). */
 /* GET /loops?ev=1 — the event log instead of the blocks. On an existing
@@ -596,10 +596,13 @@ esp_err_t loops_handler(httpd_req_t *req)
         fin0(g_blocks.sigma_lo), fin0(g_blocks.sigma_hi));
     elotto_chunk_buf(req, buf, len, sizeof(buf));
 
+    bool emitted = false;
     for (int i = 0; i < n; i++) {
         if (req->user_ctx == ELOTTO_SEND_FAILED) break;
         int seq = first + i;
-        const LoopStat *L = &g_blocks.loop_hist[seq % LOOP_HIST];
+        LoopStat row;
+        if (!loop_hist_copy(seq, &row)) continue;
+        const LoopStat *L = &row;
         int nn = L->nodes ? L->nodes : 1;
         if (nn > MAX_NODES) nn = MAX_NODES;
         len = snprintf(buf, sizeof(buf),
@@ -608,9 +611,10 @@ esp_err_t loops_handler(httpd_req_t *req)
             "\"cal_ms\":%lu,"
             "\"win_ms\":%.1f,\"gap_ms\":%.1f,\"clear_sig\":%.3f,\"quar\":%d,"
             "\"nodes\":%d,\"n\":[",
-            i ? "," : "", seq + 1, (unsigned long)L->t_s,
+            emitted ? "," : "", seq + 1, (unsigned long)L->t_s,
             fin0(L->mean_n[0]), fin0(L->mean), fin0(L->sigma), (unsigned long)L->cal_ms,
             fin0(L->win_ms), fin0(L->gap_ms), fin0(L->clear_sig), (int)L->quarantined, nn);
+        emitted = true;
         elotto_chunk_buf(req, buf, len, sizeof(buf));
         for (int k = 0; k < nn; k++) {
             if (req->user_ctx == ELOTTO_SEND_FAILED) break;

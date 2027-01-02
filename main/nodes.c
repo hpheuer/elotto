@@ -38,10 +38,10 @@ static void note_first_drop(int node);
  *      recovery available to software, and a node that comes back rejoins the
  *      next session by discovery.
  *
- * Dropping suffices while enough nodes remain: at n>=3 the rest carry on over
- * √(n−1). Below that floor the array has stopped being the instrument it
- * started as, so the session aborts rather than quietly continuing at half
- * strength. */
+ * Dropping suffices while enough nodes remain: with >= 2 nodes left (or 1 when
+ * the master runs alone), the rest carry on over √k. Dropping below that floor
+ * (< 2 left in a multi-node session, or 0 solo) aborts the session rather than
+ * continuing with a single degraded arm. */
 /* Copy a network-sourced string sanitised for JSON embedding ("fault", "cam_sensor"). */
 static void sanitize_text(char *dst, size_t cap, const char *src)
 {
@@ -560,7 +560,7 @@ void slave_probe(void)
     _lock_release(&s_link_lock);
 }
 
-/* ── Round-boundary camera calibration ────────────────────────────────────
+/* ── Camera calibration of the whole array ────────────────────────────────────
  *
  * One broadcast starts every node's sweep at once, the master runs its own in
  * parallel, then waits for every ack. Not pausable: one 'K' sets every slave

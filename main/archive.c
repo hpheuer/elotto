@@ -31,7 +31,7 @@ static int        s_full_n;
 static bool       s_sel_valid;   /* results_extremes() keeps its selection */
 
 /* Per-node raw z of every row since the last compaction (PSRAM), for the
- * soft-down origins (trip_record()) alone. ⚠ Not moved by pass_compact(): valid
+ * soft-down origins (trip_record_range()) alone. ⚠ Not moved by pass_compact(): valid
  * for the rows of the block being closed only. */
 static float *s_node_z;   // [NUM_RUNS * MAX_NODES], NaN = did not contribute
 
@@ -107,8 +107,8 @@ static int    s_wsig_jn;
  * disable interrupts on that core for the whole walk. A mutex only blocks the
  * competing task, so interrupts keep running; the read side is a tight
  * in-memory loop with no blocking call and no nesting, so it cannot deadlock.
- * pass_compact() waits for a reader, which is fine — it runs once per round,
- * not per poll.
+ * pass_compact() waits for a reader, which is fine — it runs at pass/sweep/round
+ * boundaries, not per poll.
  *
  * Created EAGERLY by results_archive_init() (called from app_main), not on
  * first use: a heap failure at the first locked read would otherwise degrade
@@ -358,8 +358,8 @@ static void full_push(const RunResult *r)
  * WSIG_KEEP_N largest |jump| of the whole session.
  *
  * A fixed insertion-sorted array rather than a pass over results[]: results[]
- * is compacted at every round boundary, so a table computed from it would show
- * the current round and nothing else. The board is the only structure here
+ * is compacted during the session, so a table computed from it would show
+ * the surviving rows and nothing else. The board is the only structure here
  * that outlives compaction, so it copies what it needs.
  *
  * ⚠ One item can put several nodes on the board. That is deliberate: two
@@ -559,11 +559,6 @@ void trip_record_range(int first_blk, int last_blk, int start_slot,
     }
 }
 
-void trip_record(int block_idx, int node, double mean, double sigma)
-{
-    trip_record_range(block_idx, block_idx, g_run.round_base, node, mean, sigma);
-}
-
 /* Record WHICH scoring numbers carried a scoring soft-down trip.
  * Walks the scoring ring backwards from newest to oldest, taking at most
  * `count` finite entries for `node` — the exact windows that entered
@@ -631,11 +626,6 @@ void quarantine_blocks(int first_blk, int last_blk, int start_slot)
     if (n > 0)
         printf("pass: quarantine block %d..%d (%d items) — soft-down trigger\n",
                first_blk, last_blk, n);
-}
-
-void quarantine_block(int block_idx)
-{
-    quarantine_blocks(block_idx, block_idx, g_run.round_base);
 }
 
 /* ── What compaction left behind ──────────────────────────────────────────
@@ -729,13 +719,13 @@ void recompute_pass_ranks(void)
     g_arch.comparisons = nv;
 }
 
-/* ── Round-boundary compaction ─────────────────────────────────────────────
+/* ── Compaction ─────────────────────────────────────────────
  * Merge everything except the K largest R into moments, so
  * a session can measure more than NUM_RUNS items.
  *
- * Called at every round boundary, after close_block(): the quarantine is
- * decided by then. n ≤ PASS_KEEP_EXTREME is a no-op, so a short session keeps every row.
- * A second call before a round starts if the next space would not fit in the
+ * Called after close_block() once the pass check has run, and at every round
+ * boundary: the quarantine is decided by then. n ≤ PASS_KEEP_EXTREME is a no-op, so a short session keeps every row.
+ * Also called before a pass if its combinations would not fit in the
  * remaining buffer. Compaction costs rows that can never be recovered.
  *
  * Survivors: the PASS_KEEP_EXTREME items with the largest R (rank_order). Kept in MEASUREMENT ORDER.
@@ -768,10 +758,10 @@ bool pass_compact(void)
      * scratch is the sensor task's own — the HTTP
      * task's results_extremes() may select concurrently, outside the lock.
      *
-     * Ranked rows only. A QUARANTINED row (k > 0, skip_rank) has no reader
-     * once its block is closed — it is out of every statistic, and the
-     * block σ and the soft-down origins were taken at the close — so it merges
-     * into the counters like a void row. */
+     * Ranked rows only. A QUARANTINED row (k > 0, skip_rank) is not kept in
+     * results[] and does not enter pass moments: it counts in s_drop_excl and
+     * is copied to the full table (full_push(), flagged for Save). Void rows
+     * (k == 0) only increment s_drop_void. */
     KeyIdx *ord = heap_caps_malloc((size_t)n * sizeof(KeyIdx), MALLOC_CAP_SPIRAM);
     if (!ord) {
         heap_caps_free(keep);

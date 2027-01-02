@@ -36,7 +36,7 @@ BlockStats g_blocks;
  * whole record, raw, in measurement order.
  *
  * Running sums, two scopes:
- *  - the BLOCK (one round's pass) feeds the per-block σ and the /loops row;
+ *  - the BLOCK (one measuring pass) feeds the per-block σ and the /loops row;
  *  - the SESSION (diag_add_window()) feeds the pairwise matrix, the per-node σ
  *    and the drift regression.
  * No cross-item accumulator changes a measured value. */
@@ -586,16 +586,33 @@ static void session_limit_check(void)
         session_end_limit("72 h session limit reached");
 }
 
-/* Round-boundary compaction, and the session's end once the full table has no
+/* Compaction (after a pass check, at the round boundary), and the session's end once the full table has no
  * room for the next one. */
 static void compact_rows(void)
 {
     if (pass_compact()) session_end_limit("full table of measurements is full");
 }
 
+/* Protects ring writes/wraps in record_loop() and session_reset() against
+ * concurrent reads from GET /loops (HTTP task). */
+static portMUX_TYPE s_loop_mux = portMUX_INITIALIZER_UNLOCKED;
+
+bool loop_hist_copy(int seq, LoopStat *out)
+{
+    if (!g_blocks.loop_hist || !out || seq < 0) return false;
+    portENTER_CRITICAL(&s_loop_mux);
+    int cur = g_blocks.loop_hist_n;
+    int oldest = cur > LOOP_HIST ? cur - LOOP_HIST : 0;
+    bool ok = (seq >= oldest && seq < cur);
+    if (ok) *out = g_blocks.loop_hist[seq % LOOP_HIST];
+    portEXIT_CRITICAL(&s_loop_mux);
+    return ok;
+}
+
 /* Append one closed block to the health ring and judge soft-down (carrying over
- * across short measuring passes < NODE_SOFT_MIN_N). Returns the SoftVerdict. */
-static SoftVerdict record_loop(double loop_mean, int loop_idx)
+ * until > half of live nodes reach NODE_SOFT_MIN_N, unless `final_pass` is true
+ * or a later sweep drops open sums). Returns the SoftVerdict. */
+static SoftVerdict record_loop(double loop_mean, int loop_idx, bool final_pass)
 {
     // Per-node mean and σ of this block's pass items.
     double mean_n[MAX_NODES] = {0}, sig_n[MAX_NODES] = {0};
@@ -608,9 +625,9 @@ static SoftVerdict record_loop(double loop_mean, int loop_idx)
 
     camera_stats_t cs;
     camera_get_stats(&cs);
-    slaves_diag();                    // nodes are idle between loops
+    slaves_diag();                    // nodes are idle between blocks
 
-    // Close out this loop's window/gap means before the next loop reopens them.
+    // Close out this block's window/gap means before the next block reopens them.
     float win_ms = 0.0f, gap_ms = 0.0f;
     focus_timing_take(&win_ms, &gap_ms);
 
@@ -621,9 +638,9 @@ static SoftVerdict record_loop(double loop_mean, int loop_idx)
         L->sigma = (float)g_blocks.loop_sigma;
         L->nodes = (uint8_t)g_net.node_count;
         L->t_s   = (uint32_t)(g_run.elapsed_ms / 1000);
-        // 0 when this loop skipped the sweep — g_net.cal_ms still holds the
-        // last sweep's duration (the UI estimates its progress bar from it), so
-        // copying it unconditionally would log a sweep that never ran here.
+        // 0 when no sweep ran since the previous block — g_net.cal_ms still holds
+        // the last sweep's duration (the UI estimates its progress bar from it),
+        // so copying it unconditionally would log a sweep that never ran here.
         L->cal_ms = g_run.cal_did_sweep ? (uint32_t)(g_net.cal_ms > 0 ? g_net.cal_ms : 0) : 0;
         L->win_ms = win_ms;
         L->gap_ms = gap_ms;
@@ -659,21 +676,24 @@ static SoftVerdict record_loop(double loop_mean, int loop_idx)
     }
     g_blocks.loops_done++;
 
-    const SoftVerdict v = softdown_close_block(loop_idx);
+    const SoftVerdict v = softdown_close_block(loop_idx, final_pass);
 
     if (v.quarantine) {
         quarantine_blocks(v.first_blk, loop_idx, v.base_slot);
         recompute_pass_ranks();
     }
 
-    /* Stamp the verdict and publish into the ring buffer. If a carried short-pass
-     * check quarantined earlier blocks in [v.first_blk .. loop_idx-1], mark them too. */
+    /* Stamp the verdict and publish into the ring buffer under s_loop_mux so
+     * GET /loops never observes a torn or overwritten slot on ring wraparound.
+     * If a carried short-pass check quarantined earlier blocks in
+     * [v.first_blk .. loop_idx-1], mark them in the same critical section. */
     if (row) {
         row->soft_mask   = v.soft_mask;
         row->trip_mask   = v.trip_mask;
         row->mean_mask   = v.mean_mask;
         row->quarantined = v.quarantine ? 1 : 0;
         row->clear_sig   = v.clear_sig;
+        portENTER_CRITICAL(&s_loop_mux);
         int seq = g_blocks.loop_hist_n;
         if (v.quarantine && v.first_blk < loop_idx) {
             int oldest = seq > LOOP_HIST ? seq - LOOP_HIST : 0;
@@ -682,9 +702,10 @@ static SoftVerdict record_loop(double loop_mean, int loop_idx)
                 g_blocks.loop_hist[b % LOOP_HIST].quarantined = 1;
         }
         g_blocks.loop_hist[seq % LOOP_HIST] = *row;
+        __atomic_store_n(&g_blocks.loop_hist_n, seq + 1, __ATOMIC_RELEASE);
+        portEXIT_CRITICAL(&s_loop_mux);
         if (seq == LOOP_HIST)
             evlog("Block history full (%d blocks) - keeping newest %d", LOOP_HIST, LOOP_HIST);
-        __atomic_store_n(&g_blocks.loop_hist_n, seq + 1, __ATOMIC_RELEASE);
     }
     return v;
 }
@@ -701,7 +722,7 @@ static void publish_valid(void)
 /* ── Block close ───────────────────────────────────────────────────────
  * One measuring pass is one block. Closing one freezes the per-block σ, appends
  * the /loops row and checks for soft-down. Returns the SoftVerdict. */
-static SoftVerdict close_block(int block_idx)
+static SoftVerdict close_block(int block_idx, bool final_pass)
 {
     double m = 0.0, s = 0.0;
     if (s_blk_n >= 1) m = s_blk_sum / s_blk_n;
@@ -710,7 +731,7 @@ static SoftVerdict close_block(int block_idx)
         s = v > 0.0 ? sqrt(v) : 0.0;
     }
     g_blocks.loop_sigma = s;             // "last closed block" in /status
-    SoftVerdict v = record_loop(m, block_idx); // before the clear of the sums
+    SoftVerdict v = record_loop(m, block_idx, final_pass); // before the clear of the sums
     recompute_pass_ranks();
     s_blk_sum = s_blk_sumsq = 0.0;
     s_blk_n   = 0;
@@ -776,7 +797,9 @@ static void session_reset(void)
 
     g_blocks.loop_sigma      = 0.0;
     g_blocks.loops_done      = 0;
+    portENTER_CRITICAL(&s_loop_mux);
     __atomic_store_n(&g_blocks.loop_hist_n, 0, __ATOMIC_RELEASE);
+    portEXIT_CRITICAL(&s_loop_mux);
     g_blocks.sigma_lo        = 0.0;
     g_blocks.sigma_hi        = 0.0;
     g_run.cal_did_sweep   = false;
@@ -902,7 +925,7 @@ static bool round_begin(Session *s)
      * candidate points (after each scoring pass, before the pass): it sweeps only
      * when the dynamic interval has run out. `?cal=0` never sweeps. */
     if (round > 1) {
-        /* `cal_did_sweep` means "a sweep ran somewhere in this round"
+        /* `cal_did_sweep` means "a sweep ran since the previous block"
          * (its /loops row): the round has several candidate points and
          * most of them skip. */
         g_run.cal_did_sweep = false;
@@ -990,11 +1013,10 @@ static void item_measure(const Session *s, int j, int main_combos)
     const bool euro = s->euro;
     const int  nm = s->nm, fix = s->fix;
 
-    /* ⛔ NO mid-round block boundary. A round is one block, so
+    /* ⛔ No block boundary inside a measuring pass. A pass is one block, so
      * every block of a session holds the same item count. */
 
-    /* Uncapped and unrepeated within the round, so slot i IS this
-     * round's combination i. */
+    /* Uncapped and unrepeated within the pass: every i comes up once. */
     int i  = s_perm[j];
     int mi = i % main_combos;
     int ei = euro ? (i / main_combos) : 0;
@@ -1117,15 +1139,14 @@ static RoundEnd round_run(Session *s)
     }
 
     /* ── The pass's own sweep  ──────────────────────────────────
-     * The scoring is 1240 of a Eurojackpot round's ~1340 measurement cycles,
-     * so without this the pass — the only phase that writes results[] —
-     * would start on an operating point certified the better part of an
-     * hour earlier, while `raw_sigma` is non-stationary per node on a
-     * timescale of minutes. The sweep costs its budget (10 s
-     * default) against a round of tens of minutes.
+     * Default Eurojackpot scoring is 1240 windows (~2.5 h at ?srun=5 and 40 %
+     * gap), so without this the pass — the only phase that writes results[] —
+     * could start on an operating point certified long before, while `raw_sigma`
+     * is non-stationary per node on a timescale of minutes. The sweep costs its
+     * budget (10 s default) against a multi-hour round.
      *
-     * It is NOT a block boundary: the scoring span and the pass are already
-     * separate, so a rung that moves here moves between blocks.
+     * It is NOT a block boundary: it runs outside any measuring pass, so a rung
+     * that moves here never shifts mid-block.
      *
      * It also makes the /loops camera fields answerable: camera_calibrate()
      * resets the statistics, so `cam_sig`/`cam_rsig`/`cam_px` on the pass
@@ -1223,10 +1244,18 @@ static RoundEnd round_run(Session *s)
         last_combo = pass_total > 0 ? (int)s_perm[pass_total - 1] : -1;
 
         /* Each measuring pass closes as its own block (/loops + soft-down).
-         * Short passes (< NODE_SOFT_MIN_N) carry their soft-down sums over to
-         * the next pass; compaction waits until the check completes so
-         * quarantine_blocks() and trip_record_range() still see every row. */
-        SoftVerdict v = close_block(s->block);
+         * Pass sums carry over until > half of live nodes reach NODE_SOFT_MIN_N;
+         * compaction waits for that check (so quarantine_blocks() and
+         * trip_record_range() still see every row) unless a sweep runs between
+         * passes — sweep() drops open pass sums and compacts immediately.
+         * On the final pass of a round (or when the next pass would force
+         * compaction), judge if >= 2 nodes (or the lone live node) reached
+         * NODE_SOFT_MIN_N; otherwise drop the carried sums. */
+        bool final_pass = (!meas_cont && mp + 1 >= mpasses)
+                          || s->space_full
+                          || g_arch.runs_completed >= NUM_RUNS
+                          || (g_cfg.unlimited && g_arch.runs_completed + full_combos > NUM_RUNS);
+        SoftVerdict v = close_block(s->block, final_pass);
         if (v.quarantine)
             combo_pass_rollback();
         s->block++;
@@ -1270,6 +1299,7 @@ static RoundEnd round_run(Session *s)
     softdown_drop_pass();
     compact_rows();
     combo_round_close();
+    if (g_ctl.abort_requested) return ROUND_LAST;
     return ROUND_NEXT;
 }
 
@@ -1285,17 +1315,19 @@ static void session_close_open_block(const Session *s)
 /* ── The session: ROUNDS until Abort ──────────────────────────────
  *
  * calibrate → Phase 0 scoring → every combination of the scored pool measured
- * EXACTLY ONCE, in one Fisher–Yates random order → score again. No gate
+ * ?mpasses= times, each pass in a fresh Fisher–Yates order → score again. No gate
  * between scoring and the pass. It ends on Abort, after SESSION_MAX_MS, or when
- * the full table is full (without one: when results[] is). The ROUND
- * boundary is the only block boundary: the pass parks there, the block
- * closes — the unit of the /loops row and the pass's soft-down check — and the
- * camera sweep runs before the next round scores.
+ * the full table is full (without one: when results[] is). Every
+ * measuring pass is one block: at its end the block closes — the unit of the
+ * /loops row; pass soft-down sums carry across passes until > half of live
+ * nodes reach NODE_SOFT_MIN_N (unless a sweep drops them or the round ends) —
+ * and a camera sweep may run before the next pass or the next round.
  *
  * results[] fills in MEASUREMENT order (results[j] = j-th item measured, its
  * combination id in .index) and ACCUMULATES across rounds, so the prefix
  * [0..runs_completed) is always the complete record: publishing and an abort
- * both read it directly. ⚠ pass_compact() runs at every round
+ * both read it directly. ⚠ pass_compact() runs after a pass's soft-down check,
+ * after a sweep between passes, before an overflowing pass, and at the round
  * boundary, after which the prefix is the extremes plus survivors, not every
  * row measured; the moments of the dropped ones are in s_drop_* (archive.c). */
 void elotto_task(void *pvParam)
@@ -1307,14 +1339,14 @@ void elotto_task(void *pvParam)
     session_plan(s);
 
     /* ── Rounds ────────────────────────────────────────────────────────
-     * Every session is rounds: score, measure that pool once,
+     * Every session is rounds: score, measure that pool ?mpasses= times,
      * score again. No pool-confirmation gate. Each round re-scores every
      * number from scratch and keeps only as many of the best as fit `runs_cap`
      * measurement runs. When it ends: comment above elotto_task().
      *
      * results[] keeps filling across rounds — nothing is cleared between them —
      * so every ranking and the pass mean/σ run on the union of all rounds
-     * measured so far. Each round is closed as its own block. */
+     * measured so far. Each measuring pass is closed as its own block. */
     RoundEnd end = session_open(s) ? ROUND_NEXT : ROUND_ABORTED;
     while (end == ROUND_NEXT) end = round_run(s);
     if (end == ROUND_ABORTED) session_close_open_block(s);

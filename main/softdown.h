@@ -63,5 +63,9 @@ void softdown_drop_pass(void);
 void softdown_pass_start(int block_idx, int base_slot);
 /* Mean and σ per node of the open block, MAX_NODES each. */
 void softdown_block_stats(double *mean, double *sigma);
-/* Checks the pass sums (carrying over if < NODE_SOFT_MIN_N) and clears block stats. */
-SoftVerdict softdown_close_block(int block_idx);
+/* Checks the pass sums (carrying over when <= half of live nodes reached
+ * NODE_SOFT_MIN_N, unless `final_pass` is true: at the end of a round or
+ * before forced compaction, judge if at least 2 nodes — or the lone live
+ * node — reached NODE_SOFT_MIN_N, otherwise drop the carried sums) and
+ * clears block stats. */
+SoftVerdict softdown_close_block(int block_idx, bool final_pass);

@@ -15,8 +15,8 @@ holds the terms, the scales and what is specific to each column.
 - **q** — N(0,1) transform of Q for k independent nodes: exact saddlepoint `r*` (`q_two_rstar()`) for two-sided channels (Z, Disp), moment-matched Gamma Wilson–Hilferty (`q_one_wh()`) for one-sided channels (Mau, Ser, Byt), so channels and items with different k compare on one near-normal scale without right skew.
 - **R = (Σ w·q + w_sync·Sync)/√(Σ w²)** over the channels present; Sync enters as the z of `window_sync()`.
 
-λ 0,5, ten nodes, one channel, everywhere Σu² = 10: all at +1 → q 5,58; five at 1,41 → 2,48; three at 1,83 → 1,24; one at 3,16 → 0; five at +1 and five at −1 → −0,62. All at 0 → −1,24. λ = 0 ranks the strength only, λ = 1 the common direction only.
-⚠ R has mean 0 and σ 1 for noise but is right-skewed (Q is a χ²-like square): do not read it as a normal z, 3 to 4 is ordinary among hundreds of items.
+λ 0,5, ten nodes, one two-sided channel (Z, Disp), everywhere Σu² = 10: all at +1 → q 2,79; five at 1,41 → 1,83; three at 1,83 → 1,29; one at 3,16 → 0,43; five at +1 and five at −1 → −0,59. All exactly 0 → −14,56 (such a window does not occur by chance). λ = 0 ranks the strength only, λ = 1 the common direction only.
+R of noise has mean 0, σ 1 and almost no skew, so it reads like a normal z: by chance about 1 in 740 measurements reaches 3. ⚠ A table shows the largest of many: judge a top row by its **Chance** column, not by R alone.
 ⚠ The columns are Σu/√k over the combined nodes and are rounded; R comes from the per-node values and cannot be recomputed from them.
 **Scoring**: every window has its own R and its own ranking (`scorelog.c`, `/extremes?meas=1`). A number is worth ΣR/√n over its n measurements; +2 and −2 in Z on two passes both count as unusual.
 ⚠ Ser and Byt are stored per row in thousandths (clipped at ±32; `run_ser()` / `run_byt()`): the `results[]` row is 44 bytes. R takes the raw value.
