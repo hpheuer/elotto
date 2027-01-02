@@ -62,6 +62,11 @@ def ref(q):
         g = p.get; mode = g('mode', 0); cap = g('maxruns', 100); ps = g('passes', 20); mps = g('mpasses', 1); fix = g('fix', 0)
         if not any(g(k, 1) > 0 for k in KEYS[1:]): raise ValueError
         if ps == 0 and cap or mps == 0 and cap == 0 or fix and (cap == 0 or not (3 <= fix <= 6 if mode else 2 <= fix <= 5)) or 'gap' in p and 'gappct' in p: raise ValueError
+        if cap > 0 and mps != 1:
+            nm = 6 if mode else 5
+            min_two = (nm - fix + 1) if fix < nm else 0
+            if not mode and (min_two == 0 or 3 < min_two): min_two = 3
+            if min_two == 0 or cap < min_two: raise ValueError
     except ValueError: return None
     run = g('run', 5000); srun = g('srun', run)
     if not any(g(k, 1) > 0 for k in KEYS[1:] if k != 'ksync') and (srun < 500 or cap and run < 500): return None
@@ -70,7 +75,7 @@ def ref(q):
 
 def queries(R, n):
     V = {'mode': '0 1 2', 'run': '0.2 5 90 1.5 0.19 90.1 nan inf 1e1', 'srun': '0.2 3 91 2.25', 'gap': '0 0.05 2 2.1 -1', 'gappct': '0 5 100 101 5.5',
-         'fix': '0 1 2 3 5 6 7', 'maxruns': '-1 0 1 9 100 1000 1001', 'passes': '0 1 20 255 256', 'mpasses': '-1 0 1 5 255 256', 'confirm': '0 1 01', 'cal': '0 6000 120000 120001',
+         'fix': '0 1 2 3 5 6 7', 'maxruns': '-1 0 1 2 3 6 7 9 100 1000 1001', 'passes': '0 1 20 255 256', 'mpasses': '-1 0 1 5 255 256', 'confirm': '0 1 01', 'cal': '0 6000 120000 120001',
          'unlimited': '1 0 x', 'fakepool': '0 1', **{k: '0 1 0.8 1.01 -0.1 80' for k in KEYS}, 'went': '1', 'kdn': '0.5', 'loops': '', 'nix': '3', '': 'x'}
     bad = ['', ' 1', '1 ', '%31', '1%00', '%2', '9' * 31, '9' * 32, '+1', '0x10', '1%2E5', 'NaN', '.5', '1.']
     for run in ('0.2', '0.499', '0.5', '3'):      # Sync alone needs a window that has it

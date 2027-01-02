@@ -341,7 +341,7 @@ _Static_assert(MAX_NODES <= 16, "per-node masks are node_mask_t (uint16_t)");
 
 // Health record of one block (= the pass of one round), one row of /loops: raw
 // offset and σ per node, camera health at the close, the soft-down verdict.
-/* ⚠ Blocks past LOOP_HIST are not recorded. 1024 x 472 B = 472 KB of PSRAM. */
+/* Ring buffer of the newest LOOP_HIST closed blocks. 1024 x 472 B = 472 KB of PSRAM. */
 #define LOOP_HIST 1024
 typedef struct {
     float    mean;         // combined per-run raw z mean over the loop
@@ -532,7 +532,7 @@ extern RunStatus g_run;
 typedef struct {
     double           loop_sigma;          // per-run σ of the LAST CLOSED BLOCK (1.0 = ideal)
     int              loops_done;          // BLOCKS closed
-    int              loop_hist_n;         // entries valid in loop_hist[] (<= LOOP_HIST)
+    int              loop_hist_n;         // total blocks written to loop_hist[] ring (newest LOOP_HIST kept)
     double           sigma_lo, sigma_hi;  // min / max per-block combined σ across the session
     LoopStat        *loop_hist;           // per-block health table (LOOP_HIST entries,
                                           // PSRAM; NULL if the allocation failed, in

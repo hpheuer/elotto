@@ -485,6 +485,21 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
                 "fix= for 6 of 49 must be 0 or " EL_STR(FIX_MIN_49) "..6");
     }
 
+    /* Never repeat a single combination back-to-back in place: mpasses != 1
+     * requires the pool to hold at least 2 combinations. Smallest >1 space is
+     * C(nm+1-fix, nm-fix) = nm-fix+1 (when fix < nm), or C(3,2) = 3 for Euro
+     * bonus. 6-of-49 with fix=6 always yields 1 combination. */
+    if (r->runs_cap > 0 && r->mpasses != 1) {
+        bool eu = (r->mode == MODE_EUROJACKPOT);
+        int  nm = eu ? 5 : 6;
+        int  min_two = (r->fix < nm) ? (nm - r->fix + 1) : 0;
+        if (eu && (min_two == 0 || 3 < min_two)) min_two = 3;
+        if (min_two == 0 || r->runs_cap < min_two)
+            return start_refuse(&e,
+                "mpasses != 1 needs at least 2 combinations per round "
+                "(never repeat a single target in place)");
+    }
+
     /* One gap rule per start: seconds for both phases, or a percent of
      * each phase's own window. */
     if (r->gap_ms >= 0 && r->gap_pct >= 0)

@@ -584,8 +584,9 @@ esp_err_t loops_handler(httpd_req_t *req)
         httpd_query_key_value(qry, "ev", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0)
         return evlog_send(req);
 
-    int n = g_blocks.loop_hist ? __atomic_load_n(&g_blocks.loop_hist_n, __ATOMIC_ACQUIRE) : 0;
-    if (n > LOOP_HIST) n = LOOP_HIST;
+    int total = g_blocks.loop_hist ? __atomic_load_n(&g_blocks.loop_hist_n, __ATOMIC_ACQUIRE) : 0;
+    int n = total < LOOP_HIST ? total : LOOP_HIST;
+    int first = total - n;
     int len = snprintf(buf, sizeof(buf),
         "{\"loops_done\":%d,\"stored\":%d,\"cap\":%d,"
         "\"drift_slope\":%.5f,\"drift_t\":%.2f,"
@@ -597,7 +598,8 @@ esp_err_t loops_handler(httpd_req_t *req)
 
     for (int i = 0; i < n; i++) {
         if (req->user_ctx == ELOTTO_SEND_FAILED) break;
-        const LoopStat *L = &g_blocks.loop_hist[i];
+        int seq = first + i;
+        const LoopStat *L = &g_blocks.loop_hist[seq % LOOP_HIST];
         int nn = L->nodes ? L->nodes : 1;
         if (nn > MAX_NODES) nn = MAX_NODES;
         len = snprintf(buf, sizeof(buf),
@@ -606,7 +608,7 @@ esp_err_t loops_handler(httpd_req_t *req)
             "\"cal_ms\":%lu,"
             "\"win_ms\":%.1f,\"gap_ms\":%.1f,\"clear_sig\":%.3f,\"quar\":%d,"
             "\"nodes\":%d,\"n\":[",
-            i ? "," : "", i + 1, (unsigned long)L->t_s,
+            i ? "," : "", seq + 1, (unsigned long)L->t_s,
             fin0(L->mean_n[0]), fin0(L->mean), fin0(L->sigma), (unsigned long)L->cal_ms,
             fin0(L->win_ms), fin0(L->gap_ms), fin0(L->clear_sig), (int)L->quarantined, nn);
         elotto_chunk_buf(req, buf, len, sizeof(buf));
@@ -847,14 +849,15 @@ static esp_err_t extremes_combos(httpd_req_t *req, int want, int from, int sort_
         return ESP_OK;
     }
     int pos = 0;
+    int dropped = combo_sum_dropped();
     bool first = true;
     #define COMBO_ROW_MAX 288
     if (page) {
         int span = combo_sum_count();
         if (from > span) from = span;
         int next = from + FULL_PAGE < span ? from + FULL_PAGE : span;
-        pos = snprintf(pg, sizeof(pg), "{\"span\":%d,\"from\":%d,\"next\":%d,\"rows\":[",
-                       span, from, next);
+        pos = snprintf(pg, sizeof(pg), "{\"span\":%d,\"from\":%d,\"next\":%d,\"dropped\":%d,\"rows\":[",
+                       span, from, next, dropped);
         for (int i = from; i < next; ) {
             if (req->user_ctx == ELOTTO_SEND_FAILED) break;
             int n = combo_sum_rows(i, next, cb, 64, &i);
@@ -876,8 +879,8 @@ static esp_err_t extremes_combos(httpd_req_t *req, int want, int from, int sort_
         if (sort_by < 0 || sort_by >= COMBO_SORT_N) sort_by = COMBO_SORT_SCORE;
         int n = combo_sum_top(cb, want, sort_by, low, &total, &held);
         pos = snprintf(pg, sizeof(pg),
-                       "{\"total\":%d,\"held\":%d,\"sort\":\"%s\",\"dir\":\"%s\",\"rows\":[",
-                       total, held, COMBO_SORT_NAME[sort_by], low ? "low" : "high");
+                       "{\"total\":%d,\"held\":%d,\"dropped\":%d,\"sort\":\"%s\",\"dir\":\"%s\",\"rows\":[",
+                       total, held, dropped, COMBO_SORT_NAME[sort_by], low ? "low" : "high");
         for (int j = 0; j < n; j++) {
             if (req->user_ctx == ELOTTO_SEND_FAILED) break;
             if (pos > (int)sizeof(pg) - COMBO_ROW_MAX - 3) {

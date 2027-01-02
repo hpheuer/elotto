@@ -6,17 +6,21 @@
 #include "nodes.h"
 #include "focus.h"
 
-/* Which nodes entered a combine of the open block. The check at
- * the close reads it to decide whether a trip could have contaminated anything. */
+/* Which nodes entered a combine of the current pass check span (may cover
+ * several short measuring passes when full_combos < NODE_SOFT_MIN_N). */
 static node_mask_t s_blk_contrib;
 
 /* Consecutive clean checks while a node is soft_down (sticky clear). */
 static uint8_t s_soft_clean[MAX_NODES];
 
-/* Per-node z sums of the windows one soft-down check judges: the open pass
- * block, and the scoring windows since the last softdown_check_score(). */
+/* Per-node z sums:
+ *  - s_blk_nsum:   THIS single measuring pass (for the /loops row, always cleared).
+ *  - s_pass_nsum:  carried across short measuring passes until NODE_SOFT_MIN_N.
+ *  - s_score_nsum: carried across scoring passes until NODE_SOFT_SCORE_N. */
 typedef struct { double s, ss; int n; } NodeSum;
-static NodeSum s_blk_nsum[MAX_NODES], s_score_nsum[MAX_NODES];
+static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES], s_pass_nsum[MAX_NODES];
+static int     s_pass_first_blk = -1;
+static int     s_pass_base_slot = 0;
 static void node_sum_add(NodeSum *acc, const WindowMeas *w)
 {
     for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
@@ -58,11 +62,13 @@ static void soft_floor_keep(bool *want, const double *score, const bool *ok,
     }
 }
 
-/* The one check behind soft-down, on per-node sums `acc`: a pass block
- * (block_idx >= 0) or scoring windows (block_idx -1, softdown_check_score()).
- * Both trip, and both count towards the clean streak. Nodes with fewer than
- * min_n windows are not judged. */
-static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
+/* The one check behind soft-down, on per-node sums `acc`: a pass span
+ * (block_idx >= 0, covering blocks [first_blk .. block_idx] from base_slot) or
+ * scoring windows (block_idx -1, softdown_check_score()). Both trip, and both
+ * count towards the clean streak. Nodes with fewer than min_n windows are not
+ * judged. */
+static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx,
+                              int first_blk, int base_slot)
 {
     /* Soft downweight — sticky, min-k protected, trigger-block quarantine.
      *
@@ -188,30 +194,32 @@ static SoftVerdict soft_judge(const NodeSum *acc, int min_n, int block_idx)
              * there is nothing to quarantine; one that was still combining did
              * contaminate them. s_blk_contrib is the mask of nodes that really
              * entered this block's combines. */
+            bool first_trip = !g_net.nodes[i].soft_down;
             bool contaminated = block_idx >= 0 && (s_blk_contrib & (1u << i)) != 0;
             printf("node %d: soft-down %s (block mean=%.3f σ=%.3f)%s\n", i,
-                   g_net.nodes[i].soft_down ? "still tripped" : "tripped (sticky)",
+                   first_trip ? "tripped (sticky)" : "still tripped",
                    mean_i[i], sig_i[i],
                    contaminated ? " — block quarantined" : "");
             if (contaminated) out.quarantine = true;
-            /* Before anything else touches results[] or resets s_score_nsum[]:
-             * record the measurements that carried the spread. In scoring, only
-             * on the initial trip (matching evlog), so a persistently loud node
-             * cannot fill all TRIPX_SCORE_MAX slots. */
-            if (block_idx >= 0)
-                trip_record(block_idx, i, mean_i[i], sig_i[i]);
-            else if (!g_net.nodes[i].soft_down)
+            /* Before anything else touches results[] or resets the sums:
+             * record the measurements that carried the spread. Only on the
+             * initial trip (or when this pass span was actually contaminated),
+             * so a persistently loud node across many measuring passes cannot
+             * fill all TRIPX_PASS_MAX slots or flood the 48-line event ring. */
+            if (block_idx >= 0) {
+                if (first_trip || contaminated)
+                    trip_record_range(first_blk, block_idx, base_slot, i, mean_i[i], sig_i[i]);
+            } else if (first_trip) {
                 trip_record_score(i, acc[i].n, mean_i[i], sig_i[i]);
+            }
             calibrate_shorten("soft-down");
             out.trip_mask |= (node_mask_t)(1u << i);
-            /* The scoring checks every pass and the event ring holds 48 lines:
-             * there only the trip itself is logged, not every "still". */
-            if (block_idx >= 0 || !g_net.nodes[i].soft_down)
-              evlog("%s: %s %s (sigma %.2f, bar %.2f)%s", what,
-                  i == 0 ? "master" : g_net.nodes[i].ip,
-                  g_net.nodes[i].soft_down ? "still soft-down" : "SOFT-DOWN",
-                  sig_i[i], trip_bar,
-                  contaminated ? ", block quarantined" : "");
+            if (first_trip || contaminated)
+                evlog("%s: %s %s (sigma %.2f, bar %.2f)%s", what,
+                    i == 0 ? "master" : g_net.nodes[i].ip,
+                    first_trip ? "SOFT-DOWN" : "still soft-down",
+                    sig_i[i], trip_bar,
+                    contaminated ? ", block quarantined" : "");
             g_net.nodes[i].soft_down = 1;
             s_soft_clean[i] = 0;
         } else if (g_net.nodes[i].soft_down && g_net.nodes[i].ok && have_stats[i]) {
@@ -264,7 +272,7 @@ void softdown_check_score(void)
         if (s_score_nsum[i].n >= NODE_SOFT_SCORE_N) ready++;
     }
     if (2 * ready <= live) return;
-    soft_judge(s_score_nsum, NODE_SOFT_SCORE_N, -1);
+    soft_judge(s_score_nsum, NODE_SOFT_SCORE_N, -1, -1, 0);
     for (int i = 0; i < MAX_NODES; i++)
         if (s_score_nsum[i].n >= NODE_SOFT_SCORE_N) s_score_nsum[i] = (NodeSum){0};
 }
@@ -272,6 +280,7 @@ void softdown_check_score(void)
 void softdown_add_item(const WindowMeas *w)
 {
     node_sum_add(s_blk_nsum, w);
+    node_sum_add(s_pass_nsum, w);
     if (w->k > 0) s_blk_contrib |= w->mask;
 }
 
@@ -286,6 +295,22 @@ void softdown_drop_score(void)
     archive_drop_score();
 }
 
+void softdown_drop_pass(void)
+{
+    memset(s_pass_nsum, 0, sizeof(s_pass_nsum));
+    s_blk_contrib    = 0;
+    s_pass_first_blk = -1;
+    s_pass_base_slot = 0;
+}
+
+void softdown_pass_start(int block_idx, int base_slot)
+{
+    if (s_pass_first_blk < 0) {
+        s_pass_first_blk = block_idx;
+        s_pass_base_slot = base_slot;
+    }
+}
+
 void softdown_block_stats(double *mean, double *sigma)
 {
     for (int i = 0; i < MAX_NODES; i++)
@@ -294,9 +319,30 @@ void softdown_block_stats(double *mean, double *sigma)
 
 SoftVerdict softdown_close_block(int block_idx)
 {
-    SoftVerdict v = soft_judge(s_blk_nsum, NODE_SOFT_MIN_N, block_idx);
     memset(s_blk_nsum, 0, sizeof(s_blk_nsum));
-    s_blk_contrib = 0;
+    int ready = 0, live = 0;
+    for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++) {
+        if (!g_net.nodes[i].ok) continue;
+        live++;
+        if (s_pass_nsum[i].n >= NODE_SOFT_MIN_N) ready++;
+    }
+    int fblk  = (s_pass_first_blk >= 0) ? s_pass_first_blk : block_idx;
+    int bslot = (s_pass_first_blk >= 0) ? s_pass_base_slot : g_run.round_base;
+    if (2 * ready <= live) {
+        SoftVerdict v = { .checked = false, .first_blk = fblk, .base_slot = bslot };
+        for (int i = 0; i < g_net.node_count && i < MAX_NODES; i++)
+            if (g_net.nodes[i].soft_down) v.soft_mask |= (node_mask_t)(1u << i);
+        return v;
+    }
+    SoftVerdict v = soft_judge(s_pass_nsum, NODE_SOFT_MIN_N, block_idx, fblk, bslot);
+    v.checked   = true;
+    v.first_blk = fblk;
+    v.base_slot = bslot;
+    for (int i = 0; i < MAX_NODES; i++)
+        if (s_pass_nsum[i].n >= NODE_SOFT_MIN_N) s_pass_nsum[i] = (NodeSum){0};
+    s_blk_contrib    = 0;
+    s_pass_first_blk = -1;
+    s_pass_base_slot = 0;
     return v;
 }
 
@@ -304,6 +350,6 @@ void softdown_session_begin(void)
 {
     memset(s_soft_clean, 0, sizeof(s_soft_clean));
     memset(s_blk_nsum, 0, sizeof(s_blk_nsum));
-    s_blk_contrib = 0;
+    softdown_drop_pass();
     softdown_drop_score();
 }

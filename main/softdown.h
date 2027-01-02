@@ -45,7 +45,10 @@
 typedef struct {
     node_mask_t mean_mask, trip_mask, soft_mask;
     float       clear_sig;
-    bool        quarantine;     /* a tripping node was in the block's combine */
+    bool        quarantine;     /* a tripping node was in the checked span's combine */
+    bool        checked;        /* true = soft_judge ran; false = short pass carried over */
+    int         first_blk;      /* first block index covered by this check */
+    int         base_slot;      /* results[] index where first_blk began */
 } SoftVerdict;
 
 void softdown_session_begin(void);
@@ -53,9 +56,12 @@ void softdown_add_item(const WindowMeas *w);    /* a window of the pass */
 void softdown_add_score(const WindowMeas *w);   /* a window of the scoring */
 /* End of a scoring pass. */
 void softdown_check_score(void);
-/* A sweep ran: forget the scoring windows still waiting for a check. */
+/* A sweep ran: forget the windows still waiting for a check. */
 void softdown_drop_score(void);
+void softdown_drop_pass(void);
+/* Marks the start of a measuring pass for carried short-pass checks. */
+void softdown_pass_start(int block_idx, int base_slot);
 /* Mean and σ per node of the open block, MAX_NODES each. */
 void softdown_block_stats(double *mean, double *sigma);
-/* Checks the open block and starts the next one. The caller quarantines. */
+/* Checks the pass sums (carrying over if < NODE_SOFT_MIN_N) and clears block stats. */
 SoftVerdict softdown_close_block(int block_idx);

@@ -54,7 +54,8 @@ static struct { int round, round_base, scoring_pass, scoring_euro; bool cal_did_
 static float *s_node_z;
 static node_mask_t s_blk_contrib; static uint8_t s_soft_clean[MAX_NODES]; static int n_trip_rec;
 typedef struct { double s,ss; int n; } NodeSum;
-static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES];
+static NodeSum s_score_nsum[MAX_NODES], s_blk_nsum[MAX_NODES], s_pass_nsum[MAX_NODES];
+static int s_pass_first_blk = -1, s_pass_base_slot = 0;
 typedef struct { double znode[MAX_NODES]; bool have[MAX_NODES]; int k; node_mask_t mask; double z; float u[AGREE_COLS][MAX_NODES]; } WindowMeas;
 static struct { char fault[112]; bool abort_requested; } g_ctl;
 typedef NodeStatusT NodeStatus;
@@ -76,17 +77,17 @@ static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_ex
 m=re.search(r'^typedef struct \{[^}]*\} SoftVerdict;\n',H,re.M); verdict=m.group(0)
 for x in (r'typedef struct \{[^}]*\} PairAcc;', r'static PairAcc s_pair.*', r'static int +s_span_n.*', r'static int64_t s_span_ms.*', r'static int +s_span_nseg.*', r'static int +s_ref_nseg.*', r'static struct \{[^}]*\} s_drift;'): verdict+=re.search('^'+x+r'\n',S,re.M).group(0)
 out+=verdict
-for n in ['archive_store_score','archive_drop_score','combo_ensure_cap','combo_round_begin','combo_pass_begin','combo_item_add','combo_pass_rollback','combo_crit','combo_sum_top','combo_sum_count','combo_sum_rows','trip_offer','trip_count_kind','trip_commit','trip_hist_copy','trip_record','trip_record_score']: out+=fn(n)+'\n'
-out+='#define trip_record(b,i,m,s) (n_trip_rec++, (trip_record)(b,i,m,s))\n#define trip_record_score(i,c,m,s) (n_trip_rec++, (trip_record_score)(i,c,m,s))\n'
-for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_add','node_sum_sigma','soft_judge','softdown_add_score','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','q_two_rstar','q_one_wh','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
-out+='#undef trip_record\n#undef trip_record_score\n'
+for n in ['archive_store_score','archive_drop_score','combo_ensure_cap','combo_crit','combo_top_offer','combo_round_close','combo_round_begin','combo_pass_begin','combo_item_add','combo_pass_rollback','combo_sum_top','combo_sum_count','combo_sum_dropped','combo_sum_rows','trip_offer','trip_count_kind','trip_commit','trip_hist_copy','trip_record_range','trip_record','trip_record_score']: out+=fn(n)+'\n'
+out+='#define trip_record_range(f,l,b,i,m,s) (n_trip_rec++, (trip_record_range)(f,l,b,i,m,s))\n#define trip_record(b,i,m,s) (n_trip_rec++, (trip_record)(b,i,m,s))\n#define trip_record_score(i,c,m,s) (n_trip_rec++, (trip_record_score)(i,c,m,s))\n'
+for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_add','node_sum_sigma','soft_judge','softdown_add_score','softdown_check_score','softdown_drop_score','softdown_drop_pass','softdown_pass_start','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','q_two_rstar','q_one_wh','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
+out+='#undef trip_record_range\n#undef trip_record\n#undef trip_record_score\n'
 out+='''
 #undef printf
 /* soft-down: sd[i] over n windows (exact mean 0 and σ sd), then one check. pass = 1: as block 0. Returns the soft mask;
  * info: quarantine, trip origins, windows of node 0 left over */
 EX void soft_reset(int nodes){memset(&g_net,0,sizeof g_net);g_net.node_count=nodes;for(int i=0;i<nodes;i++)g_net.nodes[i].ok=true;
   memset(s_soft_clean,0,sizeof s_soft_clean);memset(s_score_nsum,0,sizeof s_score_nsum);memset(s_blk_nsum,0,sizeof s_blk_nsum);
-  s_score_win=NULL;s_node_z=NULL;archive_drop_score();g_arch.trip_n=0;n_trip_rec=n_evlog=0;}
+  softdown_drop_pass();s_score_win=NULL;s_node_z=NULL;archive_drop_score();g_arch.trip_n=0;n_trip_rec=n_evlog=0;}
 /* one window of 10 nodes with Mau v on `node`; returns abort, k and the fault */
 EX int mau_step(int node,float v,int have,char *fault){WindowMeas w;memset(&w,0,sizeof w);memset(&g_ctl,0,sizeof g_ctl);soft_reset(10);strcpy(g_net.nodes[4].ip,"192.168.178.145");w.k=10;w.mask=1023;
   for(int i=0;i<10;i++)w.have[i]=i!=node||have;w.u[1][node]=v;w.u[1][9]=NAN;mau_check(&w);strcpy(fault,g_ctl.fault);int h=0;for(int i=0;i<10;i++)h+=w.have[i];return g_ctl.abort_requested*1000+w.k*20+h;}
@@ -140,10 +141,10 @@ EX int sc_trip_rec(int round,int spass,int euro,int node,int count,double mean,d
     else p[0]=p[1]=p[2]=p[3]=p[4]=0;}
   return t->n + (t->block==0?100:0) + (t->euro?10:0);}
 EX int soft_step(const double *sd,int n,int pass,int *info,int short3,double mean3){info[0]=0;
-  for(int i=0;i<g_net.node_count;i++){NodeSum*q=pass?&s_blk_nsum[i]:&s_score_nsum[i];int c=i==3?n-short3:n;double m=i==3?mean3:0;q->n+=c;q->s+=m*c;q->ss+=(sd[i]*sd[i]+m*m)*c;}
-  s_blk_contrib=(node_mask_t)((1u<<g_net.node_count)-1);
+  for(int i=0;i<g_net.node_count;i++){NodeSum*q=pass?&s_pass_nsum[i]:&s_score_nsum[i];int c=i==3?n-short3:n;double m=i==3?mean3:0;q->n+=c;q->s+=m*c;q->ss+=(sd[i]*sd[i]+m*m)*c;}
+  if(pass){for(int i=0;i<g_net.node_count;i++)if(!g_net.nodes[i].soft_down)s_blk_contrib|=(node_mask_t)(1u<<i);}
   if(pass) info[0]=softdown_close_block(0).quarantine; else softdown_check_score();
-  info[1]=n_trip_rec;info[2]=s_score_nsum[0].n;info[3]=n_evlog;int m=0;for(int i=0;i<g_net.node_count;i++)m|=(g_net.nodes[i].soft_down?1:0)<<i;return m;}
+  info[1]=n_trip_rec;info[2]=pass?s_pass_nsum[0].n:s_score_nsum[0].n;info[3]=n_evlog;int m=0;for(int i=0;i<g_net.node_count;i++)m|=(g_net.nodes[i].soft_down?1:0)<<i;return m;}
 /* session diagnostics: n windows z[n][10] (NaN = node absent) at t_ms[n], a sweep before window j where sw[j] */
 EX void diag(const double *z,const double *t,const uint8_t *sw,const int *seg,int n,double *o){
   soft_reset(10);memset(&g_diag,0,sizeof g_diag);memset(s_pair,0,sizeof s_pair);memset(&s_drift,0,sizeof s_drift);s_span_n=s_span_nseg=0;
@@ -169,7 +170,7 @@ EX int compact_q(const float *v,const uint8_t *quar,int n,int cap,int used,int16
   *nf=s_full_n-used; for(int j=0;j<*nf;j++) full[j]=full_row[used+j].index; return end; }
 EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
   return compact_q(v,NULL,n,cap,used,held,nh,full,nf); }
-EX void csum_reset(int mpasses){g_cfg.meas_passes=mpasses;s_csum_n=0;s_csum_round_base=0;s_csum_round_len=0;s_csum_open=false;s_csum_full_logged=false;}
+EX void csum_reset(int mpasses){g_cfg.meas_passes=mpasses;s_csum_n=0;s_csum_round_base=0;s_csum_round_len=0;s_csum_open=false;s_csum_dropped=0;s_csum_closed_ranked=0;memset(s_csum_top_n,0,sizeof s_csum_top_n);s_csum_full_logged=false;s_csum_oom_logged=false;}
 EX void csum_add(int idx,int n0,double key,double z,int valid){uint8_t nm[6]={(uint8_t)n0,0,0,0,0,0},eu[2]={0,0};combo_item_add(idx,nm,eu,key,z,valid!=0);}
 EX int csum_top_query(int sort_by,int low,int max,int *out_idx,double *out_val,int *total,int *held){
   ComboSum buf[COMBOSUM_TOP]; int n=combo_sum_top(buf,max,sort_by,low!=0,total,held);

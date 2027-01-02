@@ -248,6 +248,7 @@ int trip_hist_copy(TripRec *out, int max);
 /* Combination sums across Measuring passes (active when g_cfg.meas_passes != 1). */
 int combo_sum_top(ComboSum *out, int max, int sort_by, bool low, int *total, int *held);
 int combo_sum_count(void);
+int combo_sum_dropped(void);
 int combo_sum_rows(int from, int to, ComboSum *out, int max, int *next);
 
 /* ── The measuring side (elotto_task) ── */
@@ -257,6 +258,7 @@ void        archive_store(int slot, const WindowMeas *w);
 void        archive_store_score(const RunResult *r, const WindowMeas *w, uint16_t pass);
 void        archive_drop_score(void);
 void        combo_round_begin(int round, int full_combos);
+void        combo_round_close(void);
 void        combo_pass_begin(void);
 void        combo_item_add(int combo_idx, const uint8_t nums[6], const uint8_t euro[2],
                            double key, double z, bool valid);
@@ -264,7 +266,10 @@ void        combo_pass_rollback(void);
 void        recompute_pass_ranks(void);
 bool        pass_compact(void);
 void        quarantine_block(int block_idx);
+void        quarantine_blocks(int first_blk, int last_blk, int start_slot);
 void        trip_record(int block_idx, int node, double mean, double sigma);
+void        trip_record_range(int first_blk, int last_blk, int start_slot,
+                              int node, double mean, double sigma);
 void        trip_record_score(int node, int count, double mean, double sigma);
 void        wsig_note(const RunResult *r, const float *wsig, node_mask_t mask,
                       uint8_t spass, uint8_t spos);

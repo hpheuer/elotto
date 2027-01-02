@@ -61,6 +61,9 @@ ck('soft-down: pass block and scoring share the streak',[x[0] for x in g]==[0,0,
 g=soft([(2,49,0,10)]*2); ck('soft-down: a node short of windows is judged one pass later',[x[0] for x in g]==[0,8],g)
 g=soft([(2,49,0,10),(2,12,0)]+[(2,12,0)]*3); ck('soft-down: never judged without its peers',[x[0] for x in g]==[0,0,0,0,8],g)
 g=soft([(2,49,0)]*20); ck('soft-down: a camera that stays loud in the scoring is logged and origin-recorded once',g[-1][4]==1 and g[-1][2]==1,g[-1])
+g=soft([(2,10,1)]*2+[(1,10,1)]*8); ck('soft-down: short pass blocks carry over to 20 windows, trip and clear after 4 checks',[(x[0],x[1],x[3]) for x in g[:4]]==[(0,0,10),(8,1,0),(8,0,10),(8,0,0)] and g[-1][0]==0,g)
+g=soft([(2,25,1)]*20); ck('soft-down: a camera that stays loud in pass blocks is logged and origin-recorded once',g[-1][4]==1 and g[-1][2]==1,g[-1])
+a=soft([(1,10,1),(1,10,1,0,4)]); g=soft([(1,10,1),(1,10,1,0,4,1),(1,10,1,0,4)]); ck('soft-down: an offset step at a sweep resets carried pass sums',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
 a=soft([(1,24,0),(1,24,0,0,4)]); g=soft([(1,24,0),(1,24,0,0,4,1),(1,24,0,0,4)]); ck('soft-down: an offset step at a sweep is no trip',a[-1][0]==8 and g[-1][0]==0 and g[-1][3]==0,(a,g))
 # 0a1 scoring trip_record_score: top 3 within exact count, missing nodes (NAN), wraparound > 128, separate 6+6 quotas, e2e via soft_judge & sweep
 L.sc_trip_reset()
@@ -182,6 +185,16 @@ for eu in (False,True):
             pm=nm if fix>=nm else (50 if eu else 49) if fix else p+1
             bad+=f(p,q)>cap or not nm<=p or any(f(u,v)<=cap and f(u,v)>f(p,q) for u in range(nm,pm+1) if fix or u<=p for v in (range(2,q+1) if eu else (0,)))
 ck('unlimited_pool_sizes fits and is maximal',bad==0 and sizes(False,0,100)==(9,0),f'{bad} violations')
+bad_mt=0
+for eu in (False,True):
+    nm=5 if eu else 6
+    for fix in (0,*range(2 if eu else 3,nm+1)):
+        mt=(nm-fix+1) if fix<nm else 0
+        if eu and (mt==0 or 3<mt): mt=3
+        for cap in range(1,20):
+            p,q=sizes(eu,fix,cap); c=math.comb(p-fix,nm-fix)*(math.comb(q,2) if eu else 1)
+            bad_mt+=(c>=2)!=(mt>0 and cap>=mt)
+ck('mpasses>=2 min_two closed form matches unlimited_pool_sizes',bad_mt==0,f'{bad_mt} violations')
 def W(*w): L.setw((d*7)(*w))
 # 1 the key R from first principles: one window alone, null moments by enumeration of E[..]
 SIDE=(0,-1,1,0,1)
@@ -362,7 +375,7 @@ s_sm, _, _   = ctop(1)   # sum   = ΣR:    idx 3 (6.0), idx 1 (5.0), idx 2 (4.0)
 s_z, _, _    = ctop(2)   # z     = ΣZ/√n: idx 1 (2.1213), idx 3 (1.4142), idx 4 (-0.5), idx 2 (-1.0)
 s_mx, _, _   = ctop(3)   # max   = maxR:  idx 3 (5.0), idx 2 (4.0), idx 1 (3.0), idx 4 (1.0)
 s_lo, _, _   = ctop(0, 1) # lowest score first
-ck('combo sums: ΣR/√n, ΣR, ΣZ/√n, maxR, void skip & quarantine rollback',
+ck('combo sums: sumR/sqrt(n), sumR, sumZ/sqrt(n), maxR, void skip & quarantine rollback',
    t1 == 4 and h1 == 4
    and [x[0] for x in s_sc] == [10003, 10002, 10001, 10004]
    and abs(s_sc[0][1] - 6/math.sqrt(2)) < 1e-3 and abs(s_sc[1][1] - 4.0) < 1e-3
@@ -371,6 +384,34 @@ ck('combo sums: ΣR/√n, ΣR, ΣZ/√n, maxR, void skip & quarantine rollback',
    and [x[0] for x in s_mx] == [10003, 10002, 10001, 10004]
    and [x[0] for x in s_lo] == [10004, 10001, 10002, 10003],
    (s_sc, s_sm, s_z, s_mx))
+# 6d closed-rounds Top-100 merge + open round + dropped rounds counter when archive fills
+L.csum_reset(2); all_ref=[]
+for rd in range(1, 5):
+    L.combo_round_begin(rd, 50)
+    for p in range(2):
+        for i in range(50):
+            rv=R.gauss(0,1); zv=R.gauss(0,1)
+            L.csum_add(i, 1+(i%49), d(rv), d(zv), 1)
+            if p==0: all_ref.append([rd*10000+i+1, rv, zv, rv])
+            else:
+                e=all_ref[-50+i]; e[1]+=rv; e[2]+=zv; e[3]=max(e[3], rv)
+    if rd < 4: L.combo_round_close()   # rounds 1..3 closed, round 4 open!
+s_sc2, t2, h2 = ctop(0)
+want_sc = sorted(all_ref, key=lambda e: -e[1]/math.sqrt(2))[:10]
+s_lo2, _, _ = ctop(0, 1)
+want_lo = sorted(all_ref, key=lambda e: e[1]/math.sqrt(2))[:10]
+ck('combo sums: closed-round Top-100 cache + open round matches brute force',
+   t2 == 200 and h2 == 200
+   and [x[0] for x in s_sc2] == [e[0] for e in want_sc]
+   and [x[0] for x in s_lo2] == [e[0] for e in want_lo],
+   (t2, h2, [x[0] for x in s_sc2[:3]], [e[0] for e in want_sc[:3]]))
+L.csum_reset(2)
+for rd in range(1, 53):   # 50 rounds x 1000 = 50000 (full), rounds 51..52 dropped
+    L.combo_round_begin(rd, 1000)
+    L.combo_round_close()
+ck('combo sums: dropped rounds counted once 50000 cap reached',
+   L.combo_sum_count() == 50000 and L.combo_sum_dropped() == 2,
+   (L.combo_sum_count(), L.combo_sum_dropped()))
 # 7 null of Sync, independent cameras
 def job(a): o=(d*13)(); L.mc(C.c_uint64(a[0]),a[1],a[2],a[3],o); return list(o)
 cfg=[(10,10),(9,10),(5,10),(2,10),(10,5),(10,3),(10,2),(3,2),(10,1)]; per=50000; parts=8

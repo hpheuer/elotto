@@ -46,10 +46,12 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
   whereas `?passes≥1` with `?maxruns=0` re-scores from scratch each round.
 - **`?mpasses=` (Measuring passes, 1..255, default 1; `0` = continuous, only with `?maxruns=` ≥ 1, else 400)**:
   how many times every combination of each round's pool is measured in fresh Fisher–Yates orders (never
-  back-to-back across passes). Each pass closes its own block (`/loops` + soft-down + compaction) with a
-  sweep candidate between passes. When `?mpasses=` ≠ 1, `ΣR` is also accumulated per combination
-  (`GET /extremes?combos=1`, quarantined passes rolled back). With `?mpasses=0`, the first round's pool
-  is measured pass after pass until Abort or session limit.
+  back-to-back across passes). Requires at least 2 combinations per round whenever `?mpasses=` ≠ 1 (else
+  400: never repeat a single target in place). Each pass closes its own block (`/loops` ring of newest
+  1024 + soft-down carried over short `< 20` passes + compaction) with a sweep candidate between passes.
+  When `?mpasses=` ≠ 1, `ΣR` is also accumulated per combination (`GET /extremes?combos=1`, quarantined
+  passes rolled back, `dropped` counts rounds past the 50000 cap). With `?mpasses=0`, the first round's
+  pool is measured pass after pass until Abort or session limit.
 - Segment count follows from `RUN_SEGS_REF`/`RUN_MS_REF` in `elotto_link.h` (the nodes' time slots and the master's reply wait derive from the same pair; after a change flash every node), so nominal `?run=` matches the real
   `focus_win_ms` (short windows run a touch long by the fixed per-window onset overhead). ⚠ The
   per-node rate still varies, so `focus_win_ms` is set by the **slowest** node.

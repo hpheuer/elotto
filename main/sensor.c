@@ -156,6 +156,7 @@ static bool sweep(const char *why)
     if (!calibrate_all(why)) return false;
     diag_close_span();
     softdown_drop_score();
+    softdown_drop_pass();
     g_run.cal_did_sweep = true;
     return true;
 }
@@ -592,18 +593,18 @@ static void compact_rows(void)
     if (pass_compact()) session_end_limit("full table of measurements is full");
 }
 
-/* Append one closed block to the health table and judge it for soft-down.
- * Returns true if soft-down quarantined this block. */
-static bool record_loop(double loop_mean, int loop_idx)
+/* Append one closed block to the health ring and judge soft-down (carrying over
+ * across short measuring passes < NODE_SOFT_MIN_N). Returns the SoftVerdict. */
+static SoftVerdict record_loop(double loop_mean, int loop_idx)
 {
     // Per-node mean and σ of this block's pass items.
     double mean_n[MAX_NODES] = {0}, sig_n[MAX_NODES] = {0};
     softdown_block_stats(mean_n, sig_n);
 
-    /* The row this block will occupy, or NULL past LOOP_HIST (then the verdict
-     * is printed only). Counted into loop_hist_n once it is complete, at the end
-     * of this function: /loops reads it from the HTTP task. */
-    LoopStat *row = NULL;
+    /* Built in BSS (zero task stack) and copied into the ring once the verdict
+     * is in, so /loops never sees a half-written slot on wrap. */
+    static LoopStat s_loop_row;
+    LoopStat *row = g_blocks.loop_hist ? &s_loop_row : NULL;
 
     camera_stats_t cs;
     camera_get_stats(&cs);
@@ -613,9 +614,8 @@ static bool record_loop(double loop_mean, int loop_idx)
     float win_ms = 0.0f, gap_ms = 0.0f;
     focus_timing_take(&win_ms, &gap_ms);
 
-    if (g_blocks.loop_hist && g_blocks.loop_hist_n < LOOP_HIST) {
-        LoopStat *L = &g_blocks.loop_hist[g_blocks.loop_hist_n];
-        row = L;                      /* completed once the soft-down verdict is in */
+    if (row) {
+        LoopStat *L = row;
         memset(L, 0, sizeof(*L));
         L->mean  = (float)loop_mean;
         L->sigma = (float)g_blocks.loop_sigma;
@@ -662,23 +662,31 @@ static bool record_loop(double loop_mean, int loop_idx)
     const SoftVerdict v = softdown_close_block(loop_idx);
 
     if (v.quarantine) {
-        quarantine_block(loop_idx);
+        quarantine_blocks(v.first_blk, loop_idx, v.base_slot);
         recompute_pass_ranks();
     }
 
-    /* Stamp the verdict onto the row this block already wrote, then publish it. The LoopStat is
-     * filled at the top of record_loop() because it needs the accumulators
-     * before they are merged, but the exclusion decision is only reached here —
-     * so the row is completed rather than written twice. */
+    /* Stamp the verdict and publish into the ring buffer. If a carried short-pass
+     * check quarantined earlier blocks in [v.first_blk .. loop_idx-1], mark them too. */
     if (row) {
         row->soft_mask   = v.soft_mask;
         row->trip_mask   = v.trip_mask;
         row->mean_mask   = v.mean_mask;
         row->quarantined = v.quarantine ? 1 : 0;
         row->clear_sig   = v.clear_sig;
-        __atomic_store_n(&g_blocks.loop_hist_n, g_blocks.loop_hist_n + 1, __ATOMIC_RELEASE);
+        int seq = g_blocks.loop_hist_n;
+        if (v.quarantine && v.first_blk < loop_idx) {
+            int oldest = seq > LOOP_HIST ? seq - LOOP_HIST : 0;
+            int from_b = v.first_blk > oldest ? v.first_blk : oldest;
+            for (int b = from_b; b < seq; b++)
+                g_blocks.loop_hist[b % LOOP_HIST].quarantined = 1;
+        }
+        g_blocks.loop_hist[seq % LOOP_HIST] = *row;
+        if (seq == LOOP_HIST)
+            evlog("Block history full (%d blocks) - keeping newest %d", LOOP_HIST, LOOP_HIST);
+        __atomic_store_n(&g_blocks.loop_hist_n, seq + 1, __ATOMIC_RELEASE);
     }
-    return v.quarantine;
+    return v;
 }
 
 /* A VALID item was measured: pass mean/σ and the top list of /status from
@@ -692,8 +700,8 @@ static void publish_valid(void)
 }
 /* ── Block close ───────────────────────────────────────────────────────
  * One measuring pass is one block. Closing one freezes the per-block σ, appends
- * the /loops row and checks for soft-down. Returns true if quarantined. */
-static bool close_block(int block_idx)
+ * the /loops row and checks for soft-down. Returns the SoftVerdict. */
+static SoftVerdict close_block(int block_idx)
 {
     double m = 0.0, s = 0.0;
     if (s_blk_n >= 1) m = s_blk_sum / s_blk_n;
@@ -702,11 +710,11 @@ static bool close_block(int block_idx)
         s = v > 0.0 ? sqrt(v) : 0.0;
     }
     g_blocks.loop_sigma = s;             // "last closed block" in /status
-    bool quar = record_loop(m, block_idx); // before the clear of the sums
+    SoftVerdict v = record_loop(m, block_idx); // before the clear of the sums
     recompute_pass_ranks();
     s_blk_sum = s_blk_sumsq = 0.0;
     s_blk_n   = 0;
-    return quar;
+    return v;
 }
 
 /* What one session fixes at its start, and where it stands. */
@@ -1127,13 +1135,17 @@ static RoundEnd round_run(Session *s)
      * Placed after the combination-space check so an aborting round does
      * not pay for a sweep, and before round_start_ms is stamped so the
      * sweep stays out of the measuring clock. */
-    const int  mpasses   = s->meas_cont ? 0 : g_cfg.meas_passes;
-    const bool meas_cont = s->meas_cont;
+    int  mpasses   = s->meas_cont ? 0 : g_cfg.meas_passes;
+    bool meas_cont = s->meas_cont;
+    /* Safety net: never repeat a single combination back-to-back in place
+     * (/start already refuses mpasses != 1 when the pool holds only 1 combo). */
+    if (full_combos <= 1) { mpasses = 1; meas_cont = false; }
 
     sweep("before the pass");
     if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
 
     combo_round_begin(s->round, full_combos);
+    softdown_drop_pass();
 
     g_run.runs_total = full_combos;
     if (!meas_cont) {
@@ -1144,15 +1156,22 @@ static RoundEnd round_run(Session *s)
         g_run.round_total     = full_combos * mpasses;
     }
 
-    int last_combo = -1;
+    int  last_combo = -1;
+    bool need_snap  = true;
     for (int mp = 0; meas_cont || mp < mpasses; mp++) {
         g_run.meas_pass = mp + 1;
 
         /* Make room rather than stop. Only when this pass would not fit, so a
          * session that never fills the buffer keeps every row it measured. */
-        if (g_cfg.unlimited && g_arch.runs_completed + full_combos > NUM_RUNS)
+        if (g_cfg.unlimited && g_arch.runs_completed + full_combos > NUM_RUNS) {
             compact_rows();
-        if (g_ctl.abort_requested) { g_run.meas_pass = 0; return ROUND_LAST; }
+            softdown_drop_pass();
+            need_snap = true;
+        }
+        if (g_ctl.abort_requested) {
+            g_run.meas_pass = 0; softdown_drop_pass(); combo_round_close();
+            return ROUND_LAST;
+        }
 
         /* ⚠ runs_completed, NOT items_done. round_base is an INDEX into
          * results[]; items_done is a monotone count of items measured. */
@@ -1163,6 +1182,8 @@ static RoundEnd round_run(Session *s)
         if (pass_total <= 0) {
             s->space_full = true;
             g_run.meas_pass = 0;
+            softdown_drop_pass();
+            combo_round_close();
             session_end_limit("results buffer full");
             return ROUND_LAST;
         }
@@ -1186,34 +1207,47 @@ static RoundEnd round_run(Session *s)
             uint16_t t = s_perm[0]; s_perm[0] = s_perm[sw]; s_perm[sw] = t;
         }
 
-        combo_pass_begin();
+        softdown_pass_start(s->block, g_run.round_base);
+        if (need_snap) { combo_pass_begin(); need_snap = false; }
         g_ctl.phase = PHASE_MEASURING;
         for (int j = 0; j < pass_total; j++) {
             session_limit_check();
-            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; softdown_drop_pass(); return ROUND_ABORTED; }
             // Between runs, never inside one: the run just finished is kept and
             // j does not advance, so nothing is lost or duplicated.
             pause_gate();
-            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; softdown_drop_pass(); return ROUND_ABORTED; }
             item_measure(s, j, main_combos);
-            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; softdown_drop_pass(); return ROUND_ABORTED; }
         }
         last_combo = pass_total > 0 ? (int)s_perm[pass_total - 1] : -1;
 
         /* Each measuring pass closes as its own block (/loops + soft-down).
-         * A quarantined block rolls back its contributions to combination ΣR. */
-        if (close_block(s->block))
+         * Short passes (< NODE_SOFT_MIN_N) carry their soft-down sums over to
+         * the next pass; compaction waits until the check completes so
+         * quarantine_blocks() and trip_record_range() still see every row. */
+        SoftVerdict v = close_block(s->block);
+        if (v.quarantine)
             combo_pass_rollback();
         s->block++;
-        compact_rows();
+        if (v.checked) {
+            compact_rows();
+            need_snap = true;
+        }
         recompute_pass_ranks();
 
-        if (g_ctl.abort_requested) { g_run.meas_pass = 0; return ROUND_LAST; }
+        if (g_ctl.abort_requested) {
+            g_run.meas_pass = 0; softdown_drop_pass(); compact_rows(); combo_round_close();
+            return ROUND_LAST;
+        }
         if (s->space_full || g_arch.runs_completed >= NUM_RUNS) {
             char why[80];
             snprintf(why, sizeof(why), "results buffer full (%d items) after round %d",
                      g_run.items_done, s->round);
             g_run.meas_pass = 0;
+            softdown_drop_pass();
+            compact_rows();
+            combo_round_close();
             session_end_limit(why);
             return ROUND_LAST;
         }
@@ -1221,12 +1255,21 @@ static RoundEnd round_run(Session *s)
         /* Sweep candidate between measuring passes (same mechanism as scoring passes). */
         if (meas_cont || mp + 1 < mpasses) {
             g_run.cal_did_sweep = false;
-            sweep("measuring pass");
-            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            if (sweep("measuring pass")) {
+                compact_rows();
+                need_snap = true;
+            }
+            if (g_ctl.abort_requested) {
+                slave_abort(); g_run.meas_pass = 0; softdown_drop_pass(); combo_round_close();
+                return ROUND_ABORTED;
+            }
             g_ctl.phase = PHASE_MEASURING;
         }
     }
     g_run.meas_pass = 0;
+    softdown_drop_pass();
+    compact_rows();
+    combo_round_close();
     return ROUND_NEXT;
 }
 

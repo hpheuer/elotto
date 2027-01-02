@@ -64,8 +64,20 @@ static int       s_csum_n;
 static int       s_csum_round_base;
 static int       s_csum_round_len;
 static bool      s_csum_open;
+static int       s_csum_dropped;
 static bool      s_csum_full_logged;
+static bool      s_csum_oom_logged;
 #define CSUM_ROW(i) (s_csum[(i) / COMBOSUM_CHUNK][(i) % COMBOSUM_CHUNK])
+
+/* Top COMBOSUM_TOP rows across all CLOSED rounds, per sort criterion & direction
+ * (4 * 2 * 100 * 28 B = 22.4 KB PSRAM, allocated lazily). combo_sum_top() only
+ * merges this cache with the open round (<= 1100 rows total) outside the lock,
+ * so live /extremes?combos=1 polls stay O(1) even with 50000 stored rows. */
+static ComboSum *s_csum_top;
+static int       s_csum_top_n[COMBO_SORT_N][2];
+static int       s_csum_closed_ranked;
+static ComboSum *s_csum_snap;    /* [UNLIM_RUNS_MAX], HTTP snapshot outside lock */
+#define CSUM_TOP(sb, lo) (s_csum_top + ((sb) * 2 + (lo)) * COMBOSUM_TOP)
 
 typedef struct {
     double   sum_r;
@@ -513,7 +525,8 @@ int trip_hist_copy(TripRec *out, int max)
  * Keeps the TRIPX_TOP_N items furthest from the block mean, by |z - mean|. The
  * archive is the raw per-node z, so this sees exactly what the sigma was
  * computed from. */
-void trip_record(int block_idx, int node, double mean, double sigma)
+void trip_record_range(int first_blk, int last_blk, int start_slot,
+                       int node, double mean, double sigma)
 {
     if (g_arch.trip_n >= TRIPX_MAX || trip_count_kind(false) >= TRIPX_PASS_MAX) return;
     if (!s_node_z || node < 0 || node >= MAX_NODES) return;
@@ -521,7 +534,7 @@ void trip_record(int block_idx, int node, double mean, double sigma)
 
     TripRec rec;
     memset(&rec, 0, sizeof(rec));
-    rec.block = (uint16_t)(block_idx + 1);
+    rec.block = (uint16_t)(last_blk + 1);
     rec.node  = (uint8_t)node;
     rec.sigma = (float)sigma;
     rec.mean  = (float)mean;
@@ -529,12 +542,13 @@ void trip_record(int block_idx, int node, double mean, double sigma)
 
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    int start = g_run.round_base;
+    int start = start_slot;
     if (start < 0 || start > ntot) start = 0;
-    const uint16_t blk16 = (uint16_t)block_idx;
+    const uint16_t fb16 = (uint16_t)first_blk;
+    const uint16_t span = (uint16_t)(last_blk - first_blk);
     for (int j = start; j < ntot; j++) {
         const RunResult *r = &g_arch.results[j];
-        if (r->block != blk16) continue;
+        if ((uint16_t)(r->block - fb16) > span) continue;
         float z = s_node_z[(size_t)j * MAX_NODES + node];
         trip_offer(&rec, r->round, r->index, 0, r->nums, r->euro, z, mean, sigma);
     }
@@ -543,6 +557,11 @@ void trip_record(int block_idx, int node, double mean, double sigma)
                (int)rec.block, node, rec.sigma, (int)rec.it[0].index,
                (int)rec.it[0].round, (double)rec.it[0].dev);
     }
+}
+
+void trip_record(int block_idx, int node, double mean, double sigma)
+{
+    trip_record_range(block_idx, block_idx, g_run.round_base, node, mean, sigma);
 }
 
 /* Record WHICH scoring numbers carried a scoring soft-down trip.
@@ -588,19 +607,20 @@ void trip_record_score(int node, int count, double mean, double sigma)
     }
 }
 
-/* Quarantine every measured item in `block_idx` from pass ranking. results[]
- * keeps the rows (skip_rank=1). Called when that block *triggered* a soft-down. */
-void quarantine_block(int block_idx)
+/* Quarantine every measured item in blocks [first_blk..last_blk] from pass
+ * ranking. results[] keeps the rows (skip_rank=1). */
+void quarantine_blocks(int first_blk, int last_blk, int start_slot)
 {
     int ntot = g_arch.runs_completed;
     if (ntot > NUM_RUNS) ntot = NUM_RUNS;
-    int start = g_run.round_base;
+    int start = start_slot;
     if (start < 0 || start > ntot) start = 0;
-    const uint16_t blk16 = (uint16_t)block_idx;
+    const uint16_t fb16 = (uint16_t)first_blk;
+    const uint16_t span = (uint16_t)(last_blk - first_blk);
     int n = 0;
     archive_lock();
     for (int j = start; j < ntot; j++) {
-        if (g_arch.results[j].block == blk16 &&
+        if ((uint16_t)(g_arch.results[j].block - fb16) <= span &&
             g_arch.results[j].k > 0 &&
             !g_arch.results[j].skip_rank) {
             g_arch.results[j].skip_rank = 1;
@@ -609,8 +629,13 @@ void quarantine_block(int block_idx)
     }
     archive_unlock();
     if (n > 0)
-        printf("pass: quarantine block %d (%d items) — soft-down trigger\n",
-               block_idx, n);
+        printf("pass: quarantine block %d..%d (%d items) — soft-down trigger\n",
+               first_blk, last_blk, n);
+}
+
+void quarantine_block(int block_idx)
+{
+    quarantine_blocks(block_idx, block_idx, g_run.round_base);
 }
 
 /* ── What compaction left behind ──────────────────────────────────────────
@@ -837,25 +862,80 @@ void archive_drop_score(void)
     s_score_n    = 0;
 }
 
-static bool combo_ensure_cap(int need)
+/* 0 = ok, -1 = COMBOSUM_MAX reached, -2 = PSRAM allocation failed. */
+static int combo_ensure_cap(int need)
 {
-    if (need > COMBOSUM_MAX) return false;
+    if (need > COMBOSUM_MAX) return -1;
     while (s_csum_cap < need) {
         int c = s_csum_cap / COMBOSUM_CHUNK;
-        if (c >= COMBOSUM_CHUNKS) return false;
+        if (c >= COMBOSUM_CHUNKS) return -1;
         if (!s_csum[c])
             s_csum[c] = heap_caps_malloc((size_t)COMBOSUM_CHUNK * sizeof(ComboSum),
                                          MALLOC_CAP_SPIRAM);
-        if (!s_csum[c]) return false;
+        if (!s_csum[c]) return -2;
         s_csum_cap += COMBOSUM_CHUNK;
     }
-    return true;
+    return 0;
+}
+
+static double combo_crit(const ComboSum *c, int sort_by)
+{
+    if (!c || c->n == 0) return NAN;
+    switch (sort_by) {
+    case COMBO_SORT_SUM: return (double)c->sum_r;
+    case COMBO_SORT_Z:   return (double)c->sum_z / sqrt((double)c->n);
+    case COMBO_SORT_MAX: return (double)c->max_r;
+    default:             return (double)c->sum_r / sqrt((double)c->n);
+    }
+}
+
+static void combo_top_offer(ComboSum *T, int *tn, int max, const ComboSum *r,
+                            int sort_by, bool low)
+{
+    double v = combo_crit(r, sort_by);
+    if (!isfinite(v)) return;
+    double a = low ? -v : v;
+    int n = *tn;
+    if (n >= max) {
+        double last = combo_crit(&T[n - 1], sort_by);
+        if (!(a > (low ? -last : last))) return;
+    }
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        double mv = combo_crit(&T[mid], sort_by);
+        if ((low ? -mv : mv) >= a) lo = mid + 1; else hi = mid;
+    }
+    int end = (n < max) ? n : max - 1;
+    if (end > lo) memmove(&T[lo + 1], &T[lo], (size_t)(end - lo) * sizeof(ComboSum));
+    T[lo] = *r;
+    if (n < max) *tn = n + 1;
+}
+
+void combo_round_close(void)
+{
+    if (!s_csum_open || s_csum_round_len <= 0) return;
+    archive_lock();
+    int base = s_csum_round_base, len = s_csum_round_len;
+    for (int i = 0; i < len; i++) {
+        const ComboSum *r = &CSUM_ROW(base + i);
+        if (r->n == 0) continue;
+        s_csum_closed_ranked++;
+        if (s_csum_top) {
+            for (int sb = 0; sb < COMBO_SORT_N; sb++) {
+                combo_top_offer(CSUM_TOP(sb, 0), &s_csum_top_n[sb][0], COMBOSUM_TOP, r, sb, false);
+                combo_top_offer(CSUM_TOP(sb, 1), &s_csum_top_n[sb][1], COMBOSUM_TOP, r, sb, true);
+            }
+        }
+    }
+    s_csum_open = false;
+    s_csum_round_len = 0;
+    archive_unlock();
 }
 
 void combo_round_begin(int round, int full_combos)
 {
-    s_csum_open = false;
-    s_csum_round_len = 0;
+    if (s_csum_open) combo_round_close();
     if (g_cfg.meas_passes == 1 || full_combos <= 0 || full_combos > UNLIM_RUNS_MAX)
         return;
     if (!s_csum_work)
@@ -864,9 +944,33 @@ void combo_round_begin(int round, int full_combos)
     if (!s_csum_base)
         s_csum_base = heap_caps_malloc((size_t)UNLIM_RUNS_MAX * sizeof(ComboWork),
                                        MALLOC_CAP_SPIRAM);
-    if (!s_csum_work || !s_csum_base || !combo_ensure_cap(s_csum_n + full_combos)) {
-        if (!s_csum_full_logged) {
-            evlog("Combination sum archive full (%d combinations)", s_csum_n);
+    if (!s_csum_top)
+        s_csum_top = heap_caps_malloc((size_t)COMBO_SORT_N * 2 * COMBOSUM_TOP * sizeof(ComboSum),
+                                      MALLOC_CAP_SPIRAM);
+    if (!s_csum_snap)
+        s_csum_snap = heap_caps_malloc((size_t)UNLIM_RUNS_MAX * sizeof(ComboSum),
+                                       MALLOC_CAP_SPIRAM);
+    if (!s_csum_work || !s_csum_base || !s_csum_top || !s_csum_snap) {
+        archive_lock();
+        s_csum_dropped++;
+        archive_unlock();
+        if (!s_csum_oom_logged) {
+            evlog("Combination sum archive: PSRAM allocation failed");
+            s_csum_oom_logged = true;
+        }
+        return;
+    }
+    int rc = combo_ensure_cap(s_csum_n + full_combos);
+    if (rc != 0) {
+        archive_lock();
+        s_csum_dropped++;
+        archive_unlock();
+        if (rc == -2 && !s_csum_oom_logged) {
+            evlog("Combination sum archive: PSRAM allocation failed (%d combinations held)", s_csum_n);
+            s_csum_oom_logged = true;
+        } else if (rc == -1 && !s_csum_full_logged) {
+            evlog("Combination sum archive full (%d of %d combinations) - later rounds omitted",
+                  s_csum_n, COMBOSUM_MAX);
             s_csum_full_logged = true;
         }
         return;
@@ -934,17 +1038,9 @@ void combo_pass_rollback(void)
     archive_unlock();
 }
 
-static double combo_crit(const ComboSum *c, int sort_by)
-{
-    if (!c || c->n == 0) return NAN;
-    switch (sort_by) {
-    case COMBO_SORT_SUM: return (double)c->sum_r;
-    case COMBO_SORT_Z:   return (double)c->sum_z / sqrt((double)c->n);
-    case COMBO_SORT_MAX: return (double)c->max_r;
-    default:             return (double)c->sum_r / sqrt((double)c->n);
-    }
-}
-
+/* Constant-time lock hold: copies only the closed-rounds top cache (<= 100)
+ * plus the current open round (<= 1000), then merges and evaluates sqrt()
+ * completely outside archive_lock(). */
 int combo_sum_top(ComboSum *out, int max, int sort_by, bool low, int *total, int *held)
 {
     if (total) *total = 0;
@@ -953,37 +1049,40 @@ int combo_sum_top(ComboSum *out, int max, int sort_by, bool low, int *total, int
     if (max > COMBOSUM_TOP) max = COMBOSUM_TOP;
     if (sort_by < 0 || sort_by >= COMBO_SORT_N) sort_by = COMBO_SORT_SCORE;
 
-    typedef struct { double a; int32_t id; } CSel;
-    static CSel sel[COMBOSUM_TOP];   /* httpd serialises handlers */
-    int c = 0, ranked = 0;
+    static ComboSum closed[COMBOSUM_TOP];   /* httpd serialises handlers */
+    int closed_n = 0, open_n = 0, closed_ranked = 0, held_n = 0;
 
     archive_lock();
-    int n = s_csum_n;
-    for (int i = 0; i < n; i++) {
-        const ComboSum *r = &CSUM_ROW(i);
-        if (r->n == 0) continue;
-        double v = combo_crit(r, sort_by);
-        if (!isfinite(v)) continue;
-        double a = low ? -v : v;
-        ranked++;
-        if (c >= max && !(a > sel[c - 1].a)) continue;
-        int lo = 0, hi = c;
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (sel[mid].a >= a) lo = mid + 1; else hi = mid;
-        }
-        int end = (c < max) ? c : max - 1;
-        if (end > lo) memmove(&sel[lo + 1], &sel[lo], (size_t)(end - lo) * sizeof(CSel));
-        sel[lo].a  = a;
-        sel[lo].id = i;
-        if (c < max) c++;
+    held_n = s_csum_n;
+    closed_ranked = s_csum_closed_ranked;
+    if (s_csum_top) {
+        closed_n = s_csum_top_n[sort_by][low ? 1 : 0];
+        if (closed_n > max) closed_n = max;
+        if (closed_n > 0)
+            memcpy(closed, CSUM_TOP(sort_by, low ? 1 : 0), (size_t)closed_n * sizeof(ComboSum));
     }
-    for (int i = 0; i < c; i++) out[i] = CSUM_ROW(sel[i].id);
+    if (s_csum_open && s_csum_round_len > 0 && s_csum_snap) {
+        open_n = s_csum_round_len;
+        if (open_n > UNLIM_RUNS_MAX) open_n = UNLIM_RUNS_MAX;
+        for (int i = 0; i < open_n; i++)
+            s_csum_snap[i] = CSUM_ROW(s_csum_round_base + i);
+    }
     archive_unlock();
 
-    if (total) *total = ranked;
-    if (held)  *held  = n;
-    return c;
+    /* Merge closed top (already sorted) + open round outside the lock. */
+    int out_n = closed_n;
+    if (out_n > 0) memcpy(out, closed, (size_t)out_n * sizeof(ComboSum));
+    int open_ranked = 0;
+    for (int i = 0; i < open_n; i++) {
+        const ComboSum *r = &s_csum_snap[i];
+        if (r->n == 0) continue;
+        open_ranked++;
+        combo_top_offer(out, &out_n, max, r, sort_by, low);
+    }
+
+    if (total) *total = closed_ranked + open_ranked;
+    if (held)  *held  = held_n;
+    return out_n;
 }
 
 int combo_sum_count(void)
@@ -992,6 +1091,14 @@ int combo_sum_count(void)
     int n = s_csum_n;
     archive_unlock();
     return n;
+}
+
+int combo_sum_dropped(void)
+{
+    archive_lock();
+    int d = s_csum_dropped;
+    archive_unlock();
+    return d;
 }
 
 int combo_sum_rows(int from, int to, ComboSum *out, int max, int *next)
@@ -1028,7 +1135,11 @@ void archive_session_begin(void)
     s_csum_round_base = 0;
     s_csum_round_len  = 0;
     s_csum_open = false;
+    s_csum_dropped = 0;
+    s_csum_closed_ranked = 0;
+    memset(s_csum_top_n, 0, sizeof(s_csum_top_n));
     s_csum_full_logged = false;
+    s_csum_oom_logged  = false;
     g_arch.trip_n = 0;
     memset(g_arch.trip_hist, 0, sizeof(g_arch.trip_hist));
     g_arch.wsig_n = 0;

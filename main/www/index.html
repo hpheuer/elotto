@@ -533,6 +533,7 @@ var e=unlimPool(true,c,fixOk(true,fx)?fx:0),l=unlimPool(false,c,fixOk(false,fx)?
    the operator's call. */
 var pe=roundParts(true,e.c),pl=roundParts(false,l.c);
 function rl(lbl,p,q){
+if(mp!==1&&q<2)return lbl+' = 1 combo (\u26a0 Measuring passes '+mp+' needs \u22652 combos)';
 if(mp===0)return lbl+' = '+q+' combos \u00d7 \u221e · '+fmt(p.s)+' scoring + '+fmtEta(p.m)+'/pass (endless)';
 var qt=(mp>1)?(q+'\u00d7'+mp+' = '+(q*mp)+' runs'):(q+' runs');
 return lbl+' = '+qt+' · ≈ '+fmt(p.s+p.m+p.i)
@@ -825,6 +826,8 @@ var fix=formFix();document.getElementById('numFix').value=fix;
 if(fix>0&&mxr===0){document.getElementById('runsErr').textContent='\u26a0 Fixed numbers need Runs per round above 0';return;}
 if(!fixOk(mode===0,fix)){document.getElementById('runsErr').textContent=
 '\u26a0 Fixed numbers: '+(mode===0?'Euro-Lotto 2\u20135':'6 of 49 3\u20136')+' (0 = off)';return;}
+if(mxr>0&&mpasses!==1&&unlimPool(mode===0,mxr,fix).c<2){document.getElementById('runsErr').textContent=
+'\u26a0 Measuring passes '+mpasses+' needs at least 2 combinations per round';return;}
 if(![kz,kmau,kser,kdisp,kbyt,ksync].some(function(w){return +w>0;})){document.getElementById('runsErr').textContent='\u26a0 At least one channel weight must be above 0';return;}
 paintFormula();
 document.getElementById('runsErr').textContent='';
@@ -1064,7 +1067,7 @@ if(st.mode==='euro')row.push((e.euro||[]).join(' '));
 row.push(f(e.key),f(e.z),f(e.disp),f(e.nsd),f(e.ser),f(e.mau),f(e.byt),e.k?String(e.k):'');
 Lj.push(row.join(';'));});
 files.push({name:'elotto_jumps_'+stamp+'.csv',body:textOf(Lj)});
-return {files:files,sumsOk:!!s,combosOk:pair[5]!==null};}
+return {files:files,sumsOk:!!s,combosOk:pair[5]!==null,combosDrop:(pair[5]&&pair[5].dropped)||0};}
 /* The full table, page by page (/extremes?full=1&from=).
    null on a refusal (409, a session started meanwhile) or any failure. */
 function fetchFull(){
@@ -1095,13 +1098,14 @@ st.state==='running'?get('meas','/extremes?meas=1&n=100')
 :fetchCombosAll().catch(function(){return null;}))
 ]);});}
 function fetchCombosAll(){
-var R=[];
+var R=[],drop=0;
 function page(from){
 return fetch('/extremes?combos=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
 if(!x)return null;
+drop=x.dropped||0;
 (x.rows||[]).forEach(function(r){R.push(r);});
 SP.part('combos',x.next,x.span||1);
-return (x.next<x.span&&x.next>from)?page(x.next):{rows:R};});}
+return (x.next<x.span&&x.next>from)?page(x.next):{rows:R,dropped:drop};});}
 return page(0);}
 function fetchMeasAll(){
 var R=[];
@@ -1124,6 +1128,8 @@ var st=pair[0]||{},built=filesOf(pair);
 if(!built.sumsOk)warns.push('Sums save failed');
 if(st.runs_cap!==0&&st.meas_passes!==1&&st.meas_passes!==undefined&&!built.combosOk)
 warns.push('Combination sums save failed');
+else if(built.combosDrop>0)
+warns.push('Combination sums truncated ('+built.combosDrop+' round(s) omitted)');
 var more=(st.state==='running'||st.runs_cap===0)?Promise.resolve(null)
 :SP.step('Loading the items').then(function(){return passFile(st);}).catch(function(){warns.push('Saved without the pass items');return null;});
 return more.then(function(file){
@@ -1724,7 +1730,8 @@ document.getElementById('resTitleCombo').textContent=
 '\uD83C\uDFC6 Combination sums \u2014 top '+R.length+' of '+x.total+' combinations ('
 +(CSD<0?'largest ':'smallest ')+CLAB[CSK]+')';
 document.getElementById('resSubCombo').textContent=
-'Accumulated over Measuring passes ('+mpTxt+' passes/round, same \u03a3R/\u221an ranking as number scoring; voids and quarantined passes excluded).';
+'Accumulated over Measuring passes ('+mpTxt+' passes/round, same \u03a3R/\u221an ranking as number scoring; voids and quarantined passes excluded).'
++(x.dropped>0?' \u26a0 '+x.dropped+' later round'+(x.dropped>1?'s':'')+' omitted (archive full).':'');
 function cth(id,lbl,tip){return '<th style="cursor:pointer" title="'+tip+'" onclick="comboSort(\''+id+'\')">'+lbl+sortArrow(CSK===id,CSD)+'</th>';}
 document.getElementById('resHeadCombo').innerHTML=
 '<tr><th>#</th><th>Comb/Round</th>'
