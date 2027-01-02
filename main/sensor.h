@@ -53,6 +53,13 @@ typedef uint16_t node_mask_t;   // bit i = node i; MAX_NODES below must fit
 #define SCORE_PASSES_DEFAULT 20
 #define SCORE_PASSES_MIN      1
 #define SCORE_PASSES_MAX    255   // WsigEvent.spass is one byte
+/* Measuring passes (?mpasses=): how often every combination of a round's pool
+ * is measured in fresh Fisher-Yates orders (never back-to-back at the boundary).
+ * 1 = once per round; >1 = repeated passes with ΣR accumulated per combination;
+ * 0 = continuous measuring of the first round's pool until Abort/limit. */
+#define MEAS_PASSES_DEFAULT   1
+#define MEAS_PASSES_MIN       1
+#define MEAS_PASSES_MAX     255
 /* elotto_task's stack, bytes. ⚠ The deepest chain is a sweep candidate after a
  * scoring pass: score_run() → calibrate_all() → camera_calibrate() →
  * cal_step() → ESP_LOGI with float arguments: ~3,1 KB used, measured after such
@@ -422,7 +429,8 @@ typedef struct {
      * NOT reset by elotto_task — they are the session's tag. */
     bool             unlimited;        // always true: /start refuses unlimited=0
     int              runs_cap;         // measurement runs a round may spend
-    int              scoring_passes;      // ?passes=, a session parameter written by /start
+    int              scoring_passes;   // ?passes=, a session parameter written by /start
+    int              meas_passes;      // ?mpasses=, measuring passes per round (0 = continuous)
     /* ── R: channel weights and λ ───────────────────────────────────
      * Each 0..1, independent; 0 leaves that channel out. They rank; they do
      * not test. pass_mean/pass_sigma/pass_chi2 stay on z alone. */
@@ -508,6 +516,7 @@ typedef struct {
     int              scoring_pass;        // 1..scoring_passes while scoring, else 0;
                                           // restarts at 1 for the euro numbers
     int              scoring_euro;        // 1 while the euro numbers are scored, else 0
+    int              meas_pass;           // 1..meas_passes while measuring, else 0 (1.. in continuous)
     uint32_t         scoring_start_ms;    // elapsed_ms when this round's scoring began,
                                           // for the scoring's own Time / ETA card
     uint32_t         win_n_score, win_n_pass;  // windows triggered per phase, per session

@@ -189,6 +189,20 @@ static bool start_parse_passes(const char *val, StartReq *r, StartErr *e)
     r->passes = m;
     return true;
 }
+static bool start_parse_mpasses(const char *val, StartReq *r, StartErr *e)
+{
+    int m;
+    /* 0 = continuous measuring of the first round's pool (only legal with
+     * maxruns >= 1, checked after the whole query has parsed). */
+    if (!parse_int_all(val, &m) ||
+        (m != 0 && (m < MEAS_PASSES_MIN || m > MEAS_PASSES_MAX))) {
+        start_refuse(e, "mpasses= must be 0 (continuous, maxruns>0 only) or between "
+                     EL_STR(MEAS_PASSES_MIN) " and " EL_STR(MEAS_PASSES_MAX));
+        return false;
+    }
+    r->mpasses = m;
+    return true;
+}
 static bool start_parse_confirm(const char *val, StartReq *r, StartErr *e)
 {
     if (!parse_bit_all(val, &r->from_form)) {
@@ -320,6 +334,7 @@ static const StartKey start_keys[] = {
     { "fix",       NULL, start_parse_fix },
     { "maxruns",   NULL, start_parse_maxruns },
     { "passes",    NULL, start_parse_passes },
+    { "mpasses",   NULL, start_parse_mpasses },
     { "confirm",   NULL, start_parse_confirm },
     { "cal",       NULL, start_parse_cal },
     { "unlimited", NULL, start_parse_unlimited },
@@ -420,6 +435,7 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
         .mode      = MODE_EUROJACKPOT,
         .runs_cap  = UNLIM_RUNS_DEFAULT,
         .passes    = SCORE_PASSES_DEFAULT,
+        .mpasses   = MEAS_PASSES_DEFAULT,
         .run_ms    = RUN_S_DEFAULT * 1000,
         .srun_ms   = -1,
         .gap_ms    = -1,
@@ -445,6 +461,11 @@ bool start_params_parse(const char *qry, StartReq *r, char *err, size_t cap)
             "passes=0 (continuous scoring) needs maxruns=0; otherwise "
             "passes must be " EL_STR(SCORE_PASSES_MIN) ".."
             EL_STR(SCORE_PASSES_MAX));
+
+    /* mpasses=0 measures the picked pool continuously: needs a pass (maxruns >= 1). */
+    if (r->mpasses == 0 && r->runs_cap == 0)
+        return start_refuse(&e,
+            "mpasses=0 (continuous measuring) needs maxruns >= 1");
 
     if (!(r->k_z > 0.0 || r->k_mau > 0.0 || r->k_ser > 0.0 || r->k_disp > 0.0 ||
           r->k_byt > 0.0 || r->k_sync > 0.0))

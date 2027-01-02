@@ -156,6 +156,12 @@ value='{{SCORE_PASSES_DEFAULT}}' min='0'
 max='{{SCORE_PASSES_MAX}}' step='1' oninput='unlimHint()'>
 </div>
 <div class='frow'>
+<label for='numMPasses' title='How often every combination of the scored pool is measured per round, each pass in a fresh random order (same mechanism as Scoring passes, ΣR accumulated per combination). 1 = once per round. 0 = measure the first round’s pool continuously until Abort. Needs Runs per round above 0.'>Measuring passes:</label>
+<input id='numMPasses' class='fin' type='number'
+value='{{MEAS_PASSES_DEFAULT}}' min='0'
+max='{{MEAS_PASSES_MAX}}' step='1' oninput='unlimHint()'>
+</div>
+<div class='frow'>
 <label for='numFix' title='Numbers fixed in EVERY combination of the pass: the best-scored ones on the sum of R. The rest of each combination comes from the next-best numbers, as many as fit Runs per round. 6 of 49: 3 to 6, Euro-Lotto: 2 to 5 main numbers; the bonus pool is sized as always. 0 = off. Needs Runs per round above 0.'>Fixed numbers:</label>
 <input id='numFix' class='fin' type='number' value='0' min='0' max='6' step='1'
 oninput='unlimHint()'>
@@ -286,6 +292,8 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <div id='measArea' style='display:none;margin-top:14px'>
 <div style='color:#90ee90;font-size:.88em;margin-bottom:4px'>&#128202; Measurement<span id='measCheck'></span></div>
 <div class='prog-wrap'><div class='prog-fill' id='pf'></div></div>
+<div id='measPassLine' style='display:none;color:#90ee90;font-size:.9em;text-align:center;margin-top:4px'>
+pass <span id='sMeasPass'>-</span>/<span id='sMeasPasses'>-</span></div>
 <!-- Two rows of three: TOP round-relative (Items, Progress, Time/ETA), BOTTOM
    session-relative and unlimited-only (Current Round, Total Measured, Total Time). -->
 <div class='stats'>
@@ -338,6 +346,13 @@ title='Exposure ladder at every block boundary. Parks the pass, re-tunes each no
 <tbody id='resBody'></tbody></table>
 </div>
 <!-- One sortable Top-10; the low end is a header click away (direction flip). -->
+<!-- Combination sums across Measuring passes (shown when Measuring passes != 1). -->
+<div class='card' id='resCardCombo' style='display:none'>
+<h3 id='resTitleCombo' style='color:#90ee90;margin-bottom:4px'></h3>
+<div id='resSubCombo' style='font-size:.78em;opacity:.75;margin:-2px 0 6px'></div>
+<div class='tblwrap'><table><thead id='resHeadCombo'></thead>
+<tbody id='resBodyCombo'></tbody></table></div>
+</div>
 <!-- The number scoring's own ranking: its single measurements. -->
 <div class='card' id='resCardMeas' style='display:none'>
 <h3 id='resTitleMeas' style='color:#6ab0e8;margin-bottom:4px'></h3>
@@ -467,16 +482,21 @@ function formRunS(id){var v=parseFloat(document.getElementById(id).value);
 if(!(v>0))v={{RUN_S_DEFAULT}};else if(v<{{RUN_S_MIN}})v={{RUN_S_MIN}};
 if(v>{{RUN_S_MAX}})v={{RUN_S_MAX}};return v;}
 function roundParts(euro,combos){
-var runS=formRunS('numRunS'),srunS=formRunS('numSRunS');
+var runS=formRunS('numRunS'),srunS=formRunS('numSRunS'),mp=formMPasses();
 var cyc=cycleMs(segsFor(runS),gapFor(runS));
 var scyc=cycleMs(segsFor(srunS),gapFor(srunS));
 /* The start pause of the scoring and the sweeps, most of which are not due:
    one sweep budget covers them. */
-return {s:(euro?62:49)*formPasses()*scyc,m:combos*cyc,i:{{CAL_BUDGET_DEFAULT_MS}}};}
+return {s:(euro?62:49)*formPasses()*scyc,m:combos*(mp>0?mp:1)*cyc,i:{{CAL_BUDGET_DEFAULT_MS}}};}
 function formPasses(){var n=parseInt(document.getElementById('numPasses').value);
 if(isNaN(n))n={{SCORE_PASSES_DEFAULT}};
 if(n<0)n=0;else if(n>0&&n<{{SCORE_PASSES_MIN}})n={{SCORE_PASSES_MIN}};
 if(n>{{SCORE_PASSES_MAX}})n={{SCORE_PASSES_MAX}};return n;}
+function formMPasses(){var el=document.getElementById('numMPasses');
+var n=el?parseInt(el.value):{{MEAS_PASSES_DEFAULT}};
+if(isNaN(n))n={{MEAS_PASSES_DEFAULT}};
+if(n<0)n=0;else if(n>0&&n<{{MEAS_PASSES_MIN}})n={{MEAS_PASSES_MIN}};
+if(n>{{MEAS_PASSES_MAX}})n={{MEAS_PASSES_MAX}};return n;}
 function gapHint(){
 var e=document.getElementById('gapHint');if(!e)return;
 var r=formRunS('numRunS'),s=formRunS('numSRunS'),p=formGapPct();
@@ -489,10 +509,13 @@ function unlimHint(){
 gapHint();
 var c=parseInt(document.getElementById('numUnlimRuns').value);
 var pp=parseInt(document.getElementById('numPasses').value);
+var mp=formMPasses();
 var h=document.getElementById('unlimHint');
 /* Runs 0 is scoring-only: no combination pass. Passes 0 on top of it is one
    continuous accumulating scoring. Both endless until Abort. */
-if(c===0){h.innerHTML=(pp===0)
+if(c===0){
+if(mp===0){h.innerHTML='\u26a0 Measuring passes 0 needs Runs per round above 0';return;}
+h.innerHTML=(pp===0)
 ?'Runs 0 \u00b7 Passes 0 \u2192 ein durchgehendes Number-Scoring, Summen akkumulieren, endlos bis Abort'
 :'Runs 0 \u2192 nur Number-Scoring (kein Pass), jede Runde neu, endlos bis Abort';return;}
 if(!(c>=1)){h.innerHTML='';return;}
@@ -509,7 +532,10 @@ var e=unlimPool(true,c,fixOk(true,fx)?fx:0),l=unlimPool(false,c,fixOk(false,fx)?
    the scoring, so the split is the honest thing to show and the length stays
    the operator's call. */
 var pe=roundParts(true,e.c),pl=roundParts(false,l.c);
-function rl(lbl,p,q){return lbl+' = '+q+' runs · ≈ '+fmt(p.s+p.m+p.i)
+function rl(lbl,p,q){
+if(mp===0)return lbl+' = '+q+' combos \u00d7 \u221e · '+fmt(p.s)+' scoring + '+fmtEta(p.m)+'/pass (endless)';
+var qt=(mp>1)?(q+'\u00d7'+mp+' = '+(q*mp)+' runs'):(q+' runs');
+return lbl+' = '+qt+' · ≈ '+fmt(p.s+p.m+p.i)
 +'/round ('+fmt(p.s)+' scoring + '+fmtEta(p.m)+' pass)';}
 function fl(eu,p){if(!(fx>0))return String(p);
 return fx+' fixed + '+(p-fx);}
@@ -729,7 +755,8 @@ var sep=" <span style='opacity:.3'>·</span> ";
 /* Second line: every value the session was started with, from /status. */
 var q=[];
 q.push(pItem('Runs/round',d.runs_cap===0?'0 (scoring only)':d.runs_cap));
-q.push(pItem('Passes',d.scoring_passes===0?'0 (continuous)':d.scoring_passes));
+q.push(pItem('Scoring passes',d.scoring_passes===0?'0 (continuous)':d.scoring_passes));
+if(d.runs_cap!==0)q.push(pItem('Meas. passes',d.meas_passes===0?'0 (continuous)':(d.meas_passes||1)));
 q.push(pItem('Fixed',d.pool_fix>0?d.pool_fix:'off'));
 q.push(pItem('Z',fmtW(kzOf(d))));
 q.push(pItem('\u03bb',fmtW(+d.lam||0)));
@@ -750,7 +777,7 @@ if(d.state!=='running'||!d.pool_main||!d.pool_main.length){
 pb.style.display='none';return;}
 pb.style.display='';
 var nn=d.pool_main.length+(d.pool_euro&&d.pool_euro.length?d.pool_euro.length:0);
-var cc=d.round_total||0;
+var cc=d.total||d.round_total||0;
 /* While numbers are scored the pool is marked in the scoring table,
    so the badge carries only its size. */
 if(d.scoring_pass>0){pb.innerHTML="<span style='color:#6ab0e8'>"+nn+' numbers</span>';return;}
@@ -784,6 +811,9 @@ var passes=formPasses();
 // answers 400, so never let the form send it.
 if(mxr!==0&&passes===0)passes={{SCORE_PASSES_DEFAULT}};
 document.getElementById('numPasses').value=passes;
+var mpasses=formMPasses();
+if(mxr===0&&mpasses===0){document.getElementById('runsErr').textContent='\u26a0 Measuring passes 0 needs Runs per round above 0';return;}
+document.getElementById('numMPasses').value=mpasses;
 var gpct=formGapPct();document.getElementById('numGapPct').value=gpct;
 // Fields hold whole percents 0..100. /start answers 400 outside 0..1, so
 // this returns the fraction (80 -> "0.80"). Empty or out of range -> 0.
@@ -801,7 +831,7 @@ document.getElementById('runsErr').textContent='';
 fetch('/start?mode='+mode
 +'&run='+runS+'&srun='+srunS
 +'&lam='+lam+'&kmau='+kmau+'&kser='+kser+'&kdisp='+kdisp+'&kbyt='+kbyt+'&ksync='+ksync+'&kz='+kz+'&fix='+fix
-+'&maxruns='+mxr+'&passes='+passes+'&gappct='+gpct+'&confirm=1',{method:'POST'})
++'&maxruns='+mxr+'&passes='+passes+'&mpasses='+mpasses+'&gappct='+gpct+'&confirm=1',{method:'POST'})
 .then(function(r){
 return r.text().then(function(txt){return {ok:r.ok,status:r.status,txt:txt};});
 }).then(function(res){
@@ -812,6 +842,7 @@ return;}
 EX=[];EXH=0;EXK='';EXF=false;lastEx=0;
 SC=[];SCM=false;lastSc=0;VIEW=null;viewSet=false;
 lastMs=0;msOver=false;MEK='';MLD=null;
+clearTimeout(coT);lastCo=0;coOver=false;CEK='';CLD=null;
 JB=null;lastJb=0;jbOver=false;WLD=null;
 nodeHealth={};nodeHealthAt=0;calShown='';formulaDirty=false;
 document.getElementById('pfScore').style.width='0%';
@@ -826,6 +857,7 @@ pausePendUntil=0;setPauseBtn(false);
 startFocus();
 document.getElementById('resCard').style.display='none';
 document.getElementById('nodeCard').style.display='none';
+document.getElementById('resCardCombo').style.display='none';
 document.getElementById('resCardMeas').style.display='none';
 document.getElementById('resCardWsig').style.display='none';
 document.getElementById('resCardTrip').style.display='none';
@@ -927,7 +959,7 @@ return new Blob(out.concat(dir,[end]),{type:'application/zip'});}
 function w3(x){return (Math.round((+x||0)*1000)/1000).toFixed(3);}
 function paramsOf(st){
 var a=+st.lam||0,b=+st.k_mau||0,e=+st.k_ser||0,g=+st.k_disp||0,h=+st.k_byt||0,y=+st.k_sync||0,kz=kzOf(st);
-var runs=st.runs_cap,passes=st.scoring_passes;
+var runs=st.runs_cap,passes=st.scoring_passes,mp=st.meas_passes;
 var L=[];
 L.push('Mode: '+(st.mode==='euro'?'Eurojackpot 5+2':(st.mode?'6 of 49':'')));
 L.push('Scoring time: '+(+st.srun_s||0).toFixed(2)+' s');
@@ -936,6 +968,7 @@ L.push('Measuring time: '+(+st.run_s||0).toFixed(2)+' s');
 L.push('Gap: '+(+st.gap_s||0).toFixed(2)+' s');
 L.push('Runs per round: '+(runs===0?'0 (scoring only)':(runs==null?'':String(runs))));
 L.push('Scoring passes: '+(passes===0?'0 (continuous)':(passes==null?'':String(passes))));
+L.push('Measuring passes: '+(mp===0?'0 (continuous)':(mp==null?'1':String(mp))));
 L.push('Fixed numbers: '+(st.pool_fix>0?st.pool_fix:'0 (off)'));
 L.push('Sweep: '+(st.cal_budget_ms>0?(st.cal_budget_ms/1000)+' s':'off'));
 L.push('Pool: the numbers with the largest sum of R');
@@ -966,11 +999,21 @@ f(r.key),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync),chCo
 return {name:'elotto_top'+R.length+(cr?'_'+cr:'')+'_'+stamp+'.csv',body:textOf(L)};}
 function allFile(all,st){
 var w=zW(st,st.run_s),nk=all.filter(function(r){return r.key!=null&&!r.excl;}).length;
-all.sort(function(a,b){return (a.round-b.round)||(a.run-b.run);});
-var La=['Round;Comb;Numbers;Euro;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync;Chance'];
+all.sort(function(a,b){return (a.round-b.round)||((a.block||0)-(b.block||0))||(a.run-b.run);});
+var La=['Round;Comb;Numbers;Euro;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Quarantined;Sync;Chance;Block'];
 all.forEach(function(r){La.push([r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
-f(r.key),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync),chCol(r,w,nk)].join(';'));});
+f(r.key),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,r.excl?1:0,f(r.sync),chCol(r,w,nk),r.block||''].join(';'));});
 return {name:'elotto_all'+all.length+'_'+stamp+'.csv',body:textOf(La)};}
+function combosFile(rows){
+var C=rows.slice().sort(function(a,b){
+var av=a.score,bv=b.score;
+if(av==null&&bv==null)return (a.round-b.round)||(a.run-b.run);
+if(av==null)return 1;if(bv==null)return -1;
+return bv-av;});
+var Lc=['Rank;Round;Comb;Numbers;Euro;nR;Passes;SumR;ScoreR;SumZ;ScoreZ;MaxR'];
+C.forEach(function(r,i){Lc.push([i+1,r.round,r.run,(r.nums||[]).join(' '),(r.euro||[]).join(' '),
+r.n||0,r.passes||0,f(r.sum),f(r.score),f(r.sum_z),f(r.z),f(r.max)].join(';'));});
+return {name:'elotto_combos'+C.length+'_'+stamp+'.csv',body:textOf(Lc)};}
 function filesOf(pair){
 var st=pair[0]||{},x=pair[1],s=pair[2],j=pair[3];
 var snaps=(s&&s.snaps)?s.snaps:[];
@@ -1002,6 +1045,8 @@ M.sort(function(a,b){return b.key-a.key;});
 var Lm=['Rank;Round;Pass;Kind;Number;R;Z;Disp;\u0394n;Ser;Mau;Byt;k;Sync;Chance'];
 M.forEach(function(r,i){Lm.push([i+1,r.round,r.pass,r.euro?'euro':'main',r.num,f(r.key),f(r.z),f(r.disp),f(r.nsd),f(r.ser),f(r.mau),f(r.byt),r.k,f(r.sync),chCol(r,mw,pair[4].total)].join(';'));});
 files.push({name:'elotto_scoremeas'+M.length+'_'+stamp+'.csv',body:textOf(Lm)});}
+var C=pair[5]&&pair[5].rows;
+if(C&&C.length)files.push(combosFile(C));
 files.push({name:'elotto_params_'+stamp+'.txt',body:textOf(paramsOf(st))});
 /* The whole board from /extremes?jumps=1; if that fetch failed, the ten
    /status rows without the measurement columns. */
@@ -1019,7 +1064,7 @@ if(st.mode==='euro')row.push((e.euro||[]).join(' '));
 row.push(f(e.key),f(e.z),f(e.disp),f(e.nsd),f(e.ser),f(e.mau),f(e.byt),e.k?String(e.k):'');
 Lj.push(row.join(';'));});
 files.push({name:'elotto_jumps_'+stamp+'.csv',body:textOf(Lj)});
-return {files:files,sumsOk:!!s};}
+return {files:files,sumsOk:!!s,combosOk:pair[5]!==null};}
 /* The full table, page by page (/extremes?full=1&from=).
    null on a refusal (409, a session started meanwhile) or any failure. */
 function fetchFull(){
@@ -1036,15 +1081,28 @@ function fetchAll(){
 function get(k,u){return SP.one(k,fetch(u).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}));}
 return fetch('/status').then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(st){
 st=st||LD||{};
+var wantCombos=(st.runs_cap!==0&&st.meas_passes!==1&&st.meas_passes!==undefined);
 if(st.state!=='running'){SP.part('meas',0,SAVE_ONE);
-if(st.runs_cap!==0)SP.part('full',0,Math.max(SAVE_ONE,st.comparisons||0));}
+if(st.runs_cap!==0)SP.part('full',0,Math.max(SAVE_ONE,st.comparisons||0));
+if(wantCombos)SP.part('combos',0,SAVE_ONE);}
 return Promise.all([st,
 st.state==='running'?get('items','/extremes?n={{PASS_KEEP_EXTREME}}'):null,
 get('sums','/extremes?sums=1'),
 get('jumps','/extremes?jumps=1'),
 st.state==='running'?get('meas','/extremes?meas=1&n=100')
-:fetchMeasAll().catch(function(){return null;})
+:fetchMeasAll().catch(function(){return null;}),
+!wantCombos?null:(st.state==='running'?get('combos','/extremes?combos=1&n=100')
+:fetchCombosAll().catch(function(){return null;}))
 ]);});}
+function fetchCombosAll(){
+var R=[];
+function page(from){
+return fetch('/extremes?combos=1&from='+from).then(function(r){return r.ok?r.json():null;}).then(function(x){
+if(!x)return null;
+(x.rows||[]).forEach(function(r){R.push(r);});
+SP.part('combos',x.next,x.span||1);
+return (x.next<x.span&&x.next>from)?page(x.next):{rows:R};});}
+return page(0);}
 function fetchMeasAll(){
 var R=[];
 function page(from){
@@ -1064,6 +1122,8 @@ fetchAll().then(function(pair){
 return SP.step('Building the files').then(function(){return pair;});}).then(function(pair){
 var st=pair[0]||{},built=filesOf(pair);
 if(!built.sumsOk)warns.push('Sums save failed');
+if(st.runs_cap!==0&&st.meas_passes!==1&&st.meas_passes!==undefined&&!built.combosOk)
+warns.push('Combination sums save failed');
 var more=(st.state==='running'||st.runs_cap===0)?Promise.resolve(null)
 :SP.step('Loading the items').then(function(){return passFile(st);}).catch(function(){warns.push('Saved without the pass items');return null;});
 return more.then(function(file){
@@ -1177,7 +1237,8 @@ box.innerHTML=h;
 function updateStats2(d){
 var s2=document.getElementById('stats2');
 if(d.unlimited&&(d.state==='running'||d.completed>0)){s2.style.display='';
-document.getElementById('sRound').textContent=(d.round||1)+(d.round_total>0?' \u00b7 '+d.round_total:'');
+var cc=d.total||d.round_total||0;
+document.getElementById('sRound').textContent=(d.round||1)+(cc>0?' \u00b7 '+cc:'');
 document.getElementById('sTotal').textContent=(d.completed||0);
 document.getElementById('sTotTime').textContent=fmt(d.elapsed_ms);
 }else s2.style.display='none';}
@@ -1275,6 +1336,13 @@ var pct=rt>0?Math.round(rd*100/rt):0;
 document.getElementById('pf').style.width=pct+'%';
 document.getElementById('sDone').textContent=rd+'/'+rt;
 document.getElementById('sPct').textContent=pct+'%';
+var mpl=document.getElementById('measPassLine');
+if(mpl){
+if(d.meas_passes!==1&&d.meas_passes!==undefined){
+mpl.style.display='';
+document.getElementById('sMeasPass').textContent=(d.meas_pass>0)?d.meas_pass:'-';
+document.getElementById('sMeasPasses').textContent=(d.meas_passes===0)?'\u221e':d.meas_passes;
+}else mpl.style.display='none';}
 /* Round-relative, so it belongs beside the round's items, percentage and ETA.
    round_start_ms rides on the same clock as elapsed_ms, so paused time is
    already out of the difference. A device on older firmware does not send it
@@ -1325,6 +1393,7 @@ if(d.paused_ms>0)s+=' \u00b7 paused '+fmt(d.paused_ms)+' (excluded)';
 document.getElementById('focusInfo').textContent=s;
 }
 function showResults(d){
+fetchCombos(d);
 fetchMeas(d);
 var isEuro=d.mode==='euro';
 var sl=document.getElementById('sigLine');
@@ -1626,6 +1695,54 @@ if(now-lastSc<5000){renderScoreTable();return;}
 lastSc=now;
 fetch('/extremes?score=1').then(function(r){return r.json();}).then(function(x){
 SC=(x&&x.extremes)?x.extremes:[];renderScoreTable();}).catch(function(){});}
+/* Combination sums across Measuring passes: top 10 of all combinations stored
+   this session, ranked on ΣR/√n or another column (/extremes?combos=1). Shown
+   only when Measuring passes != 1 (at 1, ΣR equals single R). */
+var lastCo=0,coOver=false,CSK='score',CSD=-1,CEK='',CLD=null,coT=0;
+var CLAB={score:'\u03a3R/\u221an',sum:'\u03a3R',z:'\u03a3Z/\u221an',max:'max R'};
+function coKey(){return CSK+'&dir='+(CSD<0?'high':'low');}
+function comboSort(k){
+if(CSK===k)CSD=-CSD;else{CSK=k;CSD=-1;}
+if(CLD)fetchCombos(CLD);}
+function fetchCombos(d){
+var c=document.getElementById('resCardCombo');
+if(!d||d.runs_cap===0||d.meas_passes===1||d.meas_passes===undefined){
+if(c)c.style.display='none';return;}
+var now=Date.now(),over=d.state!=='running',k=coKey();
+CLD=d;
+if(k===CEK){if(over&&coOver)return;if(now-lastCo<5000&&!over)return;}
+else if(now-lastCo<1000){clearTimeout(coT);
+coT=setTimeout(function(){fetchCombos(CLD);},1000-(now-lastCo));return;}
+lastCo=now;coOver=over;
+fetch('/extremes?combos=1&n=10&sort='+k).then(function(r){return r.json();}).then(function(x){
+if(k!==coKey())return;
+CEK=k;
+var R=(x&&x.rows)||[],isEuro=d.mode==='euro';
+c.style.display=(x&&x.total>0)?'block':'none';if(!(x&&x.total>0))return;
+var mpTxt=(d.meas_passes===0)?'\u221e':d.meas_passes;
+document.getElementById('resTitleCombo').textContent=
+'\uD83C\uDFC6 Combination sums \u2014 top '+R.length+' of '+x.total+' combinations ('
++(CSD<0?'largest ':'smallest ')+CLAB[CSK]+')';
+document.getElementById('resSubCombo').textContent=
+'Accumulated over Measuring passes ('+mpTxt+' passes/round, same \u03a3R/\u221an ranking as number scoring; voids and quarantined passes excluded).';
+function cth(id,lbl,tip){return '<th style="cursor:pointer" title="'+tip+'" onclick="comboSort(\''+id+'\')">'+lbl+sortArrow(CSK===id,CSD)+'</th>';}
+document.getElementById('resHeadCombo').innerHTML=
+'<tr><th>#</th><th>Comb/Round</th>'
++cth('score','\u03a3R/\u221an','Stouffer-scaled sum of R across passes (mean 0, \u03c3 1 under chance, fair across different pass counts n). Click to sort.')
++cth('sum','\u03a3R','Bare sum of R across this combination\u2019s valid measurements. Click to sort.')
++'<th title="valid ranked measurements / passes attempted">n</th>'
++cth('z','Z','Combined Z (\u03a3Z/\u221an) across passes. Click to sort.')
++cth('max','max R','Largest single-window R of this combination. Click to sort.')
++'<th>Numbers</th>'+(isEuro?'<th>Bonus</th>':'')+'<th></th></tr>';
+function n4(v){return v==null?'\u2014':v.toFixed(4);}
+function n2(v){return v==null?'\u2014':v.toFixed(2);}
+document.getElementById('resBodyCombo').innerHTML=R.map(function(r,i){
+var nums='';(r.nums||[]).forEach(function(v){nums+='<span class="num">'+v+'</span>';});
+var estr='';if(isEuro&&r.euro)r.euro.forEach(function(v){estr+='<span class="num euro">'+v+'</span>';});
+var nt=(r.n===r.passes)?String(r.n):(r.n+'/'+r.passes);
+return '<tr><td>'+(i+1)+'</td><td>'+r.run+'/'+r.round+'</td><td><b>'+n4(r.score)+'</b></td><td>'+n4(r.sum)+'</td><td>'+nt+'</td><td>'+n2(r.z)+'</td><td>'+n4(r.max)+'</td><td>'+nums+'</td>'+(isEuro?'<td>'+estr+'</td>':'')+cpCell(r.nums,isEuro?r.euro:null)+'</tr>';
+}).join('');
+}).catch(function(){coOver=false;});}
 /* The scoring's own ranking: the ten single measurements that rank best on the
    clicked column and direction, out of all of them (/extremes?meas=1&sort=&dir=).
    Every 10 s; once after the session. A header click fetches at once, but never

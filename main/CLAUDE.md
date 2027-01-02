@@ -28,6 +28,7 @@
   (`SCORELOG_MAX` 150000 rows, ~4,2 MB), the camera-jump board (`WSIG_KEEP_N` 100 rows, ~7 KB),
   the per-node z archive for the soft-down origins (`s_node_z`, `NUM_RUNS` × `MAX_NODES` floats, ~80 KB),
   the scoring-window ring for the soft-down origins (`SCORE_TRIP_CAP` 128 windows, ~6 KB),
+  the combination-sum archive (`COMBOSUM_MAX` 50000 rows, 28 B, ~1.4 MB max, allocated in 10k chunks on demand only when `?mpasses=` ≠ 1),
   and the full table (`FULL_MAX` 250000 rows, ~11 MB of the ~22 MB free in a session).
   The word ring `s_ring` (64 KB) is **internal RAM**; `results[]` stays internal too:
   `NUM_RUNS` 2000.
@@ -94,8 +95,13 @@ of the session until the next session start: `SCORE_SNAP_MAX` 128 earliest, PSRA
 `GET /extremes?sums=1`. An aborted scoring stores what it measured, the open pass included. Abort does not clear it. Save writes it.
 ⛔ Never repeat a target in place, in any form.
 
-**Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
-`close_block()` → `record_loop()` stores per-block offsets/σ and camera health.
+**Phase 2 — the pass.** `?mpasses=` (1..255, default 1; 0 = continuous on the first round's pool)
+fresh Fisher–Yates orders over the pool's combinations, never repeating the last combination back-to-back
+across passes. Each pass closes as its own block (`close_block()` → `record_loop()`, soft-down check,
+compaction) followed by a sweep candidate before the next pass. Every single measurement enters `results[]`
+and the full table as before; when `?mpasses=` ≠ 1, `ComboSum` in `archive.c` also accumulates `ΣR` and `ΣZ`
+per combination (ranked by `ΣR/√n`, `GET /extremes?combos=1`, voids excluded and soft-down quarantined
+passes rolled back).
 
 **Session diagnostics** (`diag.c`, `g_diag`; `diag_add_window()`, called by `measure_window()`): every window, scoring and pass alike, in
 spans of `DIAG_SPAN_N` 50 windows; a sweep or a change of the window length (`?srun=` ≠ `?run=`) ends a span early. `PairAcc[i][j]` accumulates per-span-centred
@@ -126,7 +132,7 @@ stop survives as backstop for a compaction that cannot allocate.
   never compute a distribution from its rows.
 - A truncated round draws a **random subset**; only the last round truncates.
 - `/status`: `unlimited` (always true), `runs_cap`, `round`, `round_base`, `round_done`, `round_total`,
-  `round_start_ms`. `completed` is session-wide, `total` the CURRENT round — ⚠ a progress bar must
+  `round_start_ms`, `meas_pass`, `meas_passes`. `completed` is session-wide, `total` the pool's distinct combinations, `round_total` the CURRENT round's total measuring runs (`total × meas_passes`, or `total` in continuous mode) — ⚠ a progress bar must
   use `round_done/round_total`. `round_start_ms` stamps when MEASURING began (sweep and scoring
   excluded).
 - `/status` publishes `pool_main`/`pool_euro` for the whole running session. ⛔ They are withdrawn

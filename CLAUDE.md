@@ -53,23 +53,27 @@ Modes: Eurojackpot (5 of 50 + 2 of 12, 7920 combinations) and 6 of 49 (5005).
 
 ## Rounds until Abort or 72 h
 **This file is the contract, as rounds.** A round scores every number, keeps as many of
-the best as fit `?maxruns=` (default 100), measures that space once in a Fisher–Yates order,
-then scores again. Ends on **Abort**, after `SESSION_MAX_MS` 72 h of session time (pauses
+the best as fit `?maxruns=` (default 100), measures that space `?mpasses=` times (default 1;
+`0` = continuous on the first round's pool) in fresh Fisher–Yates orders (never back-to-back at
+the boundary), then scores again. Ends on **Abort**, after `SESSION_MAX_MS` 72 h of session time (pauses
 excluded), or when the full table is full — the last two end as `done` with the reason in
-`/status` `fault` and in the Log. Inside a round each combination is measured exactly once;
-across rounds a combination can recur — identity is **(round, index)**.
+`/status` `fault` and in the Log. Inside a measuring pass each combination is measured exactly once;
+across passes of a round (`?mpasses=` ≠ 1) `ΣR` accumulates per combination (ranked by `ΣR/√n`,
+same mechanism as scoring; quarantined passes roll back), while every single measurement also enters
+`results[]` and the full table. Across rounds a combination can recur — identity is **(round, index)**.
 
 - **No loops, no Runs cap, no ranking modes.** `/start` is a **whitelist** (unknown key → **400**,
   out-of-range value → **400**, no fallback), and ⚠ a refused /start changes nothing. Every key, range
   and default — `?run=`/`?srun=` 0,2–90 s, `?gap=`, `?maxruns=` 0 or 1..1000 (`?maxruns=0` =
-  scoring-only), `?passes=0` (continuous, only with `?maxruns=0`), `?cal=`: skill `start-params`.
-  `NUM_RUNS` 2000 caps `results[]`; a round is sized to `?maxruns=` and never truncated.
+  scoring-only), `?passes=0` (continuous, only with `?maxruns=0`), `?mpasses=` 1..255 or 0 (continuous,
+  only with `?maxruns=` ≥ 1), `?cal=`: skill `start-params`.
+  `NUM_RUNS` 2000 caps `results[]`; each measuring pass is sized to `?maxruns=` and never truncated.
 - **`results[]` is in MEASUREMENT order** (`.index` = combination id, `.block` stamped), so the
   prefix is always complete: aborts need no compaction. ⚠ RAM only — a master reboot or the
   next session start ends it; Save (see UI) writes it out while it is still in RAM.
-- **ONE BLOCK IS ONE ROUND**. The round boundary is the
-  only block boundary: the pass parks there → `/loops` row, soft-down check,
-  then a sweep candidate before the next round scores (when a sweep runs: **Camera
+- **ONE BLOCK IS ONE MEASURING PASS**. Each measuring pass boundary is a
+  block boundary: the pass parks there → `/loops` row, soft-down check, compaction,
+  then a sweep candidate before the next measuring pass or the next round's scoring (when a sweep runs: **Camera
   calibration**). `?calint=` answers **400**.
   ⚠ **A sweep is not a block boundary** (`main/CLAUDE.md` **Rounds**).
 - **Pairwise matrix, per-node σ, `v_eff` and drift belong to the SESSION**, not to blocks: every window, scoring and
@@ -86,7 +90,7 @@ How each works in full — the pool pick, ΣR records, pool sizing, compaction, 
   ΣR, compared per pass that added to it (Σ/√n), sized to the most combinations that fit `?maxruns=`.
   ⛔ No other pool criterion, no direction: R alone ranks the pool, the compaction and the pass.
   ⛔ Never repeat a target in place, in any form.
-- **Phase 2 — the pass.** One Fisher–Yates order over the whole space, each item measured once.
+- **Phase 2 — the pass.** `?mpasses=` (default 1, `0` = continuous) fresh Fisher–Yates orders over the whole space, each item measured once per pass (never back-to-back at the pass boundary); when `?mpasses=` ≠ 1, `ΣR` accumulates per combination (`ΣR/√n`, `GET /extremes?combos=1`, quarantined passes rolled back).
 - **Results accumulate** across rounds; every statistic runs on the union of all rounds. At each
   round boundary the 1000 items with the largest R stay as rows, the rest merges into exact moments
   and the full table.

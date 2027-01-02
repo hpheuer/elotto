@@ -105,6 +105,28 @@ typedef struct {
 
 #define WSIG_TOP_N 10      /* /status and the card */
 #define WSIG_KEEP_N 100    /* the whole board, PSRAM (~7 KB): /extremes?jumps=1, Save */
+
+#define COMBOSUM_MAX 50000 /* PSRAM, 28 B each (~1.4 MB max, allocated in chunks on demand) */
+#define COMBOSUM_TOP   100 /* max rows returned by /extremes?combos=1&n= */
+
+typedef enum { COMBO_SORT_SCORE = 0, COMBO_SORT_SUM, COMBO_SORT_Z, COMBO_SORT_MAX,
+               COMBO_SORT_N } ComboSort;
+
+/* Accumulated R/Z of one combination across the Measuring passes of one round.
+ * Ranked on score = sum_r / √n (same criterion as scoring's ΣR/√n).
+ * Void windows and soft-down quarantined blocks never enter sum_r / n. */
+typedef struct {
+    uint16_t round;      /* 1-based round whose pool produced this combination */
+    uint16_t index;      /* 1-based combination id within that round */
+    uint8_t  nums[6];
+    uint8_t  euro[2];
+    uint16_t n;          /* valid ranked measurements that added to sum_r */
+    uint16_t passes;     /* passes attempted (quarantined passes rolled back) */
+    float    sum_r;      /* ΣR over the n measurements */
+    float    sum_z;      /* ΣZ over the n measurements */
+    float    max_r;      /* largest single R (NaN when n == 0) */
+} ComboSum;
+_Static_assert(sizeof(ComboSum) == 28, "ComboSum PSRAM row budget");
 /* ⚠ There is deliberately NO minimum jump. Noise-vs-finding is decided by
  * wsig_sd and the x-sigma column: ten rows at 2..3 sigma ARE the quiet
  * session, stated in the units that say so, and a real event pushes one of
@@ -223,12 +245,22 @@ int wsig_board_copy(WsigEvent *out, int max);
 /* Soft-down origins, chronological, up to `max` entries. Takes the archive lock. */
 int trip_hist_copy(TripRec *out, int max);
 
+/* Combination sums across Measuring passes (active when g_cfg.meas_passes != 1). */
+int combo_sum_top(ComboSum *out, int max, int sort_by, bool low, int *total, int *held);
+int combo_sum_count(void);
+int combo_sum_rows(int from, int to, ComboSum *out, int max, int *next);
+
 /* ── The measuring side (elotto_task) ── */
 void        archive_session_begin(void);
 void        archive_full_begin(void);
 void        archive_store(int slot, const WindowMeas *w);
 void        archive_store_score(const RunResult *r, const WindowMeas *w, uint16_t pass);
 void        archive_drop_score(void);
+void        combo_round_begin(int round, int full_combos);
+void        combo_pass_begin(void);
+void        combo_item_add(int combo_idx, const uint8_t nums[6], const uint8_t euro[2],
+                           double key, double z, bool valid);
+void        combo_pass_rollback(void);
 void        recompute_pass_ranks(void);
 bool        pass_compact(void);
 void        quarantine_block(int block_idx);

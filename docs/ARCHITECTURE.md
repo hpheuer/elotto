@@ -73,8 +73,11 @@ stateDiagram-v2
 
 - **Scoring** measures every number `passes` times in random order. The numbers with the largest
   sums form the pool.
-- **The pass** measures every combination of the pool once, in random order.
-- **Closing the block** (one round is one block) takes a node that is too loud out of the combine
+- **The pass** measures every combination of the pool `mpasses` times (default 1; `0` = continuous),
+  each pass in a fresh random order (never back-to-back at the pass boundary). Every single measurement
+  enters `results[]` and the full table; when `mpasses` ≠ 1, `ΣR` also accumulates per combination
+  (ranked on `ΣR/√n`, quarantined passes rolled back).
+- **Closing the block** (one measuring pass is one block) takes a node that is too loud out of the combine
   (*soft-down*) and records its three most extreme items (*Soft-down origins*); the end of a scoring
   pass checks the same (from 40 windows on, carrying bonus passes over) and records the three most
   extreme scoring numbers on the initial trip. Pass blocks and scoring trips keep separate 6-slot
@@ -153,6 +156,7 @@ are pinned and their priorities matter: without that, the measuring rate halves.
 | `GET /extremes` | Top-10; `?sort=key\|z\|disp\|nsd\|ser\|mau\|byt\|sync`, `&dir=high\|low`, `?n=1000` |
 | `GET /extremes?score=1`, `?sums=1` | the scoring table; the sums of every scoring |
 | `GET /extremes?meas=1`, `&n=100`, `&sort=`, `&dir=`, `&from=0` | single scoring measurements ranked on R or another column; all of them page by page after the session |
+| `GET /extremes?combos=1`, `&n=100`, `&sort=score\|sum\|z\|max`, `&dir=`, `&from=0` | combination sums (`ΣR/√n`, `ΣR`, `ΣZ/√n`, `max R`) across Measuring passes (`mpasses` ≠ 1); all of them page by page after the session |
 | `GET /extremes?jumps=1` | largest jumps of a camera's σ: a list of suspects, not a ranking |
 | `GET /extremes?full=1&from=0` | every item, page by page, after the session |
 | `GET /loops`, `?ev=1` | one row per block; the event log |
@@ -190,6 +194,7 @@ An unknown key or a value out of range answers `400` and changes nothing.
 | `gap` or `gappct` | 0 to 2 s, 0 to 100 % | 40 % | pause between windows (capped at 2 s); not both |
 | `maxruns` | 0, 1 to 1000 | 100 | combinations per round; 0 = scoring only |
 | `passes` | 1 to 255 | 20 | scoring passes; 0 = endless, only with `maxruns=0` |
+| `mpasses` | 1 to 255 | 1 | measuring passes per round; 0 = endless on the first round's pool, only with `maxruns >= 1` |
 | `fix` | 0, 2 to 5 (6 of 49: 3 to 6) | 0 | best numbers that are in every combination |
 | `kz` `kmau` `kser` `kdisp` `kbyt` `ksync` | 0 to 1 | 1 | weights of the channels, not all 0 |
 | `lam` | 0 to 1 | 0.5 | λ, how much agreement of the cameras counts |

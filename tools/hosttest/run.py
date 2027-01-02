@@ -335,6 +335,42 @@ def compact_q(quar,cap,used=0):
 q_half=[1 if i<1500 else 0 for i in range(n)]   # 1500 quarantined -> only w=400 held, needs NUM_RUNS-400=1600 free after pushing 1500
 ck('compaction: quarantined rows reserve NUM_RUNS-w free slots',compact_q(q_half,25000,25000-1500-1600+1)[0]==1 and compact_q(q_half,25000,25000-1500-1600)[0]==0)
 e,h,f=compact(0); ck('compaction: without a full table every row is held',not e and h==list(range(n)) and not f)
+# 6c combination sums across Measuring passes: ΣR/√n ranking, void skip, quarantine rollback, mpasses=1 no-op
+L.csum_reset(1); L.combo_round_begin(1, 5); L.csum_add(0, 1, d(3.0), d(1.0), 1)
+ck('combo sums: mpasses=1 is a no-op (0 PSRAM)', L.combo_sum_count() == 0)
+L.csum_reset(3); L.combo_round_begin(1, 4)
+L.combo_pass_begin()
+for i, (r, z, v) in enumerate([(2.0, 1.0, 1), (4.0, -1.0, 1), (1.0, 0.5, 1), (0.0, 0.0, 0)]):
+    L.csum_add(i, i+1, d(r), d(z), v)
+L.combo_pass_begin()   # pass 2: will be quarantined & rolled back!
+for i in range(4): L.csum_add(i, i+1, d(99.0 if i==3 else -50.0), d(5.0), 1)
+L.combo_pass_rollback()
+L.combo_pass_begin()   # pass 3: valid
+for i, (r, z, v) in enumerate([(3.0, 2.0, 1), (0.0, 0.0, 0), (5.0, 1.5, 1), (1.0, -0.5, 1)]):
+    L.csum_add(i, i+1, d(r), d(z), v)
+# Expected valid measurements:
+# idx 1 (i=0): n=2, sumR=5.0, score=5/sqrt(2)=3.5355, sumZ=3.0, z=3/sqrt(2)=2.1213, maxR=3.0
+# idx 2 (i=1): n=1, sumR=4.0, score=4.0,              sumZ=-1.0, z=-1.0,          maxR=4.0
+# idx 3 (i=2): n=2, sumR=6.0, score=6/sqrt(2)=4.2426, sumZ=2.0, z=2/sqrt(2)=1.4142, maxR=5.0
+# idx 4 (i=3): n=1, sumR=1.0, score=1.0,              sumZ=-0.5, z=-0.5,          maxR=1.0
+def ctop(sb, lo=0):
+    oi=(C.c_int*10)(); ov=(d*10)(); tot=C.c_int(); hld=C.c_int()
+    n=L.csum_top_query(sb, lo, 10, oi, ov, C.byref(tot), C.byref(hld))
+    return [(oi[j], round(ov[j], 4)) for j in range(n)], tot.value, hld.value
+s_sc, t1, h1 = ctop(0)   # score = ΣR/√n: idx 3 (4.2426), idx 2 (4.0), idx 1 (3.5355), idx 4 (1.0)
+s_sm, _, _   = ctop(1)   # sum   = ΣR:    idx 3 (6.0), idx 1 (5.0), idx 2 (4.0), idx 4 (1.0)
+s_z, _, _    = ctop(2)   # z     = ΣZ/√n: idx 1 (2.1213), idx 3 (1.4142), idx 4 (-0.5), idx 2 (-1.0)
+s_mx, _, _   = ctop(3)   # max   = maxR:  idx 3 (5.0), idx 2 (4.0), idx 1 (3.0), idx 4 (1.0)
+s_lo, _, _   = ctop(0, 1) # lowest score first
+ck('combo sums: ΣR/√n, ΣR, ΣZ/√n, maxR, void skip & quarantine rollback',
+   t1 == 4 and h1 == 4
+   and [x[0] for x in s_sc] == [10003, 10002, 10001, 10004]
+   and abs(s_sc[0][1] - 6/math.sqrt(2)) < 1e-3 and abs(s_sc[1][1] - 4.0) < 1e-3
+   and [x[0] for x in s_sm] == [10003, 10001, 10002, 10004]
+   and [x[0] for x in s_z]  == [10001, 10003, 10004, 10002]
+   and [x[0] for x in s_mx] == [10003, 10002, 10001, 10004]
+   and [x[0] for x in s_lo] == [10004, 10001, 10002, 10003],
+   (s_sc, s_sm, s_z, s_mx))
 # 7 null of Sync, independent cameras
 def job(a): o=(d*13)(); L.mc(C.c_uint64(a[0]),a[1],a[2],a[3],o); return list(o)
 cfg=[(10,10),(9,10),(5,10),(2,10),(10,5),(10,3),(10,2),(3,2),(10,1)]; per=50000; parts=8

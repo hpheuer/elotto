@@ -10,6 +10,7 @@ typedef struct {
     ElottoMode mode;
     int        runs_cap;
     int        passes;
+    int        mpasses;
     int        run_ms;
     int        srun_ms;     /* <0 = omitted, scoring uses run_ms */
     int        gap_ms;      /* <0 = omitted, derive per phase after the walk */

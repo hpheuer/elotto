@@ -41,6 +41,7 @@ static void prefs_save(void)
     nvs_set_u16(h, "srun10", (uint16_t)((g_cfg.score_target_ms + 50) / 100));
     nvs_set_u16(h, "maxruns", mx);
     nvs_set_u8(h,  "passes", (uint8_t)g_cfg.scoring_passes);
+    nvs_set_u8(h,  "mpasses", (uint8_t)g_cfg.meas_passes);
     /* The old "wpre" blob is left unread. These replace it. */
     nvs_set_u8(h,  "lam",   pref_w100(g_cfg.lam));
     nvs_set_u8(h,  "kmau",  pref_w100(g_cfg.k_mau));
@@ -60,18 +61,19 @@ void prefs_send(httpd_req_t *req)
     nvs_handle_t h;
     if (nvs_open(PREF_NS, NVS_READONLY, &h) != ESP_OK) return;
     uint16_t run10 = 0, srun10 = 0, maxruns = 0;
-    uint8_t passes = 0;
+    uint8_t passes = 0, mpasses = 0;
     uint8_t lam = 0xff, kmau = 0xff, kser = 0xff, kdisp = 0xff, kbyt = 0xff, ksync = 0xff,
             kz = 0xff, fix = 0xff, gappct = 0xff;
     bool any = false;
-    /* maxruns and passes now have 0 as a real value (scoring-only / continuous),
+    /* maxruns, passes and mpasses have 0 as a real value (scoring-only / continuous),
      * so remember them on presence, not on being non-zero. The old "wpre"
      * blob is not read. */
-    bool have_mx = false, have_passes = false;
+    bool have_mx = false, have_passes = false, have_mpasses = false;
     if (nvs_get_u16(h, "run10", &run10) == ESP_OK) any = true;
     if (nvs_get_u16(h, "srun10", &srun10) == ESP_OK) any = true;
     if (nvs_get_u16(h, "maxruns", &maxruns) == ESP_OK) { any = true; have_mx = true; }
     if (nvs_get_u8(h,  "passes", &passes) == ESP_OK) { any = true; have_passes = true; }
+    if (nvs_get_u8(h,  "mpasses", &mpasses) == ESP_OK) { any = true; have_mpasses = true; }
     if (nvs_get_u8(h,  "lam",   &lam) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "kmau",  &kmau) == ESP_OK) any = true;
     if (nvs_get_u8(h,  "kser",  &kser) == ESP_OK) any = true;
@@ -110,6 +112,9 @@ void prefs_send(httpd_req_t *req)
     if (have_passes)
         JS_ADD("e=document.getElementById('numPasses');if(e)e.value='%u';",
                (unsigned)passes);
+    if (have_mpasses)
+        JS_ADD("e=document.getElementById('numMPasses');if(e)e.value='%u';",
+               (unsigned)mpasses);
     if (lam != 0xff)
         JS_ADD("e=document.getElementById('numLam');if(e)e.value='%u';",
                (unsigned)(lam > 100 ? 100 : lam));
@@ -195,6 +200,7 @@ esp_err_t start_handler(httpd_req_t *req)
         g_cfg.unlimited      = true;
         g_cfg.runs_cap       = parsed.runs_cap;
         g_cfg.scoring_passes = parsed.passes;
+        g_cfg.meas_passes    = parsed.mpasses;
         g_cfg.run_target_ms  = parsed.run_ms;
         g_cfg.gap_ms         = parsed.gap_ms;
         g_cfg.run_segments   = parsed.segments;
@@ -226,6 +232,7 @@ esp_err_t start_handler(httpd_req_t *req)
         g_run.scoring_total   = 0;
         g_run.scoring_pass    = 0;
         g_run.scoring_euro    = 0;
+        g_run.meas_pass       = 0;
         g_run.scoring_start_ms = 0;
         g_run.elapsed_ms      = 0;
         /* Cleared HERE, before RUNNING, and nowhere in the session task: an

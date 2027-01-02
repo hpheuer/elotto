@@ -24,12 +24,16 @@ API default) are in the root `CLAUDE.md` under **UI**.
   `dir=` without `sort=`, an unknown value and a truncated value or query (> 95
   characters) answer **400**. A row without a value in the sorted column is not listed. The sort
   never changes the compaction archive or the pool.
+- **Combination sums card** (`?mpasses=` ≠ 1 only) — `GET /extremes?combos=1&n=10&sort=score|sum|z|max&dir=high|low`:
+  top 10 combinations accumulated across Measuring passes (`ΣR/√n`, `ΣR`, `ΣZ/√n`, `max R`), voids and
+  quarantined passes excluded. `sort=` with `from=` answers **400**; `from=` answers **409** while running.
 - **Number scoring card** — `GET /extremes?meas=1&sort=&dir=`, same names as the Top-10: the best of
   every scoring measurement of the session, also while it runs. `sort=` with `from=` answers **400**.
 - **Save** downloads one ZIP, `elotto_<date>_<time>.zip`, with up to five files in a folder of the same name (CSV for a German Excel: `;`, decimal comma, BOM):
   the pass items, `elotto_sums_…` (`/extremes?sums=1`, every number's ΣR for every
   scoring still in RAM), `elotto_params_….txt` (the parameters that ran, both windows, the formula
-  with its weights) , `elotto_scoremeas<n>_….csv` (`/extremes?meas=1`, every single scoring measurement ranked on R; the best 100 while running)
+  with its weights) , `elotto_scoremeas<n>_….csv` (`/extremes?meas=1`, every single scoring measurement ranked on R; the best 100 while running),
+  `elotto_combos<n>_….csv` (`/extremes?combos=1`, only when `mpasses` ≠ 1: combination sums ranked by `ΣR/√n`; best 100 while running, all paged via `from=` once over)
   and `elotto_jumps_….csv` (`/extremes?jumps=1`, the whole jump board). The pass
   items once the session is over: `elotto_all<n>_…`, every ranked pass item plus the quarantined ones, from
   `/extremes?full=1&from=<i>` in pages of 2000 index slots (`span`, `next`); if it

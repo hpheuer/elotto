@@ -299,6 +299,7 @@ esp_err_t status_handler(httpd_req_t *req)
         "\"sigma_lo\":%.4f,\"sigma_hi\":%.4f,"
         "\"scoring_done\":%d,\"scoring_total\":%d,"
         "\"scoring_pass\":%d,\"scoring_passes\":%d,\"scoring_euro\":%d,\"scoring_start_ms\":%lu,"
+        "\"meas_pass\":%d,\"meas_passes\":%d,"
         "\"score_sig_z\":%.4f,"
         "\"score_span_n\":%d,"
         "\"completed\":%d,\"total\":%d,\"elapsed_ms\":%lld,\"compacted\":%d,"
@@ -358,6 +359,7 @@ esp_err_t status_handler(httpd_req_t *req)
         g_run.scoring_done, g_run.scoring_total,
         g_run.scoring_pass, g_cfg.scoring_passes, g_run.scoring_euro,
         (unsigned long)g_run.scoring_start_ms,
+        g_run.meas_pass, g_cfg.meas_passes,
         fin0(pool.score_sig_z), pool.score_span_n,
         it_done, g_run.runs_total,
         (long long)g_run.elapsed_ms, g_arch.compacted,
@@ -783,8 +785,10 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
             }
             if (!first) pg[pos++] = ',';
             /* `excl`: a quarantined row — in no ranking and no statistic. */
-            int rl = emit_row(pg + pos, FULL_ROW_MAX, &rb[j], kb[j],
-                              rb[j].skip_rank ? ",\"excl\":1" : "");
+            char tail[32];
+            snprintf(tail, sizeof(tail), ",\"block\":%d%s", (int)rb[j].block + 1,
+                     rb[j].skip_rank ? ",\"excl\":1" : "");
+            int rl = emit_row(pg + pos, FULL_ROW_MAX, &rb[j], kb[j], tail);
             if (rl < 0) rl = 0;
             if (rl >= FULL_ROW_MAX) rl = FULL_ROW_MAX - 1;
             pos += rl;
@@ -793,6 +797,101 @@ static esp_err_t extremes_full(httpd_req_t *req, int from)
     }
     #undef FULL_BATCH
     #undef FULL_ROW_MAX
+    pos += snprintf(pg + pos, sizeof(pg) - (size_t)pos, "]}");
+    elotto_chunk(req, pg, pos);
+    return elotto_chunk_end(req);
+}
+
+static const char *const COMBO_SORT_NAME[COMBO_SORT_N] = { "score", "sum", "z", "max" };
+
+static int emit_combo_row(char *buf, int cap, const ComboSum *c)
+{
+    char sr[16], sc[16], sz[16], zs[16], mr[16];
+    if (c->n > 0) {
+        double inv = 1.0 / sqrt((double)c->n);
+        jnum(sr, sizeof(sr), "%.4f", c->sum_r);
+        jnum(sc, sizeof(sc), "%.4f", (float)((double)c->sum_r * inv));
+        jnum(sz, sizeof(sz), "%.4f", c->sum_z);
+        jnum(zs, sizeof(zs), "%.4f", (float)((double)c->sum_z * inv));
+        jnum(mr, sizeof(mr), "%.4f", c->max_r);
+    } else {
+        strcpy(sr, "null"); strcpy(sc, "null"); strcpy(sz, "null");
+        strcpy(zs, "null"); strcpy(mr, "null");
+    }
+    char nums[40] = "", eu[16] = "";
+    int pn = 0, pe = 0;
+    for (int m = 0; m < 6; m++)
+        if (c->nums[m]) pn += snprintf(nums + pn, sizeof(nums) - (size_t)pn, "%s%d", pn ? "," : "", c->nums[m]);
+    for (int m = 0; m < 2; m++)
+        if (c->euro[m]) pe += snprintf(eu + pe, sizeof(eu) - (size_t)pe, "%s%d", pe ? "," : "", c->euro[m]);
+    return snprintf(buf, (size_t)cap,
+        "{\"round\":%u,\"run\":%u,\"n\":%u,\"passes\":%u,"
+        "\"sum\":%s,\"score\":%s,\"sum_z\":%s,\"z\":%s,\"max\":%s,"
+        "\"nums\":[%s],\"euro\":[%s]}",
+        (unsigned)c->round, (unsigned)c->index, (unsigned)c->n, (unsigned)c->passes,
+        sr, sc, sz, zs, mr, nums, eu);
+}
+
+/* ?combos=1[&n=1..100][&sort=score|sum|z|max&dir=high|low] — top combinations
+ * accumulated across Measuring passes. ?combos=1&from=<i> — every stored
+ * combination in pages of FULL_PAGE, for Save (409 while running). */
+static esp_err_t extremes_combos(httpd_req_t *req, int want, int from, int sort_by, bool low)
+{
+    static ComboSum cb[COMBOSUM_TOP];   /* httpd serialises handlers */
+    static char     pg[4096];
+    bool page = from >= 0;
+    if (page && g_ctl.state == ELOTTO_RUNNING) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "session running - the full combination sums are served once it is over");
+        return ESP_OK;
+    }
+    int pos = 0;
+    bool first = true;
+    #define COMBO_ROW_MAX 288
+    if (page) {
+        int span = combo_sum_count();
+        if (from > span) from = span;
+        int next = from + FULL_PAGE < span ? from + FULL_PAGE : span;
+        pos = snprintf(pg, sizeof(pg), "{\"span\":%d,\"from\":%d,\"next\":%d,\"rows\":[",
+                       span, from, next);
+        for (int i = from; i < next; ) {
+            if (req->user_ctx == ELOTTO_SEND_FAILED) break;
+            int n = combo_sum_rows(i, next, cb, 64, &i);
+            for (int j = 0; j < n; j++) {
+                if (req->user_ctx == ELOTTO_SEND_FAILED) break;
+                if (pos > (int)sizeof(pg) - COMBO_ROW_MAX - 3) {
+                    elotto_chunk(req, pg, pos);
+                    pos = 0;
+                }
+                if (!first) pg[pos++] = ',';
+                int rl = emit_combo_row(pg + pos, COMBO_ROW_MAX, &cb[j]);
+                if (rl < 0) rl = 0;
+                pos += rl < COMBO_ROW_MAX ? rl : COMBO_ROW_MAX - 1;
+                first = false;
+            }
+        }
+    } else {
+        int total = 0, held = 0;
+        if (sort_by < 0 || sort_by >= COMBO_SORT_N) sort_by = COMBO_SORT_SCORE;
+        int n = combo_sum_top(cb, want, sort_by, low, &total, &held);
+        pos = snprintf(pg, sizeof(pg),
+                       "{\"total\":%d,\"held\":%d,\"sort\":\"%s\",\"dir\":\"%s\",\"rows\":[",
+                       total, held, COMBO_SORT_NAME[sort_by], low ? "low" : "high");
+        for (int j = 0; j < n; j++) {
+            if (req->user_ctx == ELOTTO_SEND_FAILED) break;
+            if (pos > (int)sizeof(pg) - COMBO_ROW_MAX - 3) {
+                elotto_chunk(req, pg, pos);
+                pos = 0;
+            }
+            if (!first) pg[pos++] = ',';
+            int rl = emit_combo_row(pg + pos, COMBO_ROW_MAX, &cb[j]);
+            if (rl < 0) rl = 0;
+            pos += rl < COMBO_ROW_MAX ? rl : COMBO_ROW_MAX - 1;
+            first = false;
+        }
+    }
+    #undef COMBO_ROW_MAX
     pos += snprintf(pg + pos, sizeof(pg) - (size_t)pos, "]}");
     elotto_chunk(req, pg, pos);
     return elotto_chunk_end(req);
@@ -911,6 +1010,45 @@ esp_err_t extremes_handler(httpd_req_t *req)
         }
         return extremes_full(req, (int)fv);
     }
+    int qco = QPARAM("combos");
+    if (qco < 0) goto bad;
+    if (qco > 0) {
+        if (strcmp(v, "1") != 0) goto bad;
+        int want_c = EXTREMES_MAX;
+        int qnc = QPARAM("n");
+        if (qnc < 0) goto bad;
+        if (qnc > 0) {
+            char *end;
+            long nv = strtol(v, &end, 10);
+            if (end == v || *end || nv < 1 || nv > COMBOSUM_TOP) goto bad;
+            want_c = (int)nv;
+        }
+        int cs = -1;
+        bool clow = false;
+        int qcs = QPARAM("sort");
+        if (qcs < 0) goto bad;
+        if (qcs > 0) {
+            for (int c = 0; c < COMBO_SORT_N; c++)
+                if (strcmp(v, COMBO_SORT_NAME[c]) == 0) cs = c;
+            if (cs < 0) goto bad;
+        }
+        int qcd = QPARAM("dir");
+        if (qcd < 0 || (qcd > 0 && qcs == 0)) goto bad;
+        if (qcd > 0) {
+            if (strcmp(v, "low") == 0)       clow = true;
+            else if (strcmp(v, "high") != 0) goto bad;
+        }
+        int from_c = -1;
+        int qfr = QPARAM("from");
+        if (qfr < 0 || (qfr > 0 && qcs > 0)) goto bad;
+        if (qfr > 0) {
+            char *end;
+            long fv = strtol(v, &end, 10);
+            if (end == v || *end || fv < 0 || fv > COMBOSUM_MAX) goto bad;
+            from_c = (int)fv;
+        }
+        return extremes_combos(req, want_c, from_c, cs < 0 ? COMBO_SORT_SCORE : cs, clow);
+    }
     int  want = EXTREMES_MAX;
     int  qn = QPARAM("n");
     if (qn < 0) goto bad;
@@ -1010,7 +1148,7 @@ bad:
     httpd_resp_set_status(req, "400 Bad Request");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "n=1.." EL_STR(PASS_KEEP_EXTREME)
-                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, meas=1[&sort=&dir= | &from=], full=1[&from=]");
+                       ", sort=key|z|disp|nsd|ser|mau|byt|sync, dir=high|low (with sort=), sums=1, jumps=1, score=1, meas=1[&sort=&dir= | &from=], combos=1[&n=1..100&sort=score|sum|z|max&dir= | &from=], full=1[&from=]");
     return ESP_OK;
 }
 

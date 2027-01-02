@@ -27,7 +27,7 @@
 SessionCfg g_cfg = { .k_z = RANK_W_DEFAULT, .lam = RANK_LAM_DEFAULT,
                      .k_mau = RANK_W_DEFAULT, .k_ser = RANK_W_DEFAULT,
                      .k_disp = RANK_W_DEFAULT, .k_byt = RANK_W_DEFAULT,
-                     .k_sync = RANK_W_DEFAULT };
+                     .k_sync = RANK_W_DEFAULT, .meas_passes = MEAS_PASSES_DEFAULT };
 SessionCtl g_ctl;
 RunStatus  g_run;
 BlockStats g_blocks;
@@ -592,8 +592,9 @@ static void compact_rows(void)
     if (pass_compact()) session_end_limit("full table of measurements is full");
 }
 
-/* Append one closed block to the health table and judge it for soft-down. */
-static void record_loop(double loop_mean, int loop_idx)
+/* Append one closed block to the health table and judge it for soft-down.
+ * Returns true if soft-down quarantined this block. */
+static bool record_loop(double loop_mean, int loop_idx)
 {
     // Per-node mean and σ of this block's pass items.
     double mean_n[MAX_NODES] = {0}, sig_n[MAX_NODES] = {0};
@@ -677,6 +678,7 @@ static void record_loop(double loop_mean, int loop_idx)
         row->clear_sig   = v.clear_sig;
         __atomic_store_n(&g_blocks.loop_hist_n, g_blocks.loop_hist_n + 1, __ATOMIC_RELEASE);
     }
+    return v.quarantine;
 }
 
 /* A VALID item was measured: pass mean/σ and the top list of /status from
@@ -689,10 +691,9 @@ static void publish_valid(void)
     s_live_us = esp_timer_get_time();
 }
 /* ── Block close ───────────────────────────────────────────────────────
- * A block is one round. Closing one freezes the per-block σ, appends the /loops
- * row and checks for soft-down. Trigger is the round boundary, not a wall
- * clock. */
-static void close_block(int block_idx)
+ * One measuring pass is one block. Closing one freezes the per-block σ, appends
+ * the /loops row and checks for soft-down. Returns true if quarantined. */
+static bool close_block(int block_idx)
 {
     double m = 0.0, s = 0.0;
     if (s_blk_n >= 1) m = s_blk_sum / s_blk_n;
@@ -701,15 +702,17 @@ static void close_block(int block_idx)
         s = v > 0.0 ? sqrt(v) : 0.0;
     }
     g_blocks.loop_sigma = s;             // "last closed block" in /status
-    record_loop(m, block_idx);           // before the clear of the sums
+    bool quar = record_loop(m, block_idx); // before the clear of the sums
     recompute_pass_ranks();
     s_blk_sum = s_blk_sumsq = 0.0;
     s_blk_n   = 0;
+    return quar;
 }
 
 /* What one session fixes at its start, and where it stands. */
 typedef struct {
     bool    euro, scoring_only, accumulate;   /* the last two: ?maxruns=0, ?passes=0 */
+    bool    meas_cont;                        /* ?mpasses=0: continuous measuring on one pool */
     int     nm, mx, fix;                      /* main numbers drawn, of how many, fixed ones */
     int     pool_nm, pool_ne;                 /* pool sizes, main and bonus */
     uint8_t pool_main[POOL_SLOTS];            /* fixed mode may hold every number */
@@ -758,6 +761,7 @@ static void session_reset(void)
     g_run.scoring_total   = 0;
     g_run.scoring_pass    = 0;
     g_run.scoring_euro    = 0;
+    g_run.meas_pass       = 0;
     g_run.scoring_start_ms = 0;
     /* abort_requested and paused: cleared by /start, not here (see there). */
     g_run.elapsed_ms      = 0;
@@ -813,6 +817,11 @@ static void session_plan(Session *s)
     if (g_cfg.scoring_passes != 0 &&
         (g_cfg.scoring_passes < SCORE_PASSES_MIN || g_cfg.scoring_passes > SCORE_PASSES_MAX))
         g_cfg.scoring_passes = SCORE_PASSES_DEFAULT;
+    if (g_cfg.meas_passes != 0 &&
+        (g_cfg.meas_passes < MEAS_PASSES_MIN || g_cfg.meas_passes > MEAS_PASSES_MAX))
+        g_cfg.meas_passes = MEAS_PASSES_DEFAULT;
+    if (g_cfg.runs_cap == 0 && g_cfg.meas_passes == 0)
+        g_cfg.meas_passes = MEAS_PASSES_DEFAULT;
 
     /* ── The scoring-only extension ────────────────────────────────────
      * maxruns==0: no combination pass. The session just scores every number,
@@ -823,6 +832,7 @@ static void session_plan(Session *s)
      *                reset (accumulate). */
     bool scoring_only = s->scoring_only = (g_cfg.runs_cap == 0);
     bool accumulate   = s->accumulate   = scoring_only && (g_cfg.scoring_passes == 0);
+    s->meas_cont      = !scoring_only && (g_cfg.meas_passes == 0);
 
     g_run.scoring_total = (accumulate ? 1 : g_cfg.scoring_passes)
                              * (mx + (euro ? 12 : 0));
@@ -849,10 +859,10 @@ static void session_plan(Session *s)
 static bool session_open(const Session *s)
 {
     session_clock_start();
-    evlog("Session started - %s, scoring %.1f s, run %.1f s, %d runs/round, sweep %s, fixed %d",
+    evlog("Session started - %s, scoring %.1f s, run %.1f s, %d runs/round, %d meas passes, sweep %s, fixed %d",
           s->euro ? "Eurojackpot" : "6 of 49", g_cfg.score_target_ms / 1000.0,
           g_cfg.run_target_ms / 1000.0,
-          g_cfg.runs_cap,
+          g_cfg.runs_cap, g_cfg.meas_passes,
           g_cfg.cal_budget_ms > 0 ? "on" : "off", s->fix);
 
     archive_full_begin();
@@ -1034,6 +1044,7 @@ static void item_measure(const Session *s, int j, int main_combos)
     /* Once the row is complete: the board copies it, because it has to name
      * the measurement without results[], which compaction will have taken. */
     wsig_note(r, w.wsig, r->have_mask, 0, 0);
+    combo_item_add(i, r->nums, r->euro, rank_key(r), (double)r->z_score, k > 0);
     if (k > 0) {
         s_blk_sum += w.z;  s_blk_sumsq += w.z * w.z;  s_blk_n++;
     }
@@ -1116,98 +1127,106 @@ static RoundEnd round_run(Session *s)
      * Placed after the combination-space check so an aborting round does
      * not pay for a sweep, and before round_start_ms is stamped so the
      * sweep stays out of the measuring clock. */
+    const int  mpasses   = s->meas_cont ? 0 : g_cfg.meas_passes;
+    const bool meas_cont = s->meas_cont;
+
     sweep("before the pass");
     if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
 
-    /* Where this round lands in results[], and how much room is left. The
-     * buffer is the hard stop of the session: a truncated round is still
-     * a valid measured prefix, but it is the last one. */
-    /* Make room rather than stop. Only when the round would not fit, so a
-     * session that never fills the buffer keeps every row it measured and
-     * behaves exactly as it did before compaction existed. */
-    if (g_cfg.unlimited && g_arch.runs_completed + full_combos > NUM_RUNS)
+    combo_round_begin(s->round, full_combos);
+
+    g_run.runs_total = full_combos;
+    if (!meas_cont) {
+        g_run.round_item_base = g_run.items_done;
+        /* Stamped HERE and not at `round++`: both sweeps and the scoring pass sit
+         * between the two, and neither measures a combination. */
+        g_run.round_start_ms  = (uint32_t)elapsed_ms_now();
+        g_run.round_total     = full_combos * mpasses;
+    }
+
+    int last_combo = -1;
+    for (int mp = 0; meas_cont || mp < mpasses; mp++) {
+        g_run.meas_pass = mp + 1;
+
+        /* Make room rather than stop. Only when this pass would not fit, so a
+         * session that never fills the buffer keeps every row it measured. */
+        if (g_cfg.unlimited && g_arch.runs_completed + full_combos > NUM_RUNS)
+            compact_rows();
+        if (g_ctl.abort_requested) { g_run.meas_pass = 0; return ROUND_LAST; }
+
+        /* ⚠ runs_completed, NOT items_done. round_base is an INDEX into
+         * results[]; items_done is a monotone count of items measured. */
+        g_run.round_base = g_arch.runs_completed;
+        int room = NUM_RUNS - g_arch.runs_completed;
+        int pass_total = full_combos;
+        if (pass_total > room) { pass_total = room; s->space_full = true; }
+        if (pass_total <= 0) {
+            s->space_full = true;
+            g_run.meas_pass = 0;
+            session_end_limit("results buffer full");
+            return ROUND_LAST;
+        }
+        if (meas_cont) {
+            g_run.round_item_base = g_run.items_done;
+            g_run.round_start_ms  = (uint32_t)elapsed_ms_now();
+            g_run.round_total     = pass_total;
+        } else if (s->space_full) {
+            g_run.round_total = (g_run.items_done - g_run.round_item_base) + pass_total;
+        }
+
+        /* ── One measuring pass: every combination of THIS round's pool once,
+         * in a fresh Fisher-Yates order (never back-to-back across passes). */
+        for (int i = 0; i < full_combos; i++) s_perm[i] = (uint16_t)i;
+        for (int i = 0; i < pass_total; i++) {
+            int j = i + (int)(fast_rng() % (uint32_t)(full_combos - i));
+            uint16_t t = s_perm[i]; s_perm[i] = s_perm[j]; s_perm[j] = t;
+        }
+        if (pass_total > 1 && last_combo >= 0 && s_perm[0] == (uint16_t)last_combo) {
+            int sw = 1 + (int)(fast_rng() % (uint32_t)(pass_total - 1));
+            uint16_t t = s_perm[0]; s_perm[0] = s_perm[sw]; s_perm[sw] = t;
+        }
+
+        combo_pass_begin();
+        g_ctl.phase = PHASE_MEASURING;
+        for (int j = 0; j < pass_total; j++) {
+            session_limit_check();
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            // Between runs, never inside one: the run just finished is kept and
+            // j does not advance, so nothing is lost or duplicated.
+            pause_gate();
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            item_measure(s, j, main_combos);
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+        }
+        last_combo = pass_total > 0 ? (int)s_perm[pass_total - 1] : -1;
+
+        /* Each measuring pass closes as its own block (/loops + soft-down).
+         * A quarantined block rolls back its contributions to combination ΣR. */
+        if (close_block(s->block))
+            combo_pass_rollback();
+        s->block++;
         compact_rows();
+        recompute_pass_ranks();
 
-    /* ⚠ runs_completed, NOT items_done. round_base is an INDEX into
-     * results[]; items_done is a monotone count of items measured. They
-     * were identical until compaction existed and pass_compact() started
-     * lowering the one while deliberately leaving the other alone -- after
-     * which this round would write past the compacted array, leave the
-     * dropped rows sitting in front of it, and count them a second time on
-     * top of the moments they were already merged into.
-     * The tell is n, not sigma -- doubling identical values barely moves
-     * mean or sigma, so the sanity check does not catch this. */
-    g_run.round_base      = g_arch.runs_completed;
-    g_run.round_item_base = g_run.items_done;
-    /* Stamped HERE and not at `round++`: both sweeps and the scoring pass sit
-     * between the two, and neither measures a combination.
-     * Taking the mark at the boundary would put a minute or more of
-     * preparation into the round's measuring clock and make the panel's
-     * pace figure disagree with its own ETA. */
-    g_run.round_start_ms  = (uint32_t)elapsed_ms_now();
-    int room = NUM_RUNS - g_arch.runs_completed;
-    int round_total = full_combos;
-    if (round_total > room) { round_total = room; s->space_full = true; }
-    if (round_total <= 0) {
-        s->space_full = true;
-        session_end_limit("results buffer full");
-        return ROUND_LAST;
-    }
-    g_run.round_total = round_total;
-    g_run.runs_total  = round_total;
+        if (g_ctl.abort_requested) { g_run.meas_pass = 0; return ROUND_LAST; }
+        if (s->space_full || g_arch.runs_completed >= NUM_RUNS) {
+            char why[80];
+            snprintf(why, sizeof(why), "results buffer full (%d items) after round %d",
+                     g_run.items_done, s->round);
+            g_run.meas_pass = 0;
+            session_end_limit(why);
+            return ROUND_LAST;
+        }
 
-    /* ── The pass: every combination of THIS round's pool once, in random
-     * order ────────────────────────────────────────────────────────────
-     * Fisher–Yates over the round's space. With a fixed order, slow drift
-     * over the pass would map onto the enumeration order and read as
-     * structure in the numbers; randomized, it spreads evenly.
-     * fast_rng() deliberately, not the camera: measurement order is
-     * administrative randomness and must not spend camera entropy. */
-    /* Draw a uniformly random SUBSET of the space, not its first entries.
-     *
-     * When a round is truncated, the ids measured must not be the
-     * lexicographically first ones — in 6-of-49 the combinations built from
-     * the pool's lowest numbers, and in Eurojackpot, where mi = i % main_combos
-     * and ei = i / main_combos, a truncation below main_combos would pin ei
-     * to the FIRST euro pair for the whole round. Only the LAST round of a
-     * session truncates.
-     *
-     * Forward partial Fisher-Yates: after k steps s_perm[0..k-1] holds a
-     * uniformly random k-subset in random order, and at k == full_combos it
-     * degenerates to an ordinary full shuffle. */
-    for (int i = 0; i < full_combos; i++) s_perm[i] = (uint16_t)i;
-    for (int i = 0; i < round_total; i++) {
-        int j = i + (int)(fast_rng() % (uint32_t)(full_combos - i));
-        uint16_t t = s_perm[i]; s_perm[i] = s_perm[j]; s_perm[j] = t;
+        /* Sweep candidate between measuring passes (same mechanism as scoring passes). */
+        if (meas_cont || mp + 1 < mpasses) {
+            g_run.cal_did_sweep = false;
+            sweep("measuring pass");
+            if (g_ctl.abort_requested) { slave_abort(); g_run.meas_pass = 0; return ROUND_ABORTED; }
+            g_ctl.phase = PHASE_MEASURING;
+        }
     }
-
-    g_ctl.phase = PHASE_MEASURING;
-    for (int j = 0; j < round_total; j++) {
-        session_limit_check();
-        if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
-        // Between runs, never inside one: the run just finished is kept and
-        // j does not advance, so nothing is lost or duplicated.
-        pause_gate();
-        if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
-        item_measure(s, j, main_combos);
-        if (g_ctl.abort_requested) { slave_abort(); return ROUND_ABORTED; }
-    }
-    /* The round's final block. Always closed here, so a
-     * round never shares a block with the one after it — the pool changed in
-     * between, and scoring sat between the two. */
-    close_block(s->block);
-    s->block++;
-    compact_rows();
-    recompute_pass_ranks();
-
-    if (g_ctl.abort_requested) return ROUND_LAST;
-    if (s->space_full || g_arch.runs_completed >= NUM_RUNS) {
-        char why[80];
-        snprintf(why, sizeof(why), "results buffer full (%d items) after round %d",
-                 g_run.items_done, s->round);
-        session_end_limit(why);
-        return ROUND_LAST;
-    }
+    g_run.meas_pass = 0;
     return ROUND_NEXT;
 }
 

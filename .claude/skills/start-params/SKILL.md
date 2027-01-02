@@ -7,7 +7,7 @@ description: Every /start key, its range and default, the 400 refusals, the meas
 
 `/start` is a **whitelist**: an unknown key answers **400**. Deleted keys (`loops`, `runs`, `rank`, `focus`, `went`, `wruns`,
 `baseline`, `calint`, `unlimited=0`, `wpre`, `kdn`) keep a specific 400. Allowed: `mode`, `run`, `srun`, `gap`, `gappct`,
-`lam`, `kmau`, `kser`, `kdisp`, `kbyt`, `ksync`, `kz`, `fix`, `maxruns`, `passes`, `confirm`, `cal`, `unlimited`, `fakepool` (TEST: `1` skips the scoring and draws a random pool). An empty key (`?=x`), a value over
+`lam`, `kmau`, `kser`, `kdisp`, `kbyt`, `ksync`, `kz`, `fix`, `maxruns`, `passes`, `mpasses`, `confirm`, `cal`, `unlimited`, `fakepool` (TEST: `1` skips the scoring and draws a random pool). An empty key (`?=x`), a value over
 `START_VAL_MAX` 31 characters and a query string over 255 characters each answer **400** as well, so do `nan`/`inf`, a `%00` and any `mode`, `confirm`, `fakepool` other than exactly `0` or `1`
 — a truncated value or query must never read as "key absent" and resolve to the default.
 - ⚠ **A refused /start changes nothing**: parameters are parsed into locals and committed to
@@ -44,6 +44,12 @@ The sweep's mini-runs use the pass window; in a `?maxruns=0` session the scoring
 - ⚠ **`?passes=0` is the continuous-scoring flag and is legal ONLY with `?maxruns=0`** (else **400**): one never-ending
   scoring, one pass per round, sums **accumulate without reset** (one snap per pool, refreshed),
   whereas `?passes≥1` with `?maxruns=0` re-scores from scratch each round.
+- **`?mpasses=` (Measuring passes, 1..255, default 1; `0` = continuous, only with `?maxruns=` ≥ 1, else 400)**:
+  how many times every combination of each round's pool is measured in fresh Fisher–Yates orders (never
+  back-to-back across passes). Each pass closes its own block (`/loops` + soft-down + compaction) with a
+  sweep candidate between passes. When `?mpasses=` ≠ 1, `ΣR` is also accumulated per combination
+  (`GET /extremes?combos=1`, quarantined passes rolled back). With `?mpasses=0`, the first round's pool
+  is measured pass after pass until Abort or session limit.
 - Segment count follows from `RUN_SEGS_REF`/`RUN_MS_REF` in `elotto_link.h` (the nodes' time slots and the master's reply wait derive from the same pair; after a change flash every node), so nominal `?run=` matches the real
   `focus_win_ms` (short windows run a touch long by the fixed per-window onset overhead). ⚠ The
   per-node rate still varies, so `focus_win_ms` is set by the **slowest** node.

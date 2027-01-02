@@ -12,6 +12,10 @@ ta=H.index('typedef struct {\n    uint16_t round, index;'); tb=H.index('} TripRe
 tr=H[ta:H.index('\n',tb)+1]
 sa=S.index('#define SCORE_TRIP_CAP'); sb=S.index('static int           s_score_n;',sa)
 sw_decl=S[sa:S.index('\n',sb)+1]
+ca=H.index('#define COMBOSUM_MAX'); cb=H.index('_Static_assert(sizeof(ComboSum)',ca)
+cs_hdr=H[ca:H.index('\n',cb)+1]
+csa=S.index('#define COMBOSUM_CHUNK'); csb=S.index('static ComboWork *s_csum_base;',csa)
+cs_decl=S[csa:S.index('\n',csb)+1]
 out='''#include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -25,8 +29,8 @@ typedef uint16_t node_mask_t;
 #define MAX_NODES 10
 #define EL_SLOTS 10
 #define AGREE_COLS 5
-'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS|MAU_MAX|NODE_MISS_LIMIT) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+tr+sw_decl+'''
-static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; } g_cfg; 
+'''+''.join(re.findall(r'^#define (?:DIAG_SPAN_N|DRIFT_MIN_SPANS|MAU_MAX|NODE_MISS_LIMIT) .*\n',H+S,re.M))+''.join(re.findall(r'^#define NODE_(?:SOFT|MEAN)_\w+ .*\n',H,re.M))+''.join(re.findall(r'^#define POOL_(?:MAIN|EURO)_\d+ .*\n',H,re.M))+rr+tr+sw_decl+cs_hdr+cs_decl+'''
+static struct { double k_z,lam,k_mau,k_ser,k_disp,k_byt,k_sync; int meas_passes; } g_cfg; 
 static struct { int runs_completed, compacted, trip_n; RunResult results[NUM_RUNS]; TripRec trip_hist[TRIPX_MAX]; } g_arch;
 #define printf(...) ((void)0)
 /* compaction: one chunk of full table, the heap and the lock of the PC */
@@ -72,7 +76,7 @@ static double s_drop_sum,s_drop_sumsq; static int s_drop_n,s_drop_void,s_drop_ex
 m=re.search(r'^typedef struct \{[^}]*\} SoftVerdict;\n',H,re.M); verdict=m.group(0)
 for x in (r'typedef struct \{[^}]*\} PairAcc;', r'static PairAcc s_pair.*', r'static int +s_span_n.*', r'static int64_t s_span_ms.*', r'static int +s_span_nseg.*', r'static int +s_ref_nseg.*', r'static struct \{[^}]*\} s_drift;'): verdict+=re.search('^'+x+r'\n',S,re.M).group(0)
 out+=verdict
-for n in ['archive_store_score','archive_drop_score','trip_offer','trip_count_kind','trip_commit','trip_hist_copy','trip_record','trip_record_score']: out+=fn(n)+'\n'
+for n in ['archive_store_score','archive_drop_score','combo_ensure_cap','combo_round_begin','combo_pass_begin','combo_item_add','combo_pass_rollback','combo_crit','combo_sum_top','combo_sum_count','combo_sum_rows','trip_offer','trip_count_kind','trip_commit','trip_hist_copy','trip_record','trip_record_score']: out+=fn(n)+'\n'
 out+='#define trip_record(b,i,m,s) (n_trip_rec++, (trip_record)(b,i,m,s))\n#define trip_record_score(i,c,m,s) (n_trip_rec++, (trip_record_score)(i,c,m,s))\n'
 for n in ['z_parse','mau_check','window_min_k','link_account','soft_floor_keep','node_sum_add','node_sum_sigma','soft_judge','softdown_add_score','softdown_check_score','softdown_drop_score','softdown_block_stats','softdown_close_block','compute_v_eff','pairs_commit_span','publish_pair_stats','drift_add','diag_close_span','diag_add_window','sweep','sample_sigma','rank_w01','rank_q_null','q_two_rstar','q_one_wh','disp_u','rank_window','sync_rstar','window_sync','rank_key','result_ranked','keyidx_desc','item_crit','sort_val','rank_order','full_push','pass_compact','comb','unlimited_pool_sizes','nth_combination']: out+=fn(n)+'\n'
 out+='#undef trip_record\n#undef trip_record_score\n'
@@ -165,6 +169,12 @@ EX int compact_q(const float *v,const uint8_t *quar,int n,int cap,int used,int16
   *nf=s_full_n-used; for(int j=0;j<*nf;j++) full[j]=full_row[used+j].index; return end; }
 EX int compact(const float *v,int n,int cap,int used,int16_t *held,int *nh,int16_t *full,int *nf){
   return compact_q(v,NULL,n,cap,used,held,nh,full,nf); }
+EX void csum_reset(int mpasses){g_cfg.meas_passes=mpasses;s_csum_n=0;s_csum_round_base=0;s_csum_round_len=0;s_csum_open=false;s_csum_full_logged=false;}
+EX void csum_add(int idx,int n0,double key,double z,int valid){uint8_t nm[6]={(uint8_t)n0,0,0,0,0,0},eu[2]={0,0};combo_item_add(idx,nm,eu,key,z,valid!=0);}
+EX int csum_top_query(int sort_by,int low,int max,int *out_idx,double *out_val,int *total,int *held){
+  ComboSum buf[COMBOSUM_TOP]; int n=combo_sum_top(buf,max,sort_by,low!=0,total,held);
+  for(int i=0;i<n;i++){out_idx[i]=buf[i].round*10000+buf[i].index; out_val[i]=combo_crit(&buf[i],sort_by);}
+  return n; }
 static uint64_t nx(uint64_t*s){uint64_t z=(*s+=0x9E3779B97F4A7C15ull);z=(z^(z>>30))*0xBF58476D1CE4E5B9ull;z=(z^(z>>27))*0x94D049BB133111EBull;return z^(z>>31);}
 static double nrm(uint64_t*s){double u=((nx(s)>>11)+0.5)/9007199254740992.0,v=((nx(s)>>11)+0.5)/9007199254740992.0;return sqrt(-2*log(u))*cos(6.283185307179586*v);}
 /* null: independent cameras, each slot against its window's mean as camera_win_slots() does, through window_sync(); sums for moments + tail counts */
